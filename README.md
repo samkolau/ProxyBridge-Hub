@@ -138,7 +138,7 @@ Gunicorn listens on `0.0.0.0:<ADMIN_PORT>`. The installer requires the operator 
 
 ### Mode 2 — Domain HTTPS reverse proxy
 
-Enter a domain or subdomain that resolves to this VPS, such as `admin.example.com`, and a contact email. The email is for certificate expiry, renewal-failure, and certificate-security notices; it is **not** the dashboard login name. It may be any valid mailbox that can reach the domain owner/operator.
+Enter a domain or subdomain that resolves to this VPS, such as `admin.example.com`, and a contact email. The email is the ACME certificate-account contact address; it is **not** the dashboard login name. Use a valid mailbox that can reach the domain/IP owner or operator. Important: Let's Encrypt ended its certificate-expiration reminder emails on June 4, 2025, so this address does not guarantee expiry or renewal-failure alerts. Renewal is automated on the server; email alerts require a separately configured SMTP sender or external certificate-monitoring service.
 
 The installer detects installed Apache, Nginx, and Caddy services and lets the operator choose the front end. It searches existing Let's Encrypt certificates and certificates referenced by installed proxy configurations, then verifies the requested hostname, expiry, and matching private key. If a reusable certificate is not found, Apache/Nginx use Certbot HTTP-01 webroot validation; Caddy uses its native ACME client and manages its own renewal.
 
@@ -160,6 +160,6 @@ Gunicorn listens only on `127.0.0.1:<ADMIN_PORT>`. No public dashboard listener 
 - The public HTTPS port is configurable; it does not have to be 443. Browsers need the explicit port in the URL when it is nonstandard.
 - The backend Gunicorn port remains private in reverse-proxy modes. Do not open it in UFW, cloud security groups, or routers.
 - The installer does not modify UFW or cloud security groups. Open the chosen public HTTPS port and, for HTTP-01 certificate issuance/renewal, TCP 80.
-- Existing manually managed certificates retain their original renewal mechanism. The installer enables Certbot renewal for Certbot-managed certificates and uses Caddy's native renewal for automatically managed Caddy certificates.
+- Existing manually managed certificates retain their original renewal mechanism. The installer enables Certbot renewal for Certbot-managed certificates and uses Caddy's native renewal for automatically managed Caddy certificates. Renewal failures are recorded by the relevant systemd service/timer and application logs; an ACME contact email alone is not an SMTP alerting channel.
 - If the installer cannot verify or configure a valid certificate, it stops rather than silently exposing the dashboard over HTTP.
 
