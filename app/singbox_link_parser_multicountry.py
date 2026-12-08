@@ -1728,10 +1728,16 @@ def build_country_entrypoints(args):
         "note": "每个国家仅使用手动选择的单一节点；同一国家 SOCKS5/HTTP 共用节点，不启用自动切换。",
     }
 
-    for index, (code, data) in enumerate(sorted(countries.items())):
+    for code, data in sorted(countries.items()):
         country_endpoints = endpoints.get(code, [])
         node = data["nodes"][0]
-        internal_port = args.internal_port_start + index
+        # Stable two-letter ISO country-code allocation: adding/removing another
+        # country never shifts this country's internal SOCKS port.
+        internal_port = (
+            args.internal_port_start
+            + (ord(code[0]) - ord("A")) * 26
+            + (ord(code[1]) - ord("A"))
+        )
         if not 1 <= internal_port <= 65535:
             raise RuntimeError("内部端口超出有效范围。")
         node_tag = node["tag"]
