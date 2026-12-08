@@ -128,6 +128,22 @@ def main():
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "http", "--port", str(http_port)], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5"], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "http"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5", "--mode", "public"], env)
+        with sqlite3.connect(db) as conn:
+            us_ranges = conn.execute("""
+                SELECT internal_port, external_port
+                FROM proxy_endpoints
+                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US')
+                ORDER BY protocol
+            """).fetchall()
+            th_listener_state = conn.execute("""
+                SELECT internal_enabled, external_enabled
+                FROM proxy_endpoints
+                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                  AND protocol='socks5'
+            """).fetchone()
+        assert all(int(external) - int(internal) == 6000 for internal, external in us_ranges), us_ranges
+        assert th_listener_state == (1, 1), th_listener_state
 
         singbox_config = config / "sing-box-country-entrypoints.json"
         gateway_config = config / "gateway-endpoints.json"
@@ -138,7 +154,14 @@ def main():
         sb = json.loads(singbox_config.read_text(encoding="utf-8"))
         gwc = json.loads(gateway_config.read_text(encoding="utf-8"))
         assert sb["inbounds"][0]["listen"] == "127.0.0.1"
-        assert len(gwc["endpoints"]) == 2
+        assert len(gwc["endpoints"]) == 3
+        th_socks_modes = {
+            ep["access_mode"]: ep for ep in gwc["endpoints"]
+            if ep["country_code"] == "TH" and ep["protocol"] == "socks5"
+        }
+        assert set(th_socks_modes) == {"internal", "public"}, th_socks_modes
+        assert th_socks_modes["internal"]["listen_host"] == "127.0.0.1"
+        assert th_socks_modes["public"]["listen_host"] == "127.0.0.1"
         assert set(gwc["upstreams"]) == {"TH", "TW", "JP"}
         assert len(sb["inbounds"]) == 4
         jp_profiles = gwc["upstreams"]["JP"]["profiles"]
@@ -183,7 +206,10 @@ def main():
         runtime_config["endpoints"] = [
             {**ep, "listen_host": "127.0.0.1"} for ep in runtime_config["endpoints"]
         ]
-        runtime_config["endpoints"] = [ep for ep in runtime_config["endpoints"] if ep["country_code"] == "TH"]
+        runtime_config["endpoints"] = [
+            ep for ep in runtime_config["endpoints"]
+            if ep["country_code"] == "TH" and ep.get("access_mode") == "internal"
+        ]
         runtime_config["upstreams"] = {"TH": runtime_config["upstreams"]["TH"]}
         runtime_gateway = config / "gateway-loopback.json"
         runtime_gateway.write_text(json.dumps(runtime_config), encoding="utf-8")
@@ -217,7 +243,7 @@ def main():
         print("PASS: re-importing an identical failed node queues the existing row without creating a duplicate")
         print("PASS: Web upload temp files and generated config defaults target writable data/config directories")
         print("PASS: synthetic country classification and manual node selection")
-        print("PASS: SOCKS5/HTTP endpoint initialization, installer-configured port allocation and enable")
+        print("PASS: SOCKS5/HTTP endpoint initialization, independent port ranges and simultaneous internal/public listeners")
         print("PASS: sing-box and gateway config generation; private sing-box bind")
         print("PASS: multiple upstream profiles can share one original node while receiving distinct private inbounds")
         print("PASS: account-level upstream binding selects the requested profile")
