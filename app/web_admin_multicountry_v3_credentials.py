@@ -1361,11 +1361,9 @@ def web_generate_proxy_configs():
         enabled_count = 0
         try:
             payload = json.loads(gateway_config.read_text(encoding="utf-8"))
-            entries = payload if isinstance(payload, list) else payload.get("endpoints", [])
-            enabled_count = sum(
-                1 for item in entries
-                if isinstance(item, dict) and item.get("enabled")
-            )
+            entries = payload.get("endpoints", []) if isinstance(payload, dict) else payload
+            # The generator writes only enabled listener endpoints into this array.
+            enabled_count = len(entries) if isinstance(entries, list) else 0
         except (OSError, ValueError, AttributeError):
             enabled_count = 0
 
