@@ -337,19 +337,6 @@ def restore_country_service_state(
         verify_country_listeners(code, previous_endpoints)
 
 
-def endpoint_rows_from_connection(conn: sqlite3.Connection) -> list[dict]:
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute("""
-        SELECT UPPER(g.country_code) AS country_code,
-               e.protocol, e.enabled, e.listen_host, e.listen_port,
-               e.internal_enabled, e.internal_port,
-               e.external_enabled, e.external_port
-        FROM proxy_endpoints e
-        JOIN country_groups g ON g.id=e.group_id
-        ORDER BY UPPER(g.country_code), e.protocol
-    """).fetchall()
-    return [dict(row) for row in rows]
-
 
 def apply_endpoint_transaction(
     country: str, protocol: str, action: str, value: int | None = None,
@@ -379,19 +366,19 @@ def apply_endpoint_transaction(
         raise RuntimeError("应用程序未返回有效的数据库回滚快照") from exc
     if snapshot.get("country") != code or snapshot.get("protocol") != protocol:
         raise RuntimeError("应用程序返回的数据库回滚快照与本次操作不匹配")
-    aggregate = None
-    candidate_config = {"endpoints": []}
-    if AGGREGATE_CONFIG.is_file():
-        aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
-        candidate_rows = load_endpoint_rows()
-        validate_endpoint_conflicts(candidate_rows)
-        candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
-        path = GATEWAY_DIR / f"{code}.json"
-        previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-        probe_new_ports(candidate_config["endpoints"], previous_config if service_was_active else None)
-
-
     try:
+        aggregate = None
+        candidate_config = {"endpoints": []}
+        if AGGREGATE_CONFIG.is_file():
+            aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
+            candidate_rows = load_endpoint_rows()
+            validate_endpoint_conflicts(candidate_rows)
+            candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
+            path = GATEWAY_DIR / f"{code}.json"
+            previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+            probe_new_ports(candidate_config["endpoints"], previous_config if service_was_active else None)
+    
+    
         sync_country(code)
         if aggregate is not None:
             path = GATEWAY_DIR / f"{code}.json"
