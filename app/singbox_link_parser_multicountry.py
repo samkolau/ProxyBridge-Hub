@@ -600,16 +600,25 @@ def detect_ids(args, ids=None):
                     node, singbox, reader, args.timeout
                 )
 
-                if status != "active" or not ip_text or not code:
+                if status != "active" or not ip_text:
                     conn.execute(
                         "UPDATE nodes SET status='failed', checked_at=? WHERE id=?",
                         (utc_now(), node["id"]),
                     )
                     conn.commit()
                     print(
-                        f"    检测未通过，已保留节点 #{node['id']}："
-                        f"status={status}, IP={ip_text or '无'}, country={code or '未知'}"
+                        f"    检测失败，已保留节点 #{node['id']}："
+                        f"status={status}, IP={ip_text or '无'}"
                     )
+                    continue
+
+                if not code:
+                    conn.execute("""
+                        UPDATE nodes SET exit_ip=?,status='active',
+                        checked_at=?,last_success_at=? WHERE id=?
+                    """, (ip_text, utc_now(), utc_now(), node["id"]))
+                    conn.commit()
+                    print(f"    连通性检测成功：出口 {ip_text}；GeoIP 暂时无法识别国家，保留在未分类区。")
                     continue
 
                 conn.execute("""
@@ -788,7 +797,7 @@ def check_one_node(args):
                 node, singbox, reader, args.timeout
             )
 
-            if status != "active" or not ip_text or not code:
+            if status != "active" or not ip_text:
                 conn.execute(
                     """
                     UPDATE nodes
@@ -798,13 +807,23 @@ def check_one_node(args):
                     (utc_now(), node["id"]),
                 )
                 conn.commit()
-
-                print(
-                    f"检测未成功：节点 #{node['id']}，"
-                    "未能获得可识别的出口国家。"
-                )
+                print(f"检测失败：节点 #{node['id']}，未能取得出口 IP。")
                 print("已保留节点记录及上一次成功的出口信息。")
                 return 1
+
+            if not code:
+                conn.execute(
+                    """
+                    UPDATE nodes
+                    SET exit_ip=?, status='active', checked_at=?, last_success_at=?
+                    WHERE id=?
+                    """,
+                    (ip_text, utc_now(), utc_now(), node["id"]),
+                )
+                conn.commit()
+                print(f"节点 #{node['id']} 连通性检测成功，出口 IP：{ip_text}")
+                print("GeoIP 暂时无法识别国家，节点保留在未分类区，可手动归类。")
+                return 0
 
             old_code = (node["country_code"] or "").upper()
             new_code = code.upper()
@@ -881,7 +900,6 @@ def check_pending_nodes(args):
             FROM nodes
             WHERE status != 'active'
                OR exit_ip IS NULL OR exit_ip = ''
-               OR country_code IS NULL OR country_code = ''
             ORDER BY id
         """).fetchall()
         node_ids = [row["id"] for row in rows]
@@ -931,7 +949,7 @@ def check_all_nodes(args):
     success_count = 0
     failed_count = 0
     for index, node_id in enumerate(node_ids, 1):
-        print(f"\\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
+        print(f"\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
         result = check_one_node(argparse.Namespace(
             db=args.db, geoip=args.geoip, singbox=args.singbox,
             id=node_id, timeout=args.timeout,
@@ -940,7 +958,7 @@ def check_all_nodes(args):
             success_count += 1
         else:
             failed_count += 1
-    print(f"\\n全部节点检测完成：成功 {success_count} 条，未成功 {failed_count} 条。")
+    print(f"\n全部节点检测完成：成功 {success_count} 条，未成功 {failed_count} 条。")
     return 0
 
 
