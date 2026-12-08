@@ -17,6 +17,14 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('if [[ -e "$PREFIX" || -L "$PREFIX" ]]; then', self.source)
         self.assertIn('if [[ -e "$target" || -L "$target" ]]; then', self.source)
 
+    def test_venv_and_decimal_port_preflight_happen_before_install_changes(self):
+        self.assertIn('python3 -m venv "$VENV_PREFLIGHT_DIR/check"', self.source)
+        self.assertIn('PROXY_START_PORT=$((10#$PROXY_START_PORT))', self.source)
+        self.assertLess(
+            self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
+            self.source.index('trap rollback ERR INT TERM'),
+        )
+
     def test_failure_and_signals_enter_rollback(self):
         self.assertIn("trap rollback ERR INT TERM", self.source)
         self.assertIn('if [[ -e "$file" || -L "$file" ]]; then rollback_failed=1; fi', self.source)
