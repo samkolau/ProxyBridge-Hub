@@ -73,6 +73,9 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn("def rollback_from_result(path):", self.source)
         self.assertIn("def existing_vhost_uses(server, host, port):", self.source)
         self.assertIn("def certbot_lineage_renewable(cert):", self.source)
+        self.assertIn('ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")', self.source)
+        self.assertIn('os.chmod(ACME_ROOT, 0o755)', self.source)
+        self.assertIn('"acme_root_created": ACME_ROOT_CREATED', self.source)
         self.assertIn('"created_paths": [str(path) for path in CREATED_PATHS]', self.source)
 
 
