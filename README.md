@@ -10,14 +10,13 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - The Web dashboard can switch between **仅 VPS/Docker 内部使用** and **允许外部设备连接**. Public mode changes gateway listeners to `0.0.0.0` and restarts only the account-gateway service. If the restart fails, the previous gateway config is restored and the service restart is retried. The Web service's sudo permission is limited to a root-owned helper with only the two fixed mode arguments; it does not grant general root shell access.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
-- The Web admin service listens only on `127.0.0.1:5000`; Apache provides a separate HTTPS management port (default `18443`). The installer does not take over port `443` or change the existing website's DocumentRoot.
+- The Web admin service listens only on `127.0.0.1:5000`. The installer does not configure, reload, or otherwise modify Apache; use an SSH tunnel to access the dashboard, or configure a reverse proxy separately after reviewing your existing web-server configuration.
 - The installer does not enable UFW or change cloud firewall rules.
 
 ## Requirements
 
 - Ubuntu 22.04 / 24.04 (systemd)
 - Python 3 and `python3-venv`
-- Apache 2.4 and OpenSSL. A domain deployment uses an existing, unexpired Let's Encrypt certificate; a no-domain deployment generates a self-signed certificate for the VPS public IPv4 address.
 - A Linux `sing-box` executable placed at `/opt/multicountry-proxy/bin/sing-box`
 - A MaxMind GeoLite2 Country MMDB file at `/opt/multicountry-proxy/data/GeoLite2-Country.mmdb`
 
@@ -27,17 +26,23 @@ Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key i
 
 1. Extract the release archive on the Ubuntu server.
 2. Run `sudo bash install.sh`.
-3. The installer asks for the proxy port range, initial access mode (`1` for internal or `2` for public; Enter defaults to internal), and HTTPS management port.
-4. The installer asks for an optional management hostname. If supplied, it searches existing Let's Encrypt certificates and checks their SAN coverage for the entered hostname and its exact `www`/non-`www` counterpart. If left blank, enter the VPS public IPv4 address and the installer generates a self-signed HTTPS certificate. Browsers will warn that this certificate is not trusted.
-5. On first installation, set the Web administrator password when prompted (at least 12 characters). Existing administrator credentials are preserved on upgrades.
+3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
+4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal) and the proxy port range (default `21001`).
+5. On first installation, set the Web administrator password when prompted (at least 12 characters).
 6. Place the official Linux sing-box binary and GeoLite2 MMDB file at the paths above.
-7. Open the management URL shown by the installer, sign in, import nodes, detect/classify them, and manually select one active node per country.
+7. After reviewing the installed unit files, start the Web admin service explicitly:
+   `sudo systemctl enable --now multicountry-proxy-admin.service`
+8. Access the dashboard through an SSH tunnel. From your local computer, run:
+   `ssh -L 5000:127.0.0.1:5000 <VPS-user>@<VPS-address>`
+   Then open `http://127.0.0.1:5000/admin/` in your browser.
 
-The installer creates a timestamped backup under `/var/backups/multicountry-proxy/` before changing the installation. It preserves existing databases, node lists, secrets, settings, and administrator credentials on reruns. If installation or Apache validation fails, it attempts to restore the previous files and services. Keep the backup until the upgrade has been verified. Newly generated self-signed certificate files are also included in rollback backups.
+The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target system file already exists, it exits without overwriting it. It does not configure or reload Apache, does not change firewall rules, and does not enable, start, stop, or restart any service. It runs `systemctl daemon-reload` only to register the newly installed unit definitions. If installation fails, it removes only files and directories created during that run; it does not restore or modify pre-existing files, and it does not signal running services.
+
+The Web admin service is bound to loopback. Do not expose port `5000` directly to the Internet. If you want to use Apache or another reverse proxy, configure that separately after checking for conflicts with your existing sites and listeners.
 
 ## Proxy port allocation
 
-The installer asks for a starting port (default `21001`). The nine built-in country codes are assigned two consecutive ports each in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP uses the next. Existing database endpoint ports are not overwritten on upgrades. Other countries can be assigned ports from the Web UI.
+The installer asks for a starting port (default `21001`). The nine built-in country codes are assigned two consecutive ports each in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP uses the next. The initial port range is saved in the application config. Other countries can be assigned ports from the Web UI.
 
 ## First-run workflow
 
@@ -55,7 +60,7 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 
 ## Services
 
-- `proxy-admin.service`: Gunicorn on `127.0.0.1:5000`
+- `multicountry-proxy-admin.service`: Gunicorn on `127.0.0.1:5000`
 - `multicountry-singbox.service`: one shared sing-box process with private per-country upstream inbounds on `127.0.0.1`
 - `multicountry-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per country, for example `multicountry-gateway@JP.service`
 
@@ -65,9 +70,9 @@ Changing a selected exit node requires regenerating the shared sing-box config a
 
 The installer installs the units and helpers but does not start sing-box. After generating configs, start sing-box and run `multicountry-manage-country-gateway sync-all` as shown above. The old `multicountry-account-gateway.service` is retained only for migration compatibility and must not run alongside the country instances.
 
-## Upgrade and rollback
+## Reinstall and upgrades
 
-Run the new release's `sudo bash install.sh` again. The installer backs up `/opt/multicountry-proxy`, relevant systemd files, the generated Apache site and Apache `ports.conf`, and the access-mode sudoers file. Existing SQLite databases, nodes, accounts, credentials, and selected access mode are preserved. On a failed installation it attempts to restore the backup automatically. Do not delete `/var/backups/multicountry-proxy/` until the release is verified.
+The current installer does not perform in-place upgrades. It intentionally refuses to run when the application directory or any target system file already exists. Do not delete the existing application directory to bypass this check: it contains databases, credentials, node data, and configuration. A separate upgrade procedure must be prepared and tested before updating an existing installation.
 
 ### Migrating from the previous single-gateway service
 
