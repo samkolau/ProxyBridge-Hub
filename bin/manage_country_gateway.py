@@ -186,11 +186,11 @@ def sync_country(country: str) -> None:
     if previous_bytes == new_bytes:
         print(f"{code} 配置没有变化，无需重启。")
         return
-    probe_new_ports(endpoints, previous)
 
     service = f"{SERVICE_PREFIX}{code}.service"
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    probe_new_ports(endpoints, previous if was_active else None)
     started_by_us = False
     enabled_by_us = False
 
