@@ -882,7 +882,9 @@ def get_country_detail(group_id):
         profile_rows = conn.execute("""
             SELECT p.profile_key, p.name, p.node_id, p.enabled,
                    n.name AS node_name, n.protocol AS node_protocol,
-                   n.exit_ip, n.status AS node_status, n.enabled AS node_enabled
+                   n.exit_ip, n.status AS node_status, n.enabled AS node_enabled,
+                   n.country_code AS node_country_code,
+                   g.country_code AS group_country_code
             FROM upstream_profiles p
             JOIN nodes n ON n.id=p.node_id
             WHERE p.group_id=?
@@ -909,6 +911,17 @@ def get_country_detail(group_id):
         """, (group_id,)).fetchall()
 
         endpoints = [dict(row) for row in endpoint_rows]
+        upstream_profiles = []
+        for row in profile_rows:
+            profile = dict(row)
+            profile["selectable"] = (
+                profile["node_status"] == "active"
+                and profile["node_enabled"] == 1
+                and bool(profile["exit_ip"])
+                and bool(profile["node_country_code"])
+                and profile["node_country_code"].upper() == profile["group_country_code"].upper()
+            )
+            upstream_profiles.append(profile)
 
         matched_count = sum(
             1 for node in nodes if node["country_matched"]
@@ -919,7 +932,8 @@ def get_country_detail(group_id):
             "country_groups": country_groups,
             "nodes": nodes,
             "selected_node_id": selected_node_id,
-            "upstream_profiles": [dict(row) for row in profile_rows],
+            "upstream_profiles": upstream_profiles,
+            "valid_upstream_profiles": [profile for profile in upstream_profiles if profile["enabled"] and profile["selectable"]],
             "profile_nodes": [node for node in nodes if node["selectable"]],
             "endpoints": endpoints,
             "node_count": len(nodes),
@@ -3673,15 +3687,15 @@ COUNTRY_HTML = """
     <section class="section" id="country-proxy-activation">
         <h2>国家/地区代理服务</h2>
         <div class="form-panel">
-            {% if data.selected_node_id %}
-                <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家/地区代理。</p>
+            {% if data.valid_upstream_profiles %}
+                <p>当前有 <strong>{{ data.valid_upstream_profiles|length }}</strong> 条可用上游方案。点击后会初始化内外入口端口、生成多上游 sing-box 配置并启动本国家/地区代理。</p>
                 <form method="POST" action="{{ url_for('activate_country_proxy', group_id=data.country.id) }}"
                       onsubmit="return confirm('启动 {{ data.country.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本国家/地区独立网关。其他国家/地区已启用代理也会同步更新，可能出现短暂连接中断。');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit">一键启动此国家/地区代理</button>
                 </form>
             {% else %}
-                <p class="management-note">请先在上方节点列表选择一个可用出口节点，再启动本国家/地区代理。</p>
+                <p class="management-note">请先添加至少一个上游方案，并确保它选择的原始节点检测成功、出口国家与当前国家一致。</p>
             {% endif %}
         </div>
     </section>
@@ -3751,11 +3765,11 @@ COUNTRY_HTML = """
                 <input name="password" type="password" placeholder="密码" maxlength="255" required autocomplete="new-password">
                 <input name="note" placeholder="备注" maxlength="500">
                 <select name="upstream_profile_key" required>
-                    {% for profile in data.upstream_profiles if profile.enabled %}
+                    {% for profile in data.valid_upstream_profiles %}
                     <option value="{{ profile.profile_key }}">{{ profile.name }} · {{ profile.node_name }}</option>
                     {% endfor %}
                 </select>
-                <button type="submit" {% if not data.upstream_profiles %}disabled{% endif %}>创建账号</button>
+                <button type="submit" {% if not data.valid_upstream_profiles %}disabled{% endif %}>创建账号</button>
             </form>
         </div>
         <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
@@ -3788,7 +3802,7 @@ COUNTRY_HTML = """
                         <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='upstream') }}">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <select name="upstream_profile_key">
-                                {% for profile in data.upstream_profiles if profile.enabled %}
+                                {% for profile in data.valid_upstream_profiles %}
                                 <option value="{{ profile.profile_key }}" {% if profile.profile_key == (a.upstream_profile_key or 'default-' ~ data.country.id|string) %}selected{% endif %}>{{ profile.name }}</option>
                                 {% endfor %}
                             </select>
@@ -4422,8 +4436,14 @@ def country_account_add(group_id):
         profile_conn = open_readonly_db()
         try:
             profile_ok = profile_conn.execute("""
-                SELECT 1 FROM upstream_profiles
-                WHERE profile_key=? AND group_id=? AND enabled=1
+                SELECT 1
+                FROM upstream_profiles p
+                JOIN nodes n ON n.id=p.node_id
+                JOIN country_groups g ON g.id=p.group_id
+                WHERE p.profile_key=? AND p.group_id=? AND p.enabled=1
+                  AND n.status='active' AND n.enabled=1
+                  AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
+                  AND UPPER(n.country_code)=UPPER(g.country_code)
             """, (profile_key, country["id"])).fetchone()
         finally:
             profile_conn.close()
@@ -4503,8 +4523,14 @@ def country_account_action(group_id, account_id, action):
             profile_conn = open_readonly_db()
             try:
                 valid_profile = profile_conn.execute("""
-                    SELECT 1 FROM upstream_profiles
-                    WHERE profile_key=? AND group_id=? AND enabled=1
+                    SELECT 1
+                    FROM upstream_profiles p
+                    JOIN nodes n ON n.id=p.node_id
+                    JOIN country_groups g ON g.id=p.group_id
+                    WHERE p.profile_key=? AND p.group_id=? AND p.enabled=1
+                      AND n.status='active' AND n.enabled=1
+                      AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
+                      AND UPPER(n.country_code)=UPPER(g.country_code)
                 """, (profile_key, country["id"])).fetchone()
             finally:
                 profile_conn.close()
