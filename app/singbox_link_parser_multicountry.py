@@ -1752,7 +1752,11 @@ def list_proxy_endpoints(args):
                 e.protocol,
                 e.enabled,
                 e.listen_host,
-                e.listen_port
+                e.listen_port,
+                e.internal_enabled,
+                e.internal_port,
+                e.external_enabled,
+                e.external_port
             FROM proxy_endpoints e
             JOIN country_groups g ON g.id = e.group_id
             ORDER BY g.country_code,
@@ -1793,62 +1797,53 @@ def list_proxy_endpoints(args):
 def set_proxy_endpoint(args):
     protocol = normalize_endpoint_protocol(args.protocol)
     country = args.country.upper()
-
+    mode = getattr(args, "mode", "internal")
+    if mode not in ("internal", "public"):
+        raise ValueError("入口模式只能是 internal 或 public")
     if not 1 <= args.port <= 65535:
         raise ValueError("端口范围必须是 1-65535")
-
     conn = connect_db(args.db)
-
     try:
         row = conn.execute("""
-            SELECT e.id, e.enabled, e.listen_host
-            FROM proxy_endpoints e
-            JOIN country_groups g ON g.id = e.group_id
-            WHERE UPPER(g.country_code) = ?
-              AND e.protocol = ?
+            SELECT e.id FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=? AND e.protocol=?
         """, (country, protocol)).fetchone()
-
         if not row:
-            raise RuntimeError(
-                f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。"
-            )
-
-        if row["enabled"]:
+            raise RuntimeError(f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。")
+        if mode == "internal":
             conflict = conn.execute("""
-                SELECT COUNT(*)
-                FROM proxy_endpoints
-                WHERE enabled = 1
-                  AND listen_host = ?
-                  AND listen_port = ?
-                  AND id != ?
-            """, (
-                row["listen_host"], args.port, row["id"]
-            )).fetchone()[0]
-
+                SELECT COUNT(*) FROM proxy_endpoints
+                WHERE internal_enabled=1 AND internal_port=? AND id!=?
+            """, (args.port, row["id"])).fetchone()[0]
             if conflict:
-                raise RuntimeError("该监听地址和端口已被其他启用入口占用。")
-
-        conn.execute("""
-            UPDATE proxy_endpoints
-            SET listen_port = ?, updated_at = ?
-            WHERE id = ?
-        """, (args.port, utc_now(), row["id"]))
-
+                raise RuntimeError("内部监听端口已被其他国家入口占用。")
+            conn.execute("""
+                UPDATE proxy_endpoints SET internal_port=?, listen_port=?, updated_at=?
+                WHERE id=?
+            """, (args.port, args.port, utc_now(), row["id"]))
+        else:
+            conflict = conn.execute("""
+                SELECT COUNT(*) FROM proxy_endpoints
+                WHERE external_enabled=1 AND external_port=? AND id!=?
+            """, (args.port, row["id"])).fetchone()[0]
+            if conflict:
+                raise RuntimeError("外部监听端口已被其他国家入口占用。")
+            conn.execute("""
+                UPDATE proxy_endpoints SET external_port=?, updated_at=?
+                WHERE id=?
+            """, (args.port, utc_now(), row["id"]))
         conn.commit()
-        print(
-            f"{country} {protocol} 端口已设置为 "
-            f"{row['listen_host']}:{args.port}"
-        )
-
+        print(f"{country} {protocol} {mode} 端口已设置为 {args.port}")
     finally:
         conn.close()
-
     return 0
 
 
 def clear_proxy_endpoint(args):
     protocol = normalize_endpoint_protocol(args.protocol)
     country = args.country.upper()
+    mode = getattr(args, "mode", "internal")
     conn = connect_db(args.db)
     try:
         row = conn.execute("""
@@ -1858,12 +1853,18 @@ def clear_proxy_endpoint(args):
         """, (country, protocol)).fetchone()
         if not row:
             raise RuntimeError(f"{country} 的 {protocol} 入口不存在。")
-        conn.execute(
-            "UPDATE proxy_endpoints SET listen_port=NULL, updated_at=? WHERE id=?",
-            (utc_now(), row["id"]),
-        )
+        if mode == "internal":
+            conn.execute("""
+                UPDATE proxy_endpoints SET internal_port=NULL, listen_port=NULL,
+                    internal_enabled=0, enabled=0, updated_at=? WHERE id=?
+            """, (utc_now(), row["id"]))
+        else:
+            conn.execute("""
+                UPDATE proxy_endpoints SET external_port=NULL, external_enabled=0,
+                    updated_at=? WHERE id=?
+            """, (utc_now(), row["id"]))
         conn.commit()
-        print(f"{country} {protocol} 入口端口已清空。")
+        print(f"{country} {protocol} {mode} 入口端口已清空。")
     finally:
         conn.close()
     return 0
@@ -1872,59 +1873,45 @@ def clear_proxy_endpoint(args):
 def change_proxy_endpoint_state(args):
     country = args.country.upper()
     protocol = normalize_endpoint_protocol(args.protocol)
+    mode = getattr(args, "mode", "internal")
+    if mode not in ("internal", "public"):
+        raise ValueError("入口模式只能是 internal 或 public")
     enabled = 1 if args.action == "enable" else 0
-
+    port_column = "internal_port" if mode == "internal" else "external_port"
+    enabled_column = "internal_enabled" if mode == "internal" else "external_enabled"
     conn = connect_db(args.db)
-
     try:
-        row = conn.execute("""
-            SELECT e.id, e.listen_host, e.listen_port
+        row = conn.execute(f"""
+            SELECT e.id, e.{port_column} AS listener_port
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id = e.group_id
-            WHERE UPPER(g.country_code) = ?
-              AND e.protocol = ?
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=? AND e.protocol=?
         """, (country, protocol)).fetchone()
-
         if not row:
-            raise RuntimeError(
-                f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。"
-            )
-
+            raise RuntimeError(f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。")
+        if enabled and not row["listener_port"]:
+            raise RuntimeError("该入口尚未设置端口，请先执行 endpoint set。")
         if enabled:
-            if not row["listen_port"]:
-                raise RuntimeError("该入口尚未设置端口，请先执行 endpoint set。")
-
-            conflict = conn.execute("""
-                SELECT COUNT(*)
-                FROM proxy_endpoints
-                WHERE enabled = 1
-                  AND listen_host = ?
-                  AND listen_port = ?
-                  AND id != ?
-            """, (
-                row["listen_host"],
-                row["listen_port"],
-                row["id"],
-            )).fetchone()[0]
-
+            conflict = conn.execute(
+                f"SELECT COUNT(*) FROM proxy_endpoints WHERE {enabled_column}=1 AND {port_column}=? AND id!=?",
+                (row["listener_port"], row["id"]),
+            ).fetchone()[0]
             if conflict:
-                raise RuntimeError("该端口已被其他启用入口占用。")
-
-        conn.execute("""
-            UPDATE proxy_endpoints
-            SET enabled = ?, updated_at = ?
-            WHERE id = ?
-        """, (enabled, utc_now(), row["id"]))
-
+                raise RuntimeError("该监听端口已被其他国家入口占用。")
+        if mode == "internal":
+            conn.execute("""
+                UPDATE proxy_endpoints SET internal_enabled=?, enabled=?, updated_at=?
+                WHERE id=?
+            """, (enabled, enabled, utc_now(), row["id"]))
+        else:
+            conn.execute("""
+                UPDATE proxy_endpoints SET external_enabled=?, updated_at=?
+                WHERE id=?
+            """, (enabled, utc_now(), row["id"]))
         conn.commit()
-        print(
-            f"{country} {protocol} 入口已"
-            f"{'启用' if enabled else '停用'}。"
-        )
-
+        print(f"{country} {protocol} {mode} 入口已{'启用' if enabled else '停用'}。")
     finally:
         conn.close()
-
     return 0
 
 
@@ -2130,26 +2117,37 @@ def build_country_entrypoints(args):
             protocol = endpoint["protocol"]
             if protocol not in ("socks5", "http"):
                 raise RuntimeError(f"{code} 存在不支持的入口协议：{protocol}")
-            source_port = int(endpoint["listen_port"] or 0)
-            port = source_port + int(args.port_offset)
-            host = args.listen or endpoint["listen_host"]
-            if not source_port or not 1 <= port <= 65535:
-                raise RuntimeError(f"{code} {protocol} 入口端口无效或偏移后超出范围。")
-            for old_host, old_port, old_code, old_protocol in used_public:
-                overlap = host == old_host or host == "0.0.0.0" or old_host == "0.0.0.0"
-                if port == old_port and overlap:
-                    raise RuntimeError(
-                        f"对外监听端口冲突：{code}/{protocol} 与 "
-                        f"{old_code}/{old_protocol} 都占用 {host}:{port}"
-                    )
-            used_public.add((host, port, code, protocol))
-            gateway_endpoints.append({
-                "country_code": code,
-                "protocol": protocol,
-                "listen_host": host,
-                "listen_port": port,
-            })
-            country_report[protocol] = {"listen": f"{host}:{port}", "owner": "account_gateway"}
+            listeners = []
+            if endpoint.get("internal_enabled"):
+                listeners.append(("internal", "172.17.0.1", endpoint.get("internal_port")))
+            if endpoint.get("external_enabled"):
+                listeners.append(("public", "0.0.0.0", endpoint.get("external_port")))
+            if "internal_enabled" not in endpoint and endpoint.get("enabled"):
+                listeners.append(("internal", endpoint.get("listen_host", "172.17.0.1"), endpoint.get("listen_port")))
+            for access_mode, source_host, raw_port in listeners:
+                source_port = int(raw_port or 0)
+                port = source_port + int(args.port_offset)
+                host = args.listen or source_host
+                if not source_port or not 1 <= port <= 65535:
+                    raise RuntimeError(f"{code} {protocol}/{access_mode} 入口端口无效或偏移后超出范围。")
+                for old_host, old_port, old_code, old_protocol in used_public:
+                    overlap = host == old_host or host == "0.0.0.0" or old_host == "0.0.0.0"
+                    if port == old_port and overlap:
+                        raise RuntimeError(
+                            f"监听端口冲突：{code}/{protocol}/{access_mode} 与 "
+                            f"{old_code}/{old_protocol} 都占用 {host}:{port}"
+                        )
+                used_public.add((host, port, code, protocol))
+                gateway_endpoints.append({
+                    "country_code": code,
+                    "protocol": protocol,
+                    "access_mode": access_mode,
+                    "listen_host": host,
+                    "listen_port": port,
+                })
+                country_report.setdefault(protocol, {})[access_mode] = {
+                    "listen": f"{host}:{port}", "owner": "account_gateway"
+                }
         report["countries"][code] = country_report
         report["profile_count"] += len(profile_reports)
         report["selected_node_count"] += len(profile_reports)
@@ -2454,11 +2452,13 @@ def main():
     p_endpoint_set.add_argument("--country", required=True, help="国家代码，例如 AE")
     p_endpoint_set.add_argument("--protocol", required=True, choices=["socks5", "http"])
     p_endpoint_set.add_argument("--port", required=True, type=int)
+    p_endpoint_set.add_argument("--mode", choices=["internal", "public"], default="internal")
     p_endpoint_set.set_defaults(func=set_proxy_endpoint)
 
     p_endpoint_clear = endpoint_sub.add_parser("clear", help="清空国家入口端口")
     p_endpoint_clear.add_argument("--country", required=True)
     p_endpoint_clear.add_argument("--protocol", required=True, choices=["socks5", "http"])
+    p_endpoint_clear.add_argument("--mode", choices=["internal", "public"], default="internal")
     p_endpoint_clear.set_defaults(func=clear_proxy_endpoint)
 
     for action in ("enable", "disable"):
@@ -2467,6 +2467,7 @@ def main():
         )
         p_state.add_argument("--country", required=True)
         p_state.add_argument("--protocol", required=True, choices=["socks5", "http"])
+        p_state.add_argument("--mode", choices=["internal", "public"], default="internal")
         p_state.set_defaults(
             func=change_proxy_endpoint_state,
             action=action,
