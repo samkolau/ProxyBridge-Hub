@@ -35,12 +35,12 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
 4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the proxy port range (default `21001`), and the Web admin loopback port (default `50100`). The admin port must not overlap the 18-port proxy allocation range and must be available on `127.0.0.1`.
 5. On first installation, set the Web administrator password when prompted (at least 12 characters).
-6. Place the official Linux sing-box binary at `/opt/multicountry-proxy/bin/sing-box`. The installer prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
+6. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
 7. After reviewing the installed unit files, start the Web admin service explicitly:
    `sudo systemctl enable --now multicountry-proxy-admin.service`
 8. Access the dashboard through an SSH tunnel. From your local computer, run:
    `ssh -L <admin-port>:127.0.0.1:<admin-port> <VPS-user>@<VPS-address>`
-   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/` in your browser. The legacy `/admin/` path is also accepted and redirects to the dashboard.
+   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/` in your browser. The installer prints this root dashboard URL (not `/admin/`). The systemd unit waits for the unauthenticated local `/healthz` readiness check before `systemctl start` reports success. The legacy `/admin/` path is also accepted and redirects to the dashboard.
 
 The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target system file already exists, it exits without overwriting it. It does not configure or reload Apache, does not change firewall rules, and does not enable, start, stop, or restart any service. It runs `systemctl daemon-reload` only to register the newly installed unit definitions. If installation fails, it removes only files and directories created during that run; it does not restore or modify pre-existing files, and it does not signal running services.
 
