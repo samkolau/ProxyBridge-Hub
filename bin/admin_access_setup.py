@@ -294,11 +294,37 @@ def request_cert(host, email, is_ip, webroot):
     return pair
 
 
+def rollback_from_result(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for name in reversed(data.get("enabled_confs", [])):
+        run(["a2disconf", name], check=False)
+    for name in reversed(data.get("enabled_modules", [])):
+        run(["a2dismod", name], check=False)
+    for target, old_content in data.get("backups", {}).items():
+        Path(target).write_text(old_content, encoding="utf-8")
+    for target in reversed(data.get("created_paths", [])):
+        try:
+            Path(target).unlink()
+        except FileNotFoundError:
+            pass
+    if data.get("certbot_timer_was_enabled") is False:
+        run(["systemctl", "disable", "certbot.timer"], check=False)
+    for service in data.get("reload_services", []):
+        run(["systemctl", "reload", service], check=False)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--admin-port", type=int, required=True)
-    parser.add_argument("--result-file", required=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--admin-port", type=int)
+    parser.add_argument("--result-file")
+    parser.add_argument("--rollback-result")
     args = parser.parse_args()
+    if args.rollback_result:
+        rollback_from_result(Path(args.rollback_result))
+        return
+    if not args.admin_port or not args.result_file:
+        parser.error("--admin-port and --result-file are required")
     global ADMIN_PORT
     ADMIN_PORT = args.admin_port
 
@@ -409,6 +435,16 @@ def main():
                        "proxy_server":server, "proxy_port":str(port), "host":host,
                        "email":email, "cert":str(cert), "key":str(key)})
     payload = {key: result[key] for key in RESULT_KEYS}
+    payload.update({
+        "created_paths": [str(path) for path in CREATED_PATHS],
+        "backups": BACKUPS,
+        "enabled_modules": ENABLED_MODULES,
+        "enabled_confs": ENABLED_CONFS,
+        "reload_services": sorted(RELOAD_SERVICES),
+        "certbot_timer_was_enabled": (
+            run(["systemctl", "is-enabled", "certbot.timer"], check=False).returncode == 0
+        ) if result["proxy_server"] in {"apache", "nginx"} else None,
+    })
     target = Path(args.result_file)
     target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.chmod(target, 0o600)
