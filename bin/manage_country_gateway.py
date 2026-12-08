@@ -136,8 +136,20 @@ def load_endpoint_rows() -> list[dict]:
     return rows
 
 
+def validate_gateway_directory() -> None:
+    group_id = grp.getgrnam("multicountry").gr_gid
+    for directory in (GATEWAY_DIR.parent, GATEWAY_DIR):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError(f"国家网关配置路径不是普通目录：{directory}")
+        if info.st_uid != 0 or info.st_gid != group_id or stat.S_IMODE(info.st_mode) != 0o750:
+            raise RuntimeError(f"国家网关配置目录权限异常，要求 root:multicountry 0750：{directory}")
+
+
 def atomic_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    validate_gateway_directory()
+    if path.parent != GATEWAY_DIR:
+        raise RuntimeError("拒绝写入国家网关配置目录以外的路径")
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -707,6 +719,11 @@ def main() -> int:
     if os.geteuid() != 0:
         print("此命令必须通过受限 sudo 规则以 root 运行。", file=sys.stderr)
         return 2
+    try:
+        validate_gateway_directory()
+    except Exception as exc:
+        print(f"国家网关配置目录安全检查失败：{exc}", file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(description="Manage isolated country gateway instances")
     sub = parser.add_subparsers(dest="command", required=True)
     sync = sub.add_parser("sync-country")
