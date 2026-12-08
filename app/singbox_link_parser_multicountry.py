@@ -1707,8 +1707,6 @@ def build_country_entrypoints(args):
 
     for index, (code, data) in enumerate(sorted(countries.items())):
         country_endpoints = endpoints.get(code, [])
-        if not country_endpoints:
-            continue
         node = data["nodes"][0]
         internal_port = args.internal_port_start + index
         if not 1 <= internal_port <= 65535:
@@ -1749,9 +1747,18 @@ def build_country_entrypoints(args):
             host = args.listen or endpoint["listen_host"]
             if not source_port or not 1 <= port <= 65535:
                 raise RuntimeError(f"{code} {protocol} 入口端口无效或偏移后超出范围。")
-            if (host, port) in used_public:
-                raise RuntimeError(f"对外监听地址和端口重复：{host}:{port}")
-            used_public.add((host, port))
+            for old_host, old_port, old_code, old_protocol in used_public:
+                overlap = (
+                    host == old_host
+                    or host == "0.0.0.0"
+                    or old_host == "0.0.0.0"
+                )
+                if port == old_port and overlap:
+                    raise RuntimeError(
+                        f"对外监听端口冲突：{code}/{protocol} 与 "
+                        f"{old_code}/{old_protocol} 都占用 {host}:{port}"
+                    )
+            used_public.add((host, port, code, protocol))
             gateway_endpoints.append({
                 "country_code": code,
                 "protocol": protocol,
@@ -1762,8 +1769,8 @@ def build_country_entrypoints(args):
         report["countries"][code] = country_report
         report["selected_node_count"] += 1
 
-    if not inbounds:
-        raise RuntimeError("当前没有启用的国家入口，未生成配置。")
+    if not gateway_upstreams:
+        raise RuntimeError("没有可用的手动选择节点，未生成配置。")
 
     outbounds.append({"type": "direct", "tag": "direct"})
     api_port = int(args.api_port)
