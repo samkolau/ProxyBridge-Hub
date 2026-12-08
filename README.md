@@ -34,7 +34,7 @@ Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key i
    `sudo systemctl enable --now multicountry-proxy-admin.service`
 8. Access the dashboard through an SSH tunnel. From your local computer, run:
    `ssh -L <admin-port>:127.0.0.1:<admin-port> <VPS-user>@<VPS-address>`
-   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/admin/` in your browser.
+   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/` in your browser. The legacy `/admin/` path is also accepted and redirects to the dashboard.
 
 The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target system file already exists, it exits without overwriting it. It does not configure or reload Apache, does not change firewall rules, and does not enable, start, stop, or restart any service. It runs `systemctl daemon-reload` only to register the newly installed unit definitions. If installation fails, it removes only files and directories created during that run; it does not restore or modify pre-existing files, and it does not signal running services.
 
