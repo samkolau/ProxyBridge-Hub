@@ -219,9 +219,10 @@ def activate_country(country: str) -> None:
     """Provision and start one country, rebuilding shared config automatically."""
     code = normalize_country(country)
     with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
         selected = conn.execute("""
-            SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code),
-                   UPPER(g.country_code)
+            SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code) AS node_country,
+                   UPPER(g.country_code) AS group_country
             FROM country_selections s
             JOIN nodes n ON n.id=s.node_id
             JOIN country_groups g ON g.id=s.group_id
@@ -229,7 +230,7 @@ def activate_country(country: str) -> None:
         """, (code,)).fetchone()
     if not selected:
         raise RuntimeError(f"{code} 尚未选择当前出口节点，请先在国家详情页选择一个可用节点。")
-    if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
+    if selected["status"] != "active" or not selected["enabled"] or not selected["exit_ip"] or selected["node_country"] != selected["group_country"]:
         raise RuntimeError(f"{code} 当前选择节点不可用或出口国家不匹配，请重新选择节点。")
 
     # Retire the old all-country listener before probing/claiming its ports.
