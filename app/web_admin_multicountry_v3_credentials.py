@@ -697,6 +697,47 @@ def sync_country_gateway(country_code):
         app.logger.exception("同步国家网关失败：%s", code)
         return False, str(exc)
 
+def activate_country_gateway(country_code):
+    code = str(country_code).upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return False, "国家代码无效"
+    if not GATEWAY_HELPER.exists():
+        return False, "国家网关控制程序不存在，请重新部署项目文件"
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "activate-country", code],
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        detail = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return result.returncode == 0, detail or (
+            "国家代理已启动" if result.returncode == 0 else "国家代理启动失败"
+        )
+    except Exception as exc:
+        app.logger.exception("一键启动国家代理失败：%s", code)
+        return False, str(exc)
+
+
+def refresh_all_country_gateways():
+    if not GATEWAY_HELPER.exists():
+        return False, "国家网关控制程序不存在，请重新部署项目文件"
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        detail = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return result.returncode == 0, detail or (
+            "全局代理配置已自动刷新" if result.returncode == 0 else "全局代理配置刷新失败"
+        )
+    except Exception as exc:
+        app.logger.exception("自动刷新全局代理配置失败")
+        return False, str(exc)
+
+
 def run_endpoint_transaction(command, country_code, protocol, value=None):
     """通过 root-owned controller 原子协调数据库、配置与单国 gateway。"""
     code = str(country_code).upper()
@@ -892,8 +933,12 @@ def select_country_node(group_id, node_id):
     )
 
     if success:
-        flash(f"节点 #{node_id} 已设为当前使用节点。", "success")
-        app.logger.info("Web 选择节点：group=%s node=%s", group_id, node_id)
+        refresh_ok, refresh_message = refresh_all_country_gateways()
+        if refresh_ok:
+            flash(f"节点 #{node_id} 已设为当前使用节点。全局代理配置已自动刷新。", "success")
+        else:
+            flash(f"节点已选择，但自动刷新代理配置失败：{refresh_message}", "error")
+        app.logger.info("Web 选择节点：group=%s node=%s refresh=%s", group_id, node_id, refresh_ok)
     else:
         flash(f"选择失败：{message}", "error")
         app.logger.error("Web 选择节点失败：%s", message)
@@ -1390,6 +1435,22 @@ def web_delete_country_group(group_id):
 # ============================================================
 # 代理入口初始化与配置生成
 # ============================================================
+
+@app.route("/country/<int:group_id>/proxy/activate", methods=["POST"])
+def activate_country_proxy(group_id):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+    code = data["country"]["country_code"]
+    success, message = activate_country_gateway(code)
+    if success:
+        flash(f"{code} 国家代理已启动。{message}", "success")
+        app.logger.info("一键启动国家代理：group=%s country=%s", group_id, code)
+    else:
+        flash(f"{code} 国家代理启动失败：{message}", "error")
+        app.logger.error("一键启动国家代理失败：%s", message)
+    return redirect(url_for("country_detail", group_id=group_id) + "#country-proxy-activation")
+
 
 @app.route("/country/<int:group_id>/endpoint/init", methods=["POST"])
 def web_init_country_endpoints(group_id):
@@ -2122,15 +2183,11 @@ DASHBOARD_HTML = """
                 <li><strong>检测节点：</strong>等待检测任务完成。检测结果和过程记录在“添加节点”页；可重测失败节点或全部节点。</li>
                 <li><strong>建立国家分类：</strong>按检测到的出口国家批量创建分类并归类；无法识别国家的节点保留待处理，可稍后重测或手动归类。</li>
                 <li><strong>选择国家出口：</strong>进入国家详情页，为每个国家选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
-                <li><strong>生成并启动代理：</strong>生成全局代理配置，再启动共享 sing-box 和有启用入口的国家网关。启动后检查入口状态和连接监控。</li>
+                <li><strong>启动国家代理：</strong>进入国家详情页点击“一键启动此国家代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
             </ol>
             <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
-                <a class="btn" href="{{ url_for('add_nodes_page') }}">第 1 步：导入与检测节点</a>
-                <form method="POST" action="{{ url_for('web_generate_proxy_configs') }}" onsubmit="return confirm('根据当前国家选择节点和已启用入口生成全局配置？');">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit">第 5 步：生成全局代理配置</button>
-                </form>
+                <a class="btn" href="{{ url_for('add_nodes_page') }}">导入与检测节点</a>
             </div>
         </div>
     </section>
@@ -3027,6 +3084,22 @@ COUNTRY_HTML = """
     </section>
 
     
+    <section class="section" id="country-proxy-activation">
+        <h2>国家代理服务</h2>
+        <div class="form-panel">
+            {% if data.selected_node_id %}
+                <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家代理。</p>
+                <form method="POST" action="{{ url_for('activate_country_proxy', group_id=data.country.id) }}"
+                      onsubmit="return confirm('启动 {{ data.country.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本国家独立网关。其他国家已启用代理也会同步更新，可能出现短暂连接中断。');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit">一键启动此国家代理</button>
+                </form>
+            {% else %}
+                <p class="management-note">请先在上方节点列表选择一个可用出口节点，再启动本国家代理。</p>
+            {% endif %}
+        </div>
+    </section>
+
     <section class="section">
         <h2>代理入口管理</h2>
 
@@ -3108,7 +3181,7 @@ COUNTRY_HTML = """
                 </div>
 
                 <p class="management-note">
-                    修改端口或启停状态只更新数据库，不会自动重启 sing-box。
+                    修改端口或启停状态会自动同步本国家网关；切换出口节点会自动重建全局配置。
                 </p>
             </div>
             {% endfor %}
@@ -3182,7 +3255,7 @@ COUNTRY_HTML = """
     </section>
 
     <footer>
-        本页面可以管理节点分类、代理入口和本国账号 · 不会自动重启长期运行的 sing-box
+        本页面可以管理节点分类、代理入口和本国账号 · 国家代理由一键启动与自动同步维护
     </footer>
 
 </main>

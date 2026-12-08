@@ -1567,44 +1567,96 @@ def normalize_endpoint_protocol(value):
 
 
 def init_proxy_endpoints(args):
-    """初始化入口配置，不覆盖已有记录。"""
+    """初始化所有国家入口；缺失端口自动分配且不覆盖已有端口。"""
     conn = connect_db(args.db)
     now = utc_now()
     created = 0
+    assigned = 0
+
+    def port_is_free(port):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("0.0.0.0", int(port)))
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.close()
 
     try:
+        conn.execute("BEGIN IMMEDIATE")
         groups = conn.execute("""
-            SELECT id, country_code
-            FROM country_groups
+            SELECT id, country_code FROM country_groups
+            ORDER BY UPPER(country_code), id
         """).fetchall()
+        existing = conn.execute("""
+            SELECT listen_port FROM proxy_endpoints
+            WHERE listen_port IS NOT NULL
+        """).fetchall()
+        used = {int(row["listen_port"]) for row in existing}
+        settings_path = CONFIG_DIR / "endpoint-port-settings.json"
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            next_port = int(settings.get("start_port", 21001))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            next_port = 21001
+        if not 1024 <= next_port <= 65517:
+            next_port = 21001
+
+        def allocate_port(preferred=None):
+            nonlocal next_port
+            candidates = []
+            if preferred:
+                candidates.append(int(preferred))
+            while next_port <= 65535:
+                candidates.append(next_port)
+                next_port += 1
+                if len(candidates) > 65536:
+                    break
+            for candidate in candidates:
+                if candidate in used or not 1024 <= candidate <= 65535:
+                    continue
+                if not port_is_free(candidate):
+                    continue
+                used.add(candidate)
+                return candidate
+            raise RuntimeError("没有可用的代理 TCP 端口，请调整入口起始端口。")
 
         for group in groups:
-            code = group["country_code"].upper()
-            ports = COUNTRY_PORTS.get(code)
-
+            code = str(group["country_code"]).upper()
+            preferred = COUNTRY_PORTS.get(code)
             for index, protocol in enumerate(("socks5", "http")):
-                port = ports[index] if ports else None
-                enabled = 1 if port else 0
-
-                cursor = conn.execute("""
-                    INSERT OR IGNORE INTO proxy_endpoints
-                    (group_id, protocol, enabled, listen_host,
-                     listen_port, username, created_at, updated_at)
-                    VALUES (?, ?, ?, '127.0.0.1', ?, 'localproxy', ?, ?)
-                """, (
-                    group["id"], protocol, enabled,
-                    port, now, now
-                ))
-
-                created += cursor.rowcount
+                row = conn.execute("""
+                    SELECT id, listen_port FROM proxy_endpoints
+                    WHERE group_id=? AND protocol=?
+                """, (group["id"], protocol)).fetchone()
+                if row is None:
+                    port = allocate_port(preferred[index] if preferred else None)
+                    conn.execute("""
+                        INSERT INTO proxy_endpoints
+                        (group_id, protocol, enabled, listen_host, listen_port,
+                         username, created_at, updated_at)
+                        VALUES (?, ?, 0, '127.0.0.1', ?, 'localproxy', ?, ?)
+                    """, (group["id"], protocol, port, now, now))
+                    created += 1
+                    assigned += 1
+                elif row["listen_port"] is None:
+                    port = allocate_port(preferred[index] if preferred else None)
+                    conn.execute("""
+                        UPDATE proxy_endpoints
+                        SET listen_port=?, updated_at=?
+                        WHERE id=?
+                    """, (port, now, row["id"]))
+                    assigned += 1
 
         conn.commit()
-        print(f"入口初始化完成，新增记录：{created}")
-        print("已有入口配置不会被覆盖。")
-
+        print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned 个}。")
+        print("已有非空端口保持不变；新国家会自动获得 SOCKS5 / HTTP 两个端口。")
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
-
     return 0
 
 

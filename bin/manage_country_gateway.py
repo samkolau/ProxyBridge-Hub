@@ -23,6 +23,13 @@ MODE_FILE = Path("/var/lib/multicountry-proxy/access-mode.json")
 SERVICE_PREFIX = "multicountry-gateway@"
 INTERNAL_HOST = "172.17.0.1"
 PUBLIC_HOST = "0.0.0.0"
+APP_PYTHON = PREFIX / "venv" / "bin" / "python"
+APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multicountry.py"
+DATA_DIR = PREFIX / "data"
+SECRETS_DIR = PREFIX / "secrets"
+REPORT_FILE = CONFIG_DIR / "entrypoints-report.json"
+SINGBOX_CONFIG = CONFIG_DIR / "sing-box-country-entrypoints.json"
+CREDENTIALS_FILE = SECRETS_DIR / "singbox-internal-credentials.txt"
 
 
 def normalize_country(value: str) -> str:
@@ -116,6 +123,140 @@ def run_systemctl(*args: str) -> subprocess.CompletedProcess:
         ["/usr/bin/systemctl", *args],
         text=True, capture_output=True, timeout=45,
     )
+
+
+
+def run_as_app(*args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    """Run the project CLI with the unprivileged application account."""
+    env = {
+        **os.environ,
+        "MULTICOUNTRY_DATA_DIR": str(DATA_DIR),
+        "MULTICOUNTRY_CONFIG_DIR": str(CONFIG_DIR),
+        "MULTICOUNTRY_SECRETS_DIR": str(SECRETS_DIR),
+        "PYTHONIOENCODING": "utf-8",
+    }
+    return subprocess.run(
+        ["/usr/sbin/runuser", "-u", "multicountry", "--",
+         "/usr/bin/env", *[f"{key}={value}" for key, value in env.items()
+                          if key.startswith("MULTICOUNTRY_") or key == "PYTHONIOENCODING"],
+         str(APP_PYTHON), str(APP_SCRIPT), "--db", str(DB_PATH), *map(str, args)],
+        text=True, capture_output=True, timeout=timeout, check=False,
+    )
+
+
+def checked_app(*args: str, timeout: int = 180) -> str:
+    result = run_as_app(*args, timeout=timeout)
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part.strip())
+    if result.returncode:
+        raise RuntimeError(output or f"项目命令执行失败：{args[0] if args else ''}")
+    return output
+
+
+def generate_global_config() -> None:
+    """Regenerate sing-box and country gateway config from the live DB."""
+    mode = load_mode()
+    listen_host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+    output = checked_app(
+        "entrypoints",
+        "--output", SINGBOX_CONFIG,
+        "--report", REPORT_FILE,
+        "--credentials", CREDENTIALS_FILE,
+        "--gateway-config", AGGREGATE_CONFIG,
+        "--internal-port-start", "24000",
+        "--api-port", "29090",
+        "--listen", listen_host,
+    )
+    os.chmod(SINGBOX_CONFIG, 0o640)
+    os.chown(SINGBOX_CONFIG, -1, grp.getgrnam("multicountry").gr_gid)
+    os.chmod(AGGREGATE_CONFIG, 0o640)
+    os.chown(AGGREGATE_CONFIG, -1, grp.getgrnam("multicountry").gr_gid)
+    os.chmod(CREDENTIALS_FILE, 0o600)
+    os.chown(CREDENTIALS_FILE, -1, grp.getgrnam("multicountry").gr_gid)
+    os.chmod(REPORT_FILE, 0o640)
+    os.chown(REPORT_FILE, -1, grp.getgrnam("multicountry").gr_gid)
+    check = subprocess.run(
+        [str(PREFIX / "bin" / "sing-box"), "check", "-c", str(SINGBOX_CONFIG)],
+        text=True, capture_output=True, timeout=30, check=False,
+    )
+    if check.returncode:
+        raise RuntimeError((check.stderr or check.stdout or "sing-box 配置校验失败").strip())
+    print(output)
+
+
+def migrate_legacy_gateway() -> None:
+    """One-time, explicitly authorized migration from the old shared gateway."""
+    service = "multicountry-account-gateway.service"
+    active = run_systemctl("is-active", "--quiet", service).returncode == 0
+    enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    if active:
+        result = run_systemctl("stop", service)
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout or "旧版账号网关停止失败").strip())
+    if enabled:
+        result = run_systemctl("disable", service)
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout or "旧版账号网关取消开机启动失败").strip())
+    if run_systemctl("is-active", "--quiet", service).returncode == 0:
+        raise RuntimeError("旧版账号网关停止后仍处于 active 状态")
+    print("旧版全国家账号网关已停止并禁用；后续由独立国家网关接管。")
+
+
+def activate_country(country: str) -> None:
+    """Provision and start one country, rebuilding shared config automatically."""
+    code = normalize_country(country)
+    with sqlite3.connect(DB_PATH) as conn:
+        selected = conn.execute("""
+            SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code),
+                   UPPER(g.country_code)
+            FROM country_selections s
+            JOIN nodes n ON n.id=s.node_id
+            JOIN country_groups g ON g.id=s.group_id
+            WHERE UPPER(g.country_code)=?
+        """, (code,)).fetchone()
+    if not selected:
+        raise RuntimeError(f"{code} 尚未选择当前出口节点，请先在国家详情页选择一个可用节点。")
+    if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
+        raise RuntimeError(f"{code} 当前选择节点不可用或出口国家不匹配，请重新选择节点。")
+
+    # Retire the old all-country listener before probing/claiming its ports.
+    migrate_legacy_gateway()
+    print(checked_app("endpoint", "init"))
+
+    with sqlite3.connect(DB_PATH, timeout=15) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("""
+            SELECT e.id, e.listen_port
+            FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=?
+        """, (code,)).fetchall()
+        if len(rows) != 2 or any(not row[1] for row in rows):
+            raise RuntimeError(f"{code} 的 SOCKS5 / HTTP 入口端口未能完整分配。")
+        conn.execute("""
+            UPDATE proxy_endpoints SET enabled=1, updated_at=CURRENT_TIMESTAMP
+            WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+        """, (code,))
+        conn.commit()
+
+    generate_global_config()
+    singbox_active = run_systemctl(
+        "is-active", "--quiet", "multicountry-singbox.service"
+    ).returncode == 0
+    if singbox_active:
+        result = run_systemctl("restart", "multicountry-singbox.service")
+    else:
+        result = run_systemctl("enable", "multicountry-singbox.service")
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 开机启用失败").strip())
+        result = run_systemctl("start", "multicountry-singbox.service")
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 启动/重启失败").strip())
+    if run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
+        raise RuntimeError("共享 sing-box 启动后未处于 active 状态")
+    sync_all()
+    country_config = json.loads((GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8"))
+    verify_country_listeners(code, country_config.get("endpoints", []))
+    print(f"{code} 已启动：SOCKS5 / HTTP 入口自动分配、启用并通过监听检查。")
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
@@ -592,15 +733,18 @@ def sync_all() -> None:
 
 
 def refresh_all() -> None:
+    migrate_legacy_gateway()
+    generate_global_config()
     sync_all()
     active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
     if not active:
-        print("共享 sing-box 当前未运行；配置已更新，未自动启动。")
+        print("共享 sing-box 当前未运行；全局配置已自动更新，未擅自启动代理服务。")
         return
     result = run_systemctl("restart", "multicountry-singbox.service")
     if result.returncode or run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
         raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
-    print("共享 sing-box 已重启；国家 gateway 仅在各自配置发生变化时才会重启。")
+    sync_all()
+    print("全局配置已自动刷新；共享 sing-box 已重载，各国家网关已核验。")
 
 
 def main() -> int:
@@ -611,6 +755,8 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sync = sub.add_parser("sync-country")
     sync.add_argument("country")
+    activate = sub.add_parser("activate-country")
+    activate.add_argument("country")
     endpoint_set = sub.add_parser("endpoint-set")
     endpoint_set.add_argument("country")
     endpoint_set.add_argument("protocol", choices=("socks5", "http"))
@@ -625,6 +771,8 @@ def main() -> int:
     try:
         if args.command == "sync-country":
             sync_country(args.country)
+        elif args.command == "activate-country":
+            activate_country(args.country)
         elif args.command == "endpoint-set":
             apply_endpoint_transaction(args.country, args.protocol, "set", args.port)
         elif args.command == "endpoint-state":
