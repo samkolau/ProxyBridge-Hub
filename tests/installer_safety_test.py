@@ -24,9 +24,9 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<\'PY\'', self.source)
         self.assertIn("PORT_GAP < 5000 || PORT_GAP > 10000", self.source)
         self.assertIn('-e "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
-        self.assertIn('-e "s/__ADMIN_BIND__/127.0.0.1/g"', self.source)
-        self.assertIn('-e "s/__ADMIN_HTTPS__/0/g"', self.source)
-        self.assertIn('-e "s/__TRUST_PROXY_HEADERS__/0/g"', self.source)
+        self.assertIn('-e "s/__ADMIN_BIND__/$ADMIN_BIND/g"', self.source)
+        self.assertIn('-e "s/__ADMIN_HTTPS__/$ADMIN_HTTPS/g"', self.source)
+        self.assertIn('-e "s/__TRUST_PROXY_HEADERS__/$ADMIN_TRUST_PROXY/g"', self.source)
         self.assertLess(
             self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
             self.source.index("trap rollback EXIT"),
