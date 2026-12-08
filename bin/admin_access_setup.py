@@ -23,6 +23,11 @@ STATE = Path("/var/lib/multicountry-proxy")
 ACME_ROOT = STATE / "acme-webroot"
 RESULT_KEYS = ("mode", "bind", "https", "trust_proxy", "public_url",
                "proxy_server", "proxy_port", "host", "email", "cert", "key")
+CREATED_PATHS = []
+BACKUPS = {}
+ENABLED_MODULES = []
+ENABLED_CONFS = []
+RELOAD_SERVICES = set()
 
 
 def run(args, check=True):
@@ -113,7 +118,43 @@ def write_new(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     os.chmod(path, 0o644)
+    CREATED_PATHS.append(path)
     return path
+
+
+def enable_apache_module(module):
+    was_enabled = run(["a2query", "-m", module], check=False).returncode == 0 if shutil.which("a2query") else False
+    result = run(["a2enmod", module], check=False)
+    if result.returncode:
+        raise RuntimeError("启用 Apache 模块 {} 失败：{}".format(module, result.stdout))
+    if not was_enabled:
+        ENABLED_MODULES.append(module)
+
+
+def enable_apache_conf(name):
+    was_enabled = run(["a2query", "-c", name], check=False).returncode == 0 if shutil.which("a2query") else False
+    result = run(["a2enconf", name], check=False)
+    if result.returncode:
+        raise RuntimeError("启用 Apache 配置 {} 失败：{}".format(name, result.stdout))
+    if not was_enabled:
+        ENABLED_CONFS.append(name)
+
+
+def rollback():
+    for service in sorted(RELOAD_SERVICES):
+        if service == "apache2":
+            for name in reversed(ENABLED_CONFS):
+                run(["a2disconf", name], check=False)
+            for module in reversed(ENABLED_MODULES):
+                run(["a2dismod", module], check=False)
+        for path, snapshot in BACKUPS.items():
+            path.write_text(snapshot, encoding="utf-8")
+        for path in reversed(CREATED_PATHS):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        run(["systemctl", "reload", service], check=False)
 
 
 def apache_setup(host, port, cert, key, webroot):
@@ -144,12 +185,9 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 """.format(port=port, host=host, cert=cert, key=key, backend=ADMIN_PORT)
     write_new(conf, content)
     for module in ("ssl", "proxy", "proxy_http", "headers"):
-        result = run(["a2enmod", module], check=False)
-        if result.returncode:
-            raise RuntimeError("启用 Apache 模块 {} 失败：{}".format(module, result.stdout))
-    result = run(["a2enconf", "multicountry-proxy-admin"], check=False)
-    if result.returncode:
-        raise RuntimeError("启用 Apache 管理后台配置失败：{}".format(result.stdout))
+        enable_apache_module(module)
+    enable_apache_conf("multicountry-proxy-admin")
+    RELOAD_SERVICES.add("apache2")
     test = run(["apache2ctl", "configtest"], check=False)
     if test.returncode:
         raise RuntimeError("Apache 配置检查失败：{}".format(test.stdout))
@@ -188,6 +226,7 @@ server {{
     test = run(["nginx", "-t"], check=False)
     if test.returncode:
         raise RuntimeError("Nginx 配置检查失败：{}".format(test.stdout))
+    RELOAD_SERVICES.add("nginx")
     run(["systemctl", "reload", "nginx"])
     return conf
 
@@ -201,10 +240,7 @@ def caddy_setup(host, port, email, cert_pair):
     existing = main.read_text(encoding="utf-8")
     import_line = "import sites-enabled/*.caddy"
     if import_line not in existing:
-        backup = main.with_name("Caddyfile.multicountry-proxy-admin.bak")
-        if backup.exists():
-            raise RuntimeError("Caddyfile 备份文件已存在，拒绝覆盖：{}".format(backup))
-        shutil.copy2(main, backup)
+        BACKUPS[main] = existing
         main.write_text(existing.rstrip() + "\n\n" + import_line + "\n", encoding="utf-8")
     include_dir.mkdir(parents=True, exist_ok=True)
     if cert_pair:
@@ -222,13 +258,21 @@ def caddy_setup(host, port, email, cert_pair):
     test = run(["caddy", "validate", "--config", str(main)], check=False)
     if test.returncode:
         raise RuntimeError("Caddy 配置检查失败：{}".format(test.stdout))
+    RELOAD_SERVICES.add("caddy")
     run(["systemctl", "reload", "caddy"])
     return conf
 
 
 def request_cert(host, email, is_ip, webroot):
     if not shutil.which("certbot"):
-        raise RuntimeError("未检测到 Certbot。请先安装 Certbot，再重新运行安装器；不会自动停止现有 Web 服务。")
+        if not shutil.which("apt-get"):
+            raise RuntimeError("未检测到 Certbot，且当前系统没有 apt-get。请先安装 Certbot。")
+        update = run(["apt-get", "update"], check=False)
+        if update.returncode:
+            raise RuntimeError("apt-get update 失败，无法安全安装 Certbot：{}".format(update.stdout))
+        install = run(["apt-get", "install", "-y", "certbot"], check=False)
+        if install.returncode:
+            raise RuntimeError("安装 Certbot 失败：{}".format(install.stdout))
     version = run(["certbot", "--version"], check=False).stdout
     if is_ip:
         import re
@@ -324,10 +368,9 @@ def main():
             # Add a dedicated HTTP-01 challenge route before asking the CA.
             if server == "apache":
                 challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
-                if challenge_conf.exists():
-                    raise RuntimeError("Apache ACME 配置已存在，拒绝覆盖。")
                 write_new(challenge_conf, """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot))
-                run(["a2enconf", "multicountry-proxy-admin-acme"])
+                enable_apache_conf("multicountry-proxy-admin-acme")
+                RELOAD_SERVICES.add("apache2")
                 check = run(["apache2ctl", "configtest"], check=False)
                 if check.returncode:
                     raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
@@ -338,6 +381,7 @@ def main():
                 check = run(["nginx", "-t"], check=False)
                 if check.returncode:
                     raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
+                RELOAD_SERVICES.add("nginx")
                 run(["systemctl", "reload", "nginx"])
             if not pair:
                 pair = request_cert(host, email, is_ip, webroot)
@@ -350,11 +394,14 @@ def main():
             hook.parent.mkdir(parents=True, exist_ok=True)
             hook.write_text("#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service), encoding="utf-8")
             os.chmod(hook, 0o755)
-            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
         if server == "apache":
             config = apache_setup(host, port, cert, key, ACME_ROOT)
+            if "apache2" in RELOAD_SERVICES:
+                run(["systemctl", "reload", "apache2"])
+            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
+            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
         else:
             config = caddy_setup(host, port, email, pair)
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
@@ -372,5 +419,9 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
+        try:
+            rollback()
+        except Exception as rollback_exc:
+            print("配置回滚发生错误：{}".format(rollback_exc), file=sys.stderr)
         print("管理后台访问配置失败：{}".format(exc), file=sys.stderr)
         raise SystemExit(1)
