@@ -27,7 +27,7 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 1
 fi
 
-for command_name in python3 systemctl visudo runuser install cp mktemp rm; do
+for command_name in python3 systemctl visudo runuser install cp mktemp rm sed; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "缺少必要命令：$command_name" >&2
     exit 1
@@ -151,26 +151,45 @@ if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 65517 )); then
   echo "代理入口起始端口必须在 1024-65517。" >&2
   exit 1
 fi
-if (( 5000 >= PROXY_START_PORT && 5000 < PROXY_START_PORT + 18 )); then
-  echo "代理入口端口范围不能包含后台本机端口 5000。" >&2
+ADMIN_PORT="$(ask 'Web 管理后台本机端口（仅监听 127.0.0.1；默认值：50100）' '50100')"
+if ! [[ "$ADMIN_PORT" =~ ^[0-9]+$ ]] || (( ${#ADMIN_PORT} > 5 )); then
+  echo "管理后台端口必须是 1024-65535 范围内的十进制整数。" >&2
+  exit 1
+fi
+ADMIN_PORT=$((10#$ADMIN_PORT))
+if (( ADMIN_PORT < 1024 || ADMIN_PORT > 65535 )); then
+  echo "管理后台端口必须在 1024-65535。" >&2
+  exit 1
+fi
+if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + 18 )); then
+  echo "管理后台端口不能与代理入口端口范围重叠。" >&2
   exit 1
 fi
 
 # TCP bind probes happen before any installation changes.
-python3 - "$PROXY_START_PORT" <<'PY'
+# Proxy endpoints bind on all IPv4 interfaces; the admin binds only to loopback.
+python3 - "$PROXY_START_PORT" "$ADMIN_PORT" <<'PY'
 import socket
 import sys
 
 start = int(sys.argv[1])
-for port in list(range(start, start + 18)) + [5000]:
+admin_port = int(sys.argv[2])
+for port in range(start, start + 18):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        host = "0.0.0.0"
-        sock.bind((host, port))
+        sock.bind(("0.0.0.0", port))
     except OSError as exc:
-        raise SystemExit(f"TCP 端口 {port} 当前无法绑定：{exc}")
+        raise SystemExit(f"代理 TCP 端口 {port} 当前无法绑定：{exc}")
     finally:
         sock.close()
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    sock.bind(("127.0.0.1", admin_port))
+except OSError as exc:
+    raise SystemExit(f"管理后台 TCP 端口 {admin_port} 当前无法绑定：{exc}")
+finally:
+    sock.close()
 PY
 
 rollback() {
@@ -283,7 +302,8 @@ visudo -cf "$SUDOERS_FILE" >/dev/null
 
 SYSTEMD_RELOAD_NEEDED=1
 CREATED_FILES+=("$ADMIN_UNIT")
-install -m 0644 "$ROOT/systemd/proxy-admin.service" "$ADMIN_UNIT"
+sed "s/__ADMIN_PORT__/$ADMIN_PORT/g" "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
+chmod 0644 "$ADMIN_UNIT"
 CREATED_FILES+=("$SINGBOX_UNIT")
 install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
 CREATED_FILES+=("$LEGACY_GATEWAY_UNIT")
@@ -318,14 +338,14 @@ echo "安装文件已部署。"
 echo "应用目录：$PREFIX"
 echo "代理入口起始端口：$PROXY_START_PORT（每个国家分配两个连续 TCP 端口）"
 echo "初始访问模式：$INITIAL_MODE"
-echo "Web 管理后台仅监听 127.0.0.1:5000。"
+echo "Web 管理后台仅监听 127.0.0.1:$ADMIN_PORT。"
 echo "安装器没有配置或 reload Apache，也没有启用、启动、停止或重启任何服务。"
 echo
 echo "确认后可单独启动 Web 后台："
 echo "  sudo systemctl enable --now multicountry-proxy-admin.service"
 echo "通过 SSH 隧道访问："
-echo "  ssh -L 5000:127.0.0.1:5000 <VPS用户>@<VPS地址>"
-echo "然后打开：http://127.0.0.1:5000/admin/"
+echo "  ssh -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT <VPS用户>@<VPS地址>"
+echo "然后打开：http://127.0.0.1:$ADMIN_PORT/admin/"
 echo
 echo "sing-box、旧版账号网关及各国家 gateway 均未启动；生成并检查配置后再单独启动。"
 echo "注意：本安装器只支持首次安装；检测到现有应用目录或目标系统文件时会拒绝覆盖。"
