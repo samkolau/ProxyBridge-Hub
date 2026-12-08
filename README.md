@@ -11,7 +11,7 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
 - The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
-- HTTPS setup detects reusable certificates, verifies their hostname/IP SAN, expiry and matching private key, and otherwise requests a certificate. Apache/Nginx use Certbot HTTP-01 webroot validation; Caddy uses its native ACME client. Renewal is automated and only the selected proxy is gracefully reloaded after a Certbot renewal.
+- HTTPS setup detects reusable certificates, verifies their hostname/IP SAN, expiry and matching private key, and otherwise requests a certificate. Apache uses Certbot HTTP-01 webroot validation; Nginx uses its existing-vhost plugin or webroot validation; Caddy uses its native ACME client. Renewal is automated and only the selected proxy is gracefully reloaded after a Certbot renewal.
 - The installer does not enable UFW or change cloud firewall rules.
 
 ## Requirements
