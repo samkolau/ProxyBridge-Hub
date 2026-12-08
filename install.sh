@@ -203,6 +203,7 @@ rollback() {
   set +e
 
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
+  if [[ -n "${GEOIP_STAGE:-}" && -d "$GEOIP_STAGE" ]]; then rm -rf -- "$GEOIP_STAGE" || rollback_failed=1; fi
   for file in "${CREATED_FILES[@]}"; do
     rm -f -- "$file" || rollback_failed=1
     if [[ -e "$file" || -L "$file" ]]; then rollback_failed=1; fi
