@@ -28,6 +28,7 @@ class EndpointTransactionTests(unittest.TestCase):
         self.config.mkdir()
         self.gateways.mkdir()
         self.mode_file.write_text('{"mode":"public"}', encoding="utf-8")
+        self.used_ports = set()
         self.old_port = self.free_port()
         self.new_port = self.free_port()
         self._old_constants = (
@@ -144,10 +145,15 @@ class EndpointTransactionTests(unittest.TestCase):
         self.tmp.cleanup()
 
     @staticmethod
-    def free_port():
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
+    def free_port(self):
+        for _ in range(20):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            if port not in self.used_ports:
+                self.used_ports.add(port)
+                return port
+        raise RuntimeError("unable to allocate a unique local test port")
 
     def endpoint(self):
         with sqlite3.connect(self.db) as conn:
