@@ -10,7 +10,7 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - The Web dashboard can switch between **仅 VPS/Docker 内部使用** and **允许外部设备连接**. Public mode changes the bind address of enabled country gateways and applies the change to those gateway instances; it does not restart the shared sing-box process. The Web service's sudo permission is limited to a root-owned helper with fixed, validated subcommands for access-mode changes, country synchronization, and transactional endpoint changes; it does not grant a general root shell.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
-- The Web admin service listens only on `127.0.0.1:5000`. The installer does not configure, reload, or otherwise modify Apache; use an SSH tunnel to access the dashboard, or configure a reverse proxy separately after reviewing your existing web-server configuration.
+- The Web admin service listens only on `127.0.0.1` at the management port selected during installation (default `50100`). The installer checks that port before making system changes. It does not configure, reload, or otherwise modify Apache; use an SSH tunnel to access the dashboard, or configure a reverse proxy separately after reviewing your existing web-server configuration.
 - The installer does not enable UFW or change cloud firewall rules.
 
 ## Requirements
@@ -27,18 +27,18 @@ Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key i
 1. Extract the release archive on the Ubuntu server.
 2. Run `sudo bash install.sh`.
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
-4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal) and the proxy port range (default `21001`).
+4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the proxy port range (default `21001`), and the Web admin loopback port (default `50100`). The admin port must not overlap the 18-port proxy allocation range and must be available on `127.0.0.1`.
 5. On first installation, set the Web administrator password when prompted (at least 12 characters).
 6. Place the official Linux sing-box binary and GeoLite2 MMDB file at the paths above.
 7. After reviewing the installed unit files, start the Web admin service explicitly:
    `sudo systemctl enable --now multicountry-proxy-admin.service`
 8. Access the dashboard through an SSH tunnel. From your local computer, run:
-   `ssh -L 5000:127.0.0.1:5000 <VPS-user>@<VPS-address>`
-   Then open `http://127.0.0.1:5000/admin/` in your browser.
+   `ssh -L <admin-port>:127.0.0.1:<admin-port> <VPS-user>@<VPS-address>`
+   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/admin/` in your browser.
 
 The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target system file already exists, it exits without overwriting it. It does not configure or reload Apache, does not change firewall rules, and does not enable, start, stop, or restart any service. It runs `systemctl daemon-reload` only to register the newly installed unit definitions. If installation fails, it removes only files and directories created during that run; it does not restore or modify pre-existing files, and it does not signal running services.
 
-The Web admin service is bound to loopback. Do not expose port `5000` directly to the Internet. If you want to use Apache or another reverse proxy, configure that separately after checking for conflicts with your existing sites and listeners.
+The Web admin service is bound to loopback. Do not expose the selected admin port directly to the Internet. If you want to use Apache or another reverse proxy, configure that separately after checking for conflicts with your existing sites and listeners.
 
 ## Proxy port allocation
 
@@ -60,7 +60,7 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 
 ## Services
 
-- `multicountry-proxy-admin.service`: Gunicorn on `127.0.0.1:5000`
+- `multicountry-proxy-admin.service`: Gunicorn on `127.0.0.1:<installation-selected-admin-port>` (default `50100`)
 - `multicountry-singbox.service`: one shared sing-box process with private per-country upstream inbounds on `127.0.0.1`
 - `multicountry-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per country, for example `multicountry-gateway@JP.service`
 
