@@ -73,7 +73,7 @@ def certificate_matches(cert, key, host, is_ip):
         if match.returncode:
             return False
         cert_pub = run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"]).stdout
-        key_pub = run(["openssl", "pkey", "-in", str(key), "-pubout"]).stdout
+        key_pub = run(["openssl", "pkey", "-passin", "pass:", "-in", str(key), "-pubout"]).stdout
         return cert_pub.strip() == key_pub.strip()
     except (OSError, subprocess.CalledProcessError):
         return False
@@ -520,8 +520,8 @@ def main():
             can_tlsalpn = not owner443 or '("caddy"' in owner443
             if not can_http01 and not can_tlsalpn:
                 raise RuntimeError("Caddy 自动申请证书需要 TCP 80 或 443 的 ACME 验证入口，但两个端口都被其他服务占用。")
-        if server in {"apache", "nginx"}:
-            ensure_certbot(is_ip)
+        if server in {"apache", "nginx"} and (not pair or str(pair[0]).startswith("/etc/letsencrypt/")):
+            ensure_certbot(is_ip if not pair else False)
             TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
         if server == "caddy":
             # Caddy's native ACME client renews DNS-name certificates automatically.
@@ -571,26 +571,27 @@ def main():
             if not pair:
                 pair = request_cert(host, email, is_ip, webroot)
             cert, key = map(str, pair)
-            # Persist a deploy hook so every successful renewal reloads only the selected proxy.
-            hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
-            if hook.exists():
-                raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
-            service = "apache2" if server == "apache" else "nginx"
-            hook.parent.mkdir(parents=True, exist_ok=True)
-            write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service))
-            os.chmod(hook, 0o755)
+            # Certbot-managed certificates get an explicit graceful-reload deploy hook.
+            if str(cert).startswith("/etc/letsencrypt/"):
+                hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
+                if hook.exists():
+                    raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
+                service = "apache2" if server == "apache" else "nginx"
+                hook.parent.mkdir(parents=True, exist_ok=True)
+                write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service))
+                os.chmod(hook, 0o755)
         if server == "apache":
             config = apache_setup(host, port, cert, key, ACME_ROOT)
             if "apache2" in RELOAD_SERVICES:
                 run(["systemctl", "reload", "apache2"])
-            timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
-            if timer_result.returncode:
-                raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
+                timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+                if timer_result.returncode:
+                    raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
-            timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
-            if timer_result.returncode:
-                raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
+                timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+                if timer_result.returncode:
+                    raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         else:
             config = caddy_setup(host, port, email, pair)
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
