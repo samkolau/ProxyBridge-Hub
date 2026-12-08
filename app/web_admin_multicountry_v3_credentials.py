@@ -597,6 +597,48 @@ def check_all_nodes_web():
     return redirect(url_for("add_nodes_page"))
 
 
+@app.route("/api/nodes/check-history")
+def node_check_history_api():
+    """为添加节点页提供实时检测日志和后台任务状态。"""
+    pid_path = DATA_DIR / "jobs" / "node-check.pid"
+    running = False
+    pid = None
+
+    if pid_path.exists():
+        try:
+            pid = int(pid_path.read_text(encoding="ascii").strip())
+            os.kill(pid, 0)
+            # 避免 PID 被系统复用后误判为检测任务仍在运行。
+            command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\x00", b" ").decode("utf-8", "replace")
+            running = str(MAIN_SCRIPT) in command_line and "node" in command_line
+        except (ValueError, ProcessLookupError, FileNotFoundError, PermissionError, OSError):
+            running = False
+
+        if not running:
+            try:
+                pid_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    history = ""
+    history_path = node_check_history_path()
+    if history_path.exists():
+        try:
+            history = history_path.read_text(encoding="utf-8", errors="replace")[-30000:]
+        except OSError:
+            history = "读取检测记录失败。"
+
+    response = jsonify({
+        "history": history,
+        "running": running,
+        "pid": pid if running else None,
+        "updated_at": time.time(),
+    })
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
 @app.route("/nodes/check-history/clear", methods=["POST"])
 def clear_node_check_history():
     path = node_check_history_path()
@@ -1988,9 +2030,48 @@ a {
                 <button type="submit" style="background:#64748b">清空检测记录</button>
             </form>
         </div>
-        <textarea readonly style="min-height:260px;white-space:pre;overflow:auto;">{{ check_history or '暂时没有检测记录。导入或重新检测节点后，过程会显示在这里。' }}</textarea>
+        <div id="check-task-status" class="notice" role="status" aria-live="polite" style="margin-bottom:10px;">正在读取检测任务状态……</div>
+        <textarea id="check-history-output" readonly aria-label="检测过程记录" style="min-height:260px;white-space:pre;overflow:auto;">{{ check_history or '暂时没有检测记录。导入或重新检测节点后，过程会显示在这里。' }}</textarea>
     </div>
 </main>
+<script>
+(() => {
+    const output = document.getElementById("check-history-output");
+    const status = document.getElementById("check-task-status");
+    const historyUrl = {{ url_for('node_check_history_api')|tojson }};
+    const emptyText = "暂时没有检测记录。导入或重新检测节点后，过程会显示在这里。";
+    let previousHistory = null;
+
+    async function refreshCheckHistory() {
+        try {
+            const response = await fetch(historyUrl, {
+                cache: "no-store",
+                credentials: "same-origin",
+                headers: { "Accept": "application/json" }
+            });
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            const data = await response.json();
+            const nextHistory = data.history || "";
+
+            if (nextHistory !== previousHistory) {
+                output.value = nextHistory || emptyText;
+                output.scrollTop = output.scrollHeight;
+                previousHistory = nextHistory;
+            }
+
+            status.textContent = data.running
+                ? "检测任务正在运行（PID " + data.pid + "），记录每秒自动更新并滚动到最新输出。"
+                : (nextHistory ? "检测任务当前未运行，已显示最新过程记录。" : "当前没有检测任务，也没有检测记录。");
+        } catch (error) {
+            status.textContent = "暂时无法读取检测状态，将自动重试：" + error.message;
+        }
+    }
+
+    output.scrollTop = output.scrollHeight;
+    refreshCheckHistory();
+    window.setInterval(refreshCheckHistory, 1200);
+})();
+</script>
 </body>
 </html>
 """
