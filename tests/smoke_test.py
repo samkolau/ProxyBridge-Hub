@@ -95,6 +95,18 @@ def main():
         assert len(gwc["endpoints"]) == 2
         assert set(gwc["upstreams"]) == {"TH", "TW", "JP"}
         assert len(sb["inbounds"]) == 3
+        first_internal_ports = {
+            item["tag"]: item["listen_port"] for item in sb["inbounds"]
+        }
+        first_upstreams = gwc["upstreams"]
+        run([sys.executable, str(parser), "--db", str(db), "entrypoints",
+             "--output", str(singbox_config), "--report", str(config / "report.json"),
+             "--credentials", str(root / "secrets.txt"), "--gateway-config", str(gateway_config),
+             "--internal-port-start", "24000", "--api-port", "29090", "--listen", "127.0.0.1"], env)
+        sb_again = json.loads(singbox_config.read_text(encoding="utf-8"))
+        gwc_again = json.loads(gateway_config.read_text(encoding="utf-8"))
+        assert gwc_again["upstreams"] == first_upstreams
+        assert {item["tag"]: item["listen_port"] for item in sb_again["inbounds"]} == first_internal_ports
 
         spec = importlib.util.spec_from_file_location("gateway_module", APP / "account_gateway_multicountry.py")
         gateway_module = importlib.util.module_from_spec(spec)
