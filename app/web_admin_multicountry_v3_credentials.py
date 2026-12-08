@@ -960,57 +960,67 @@ def delete_country_node(group_id, node_id):
     return redirect(url_for("country_detail", group_id=group_id))
 
 
-@app.route("/nodes/failed", methods=["GET", "POST"])
-def failed_nodes_page():
+@app.route("/nodes/failed", defaults={"status": "failed"}, methods=["GET", "POST"])
+@app.route("/nodes/<status>", methods=["GET", "POST"])
+def failed_nodes_page(status):
+    if status not in ("active", "failed"):
+        abort(404)
+
+    status_label = "有效节点" if status == "active" else "检测失败节点"
+
     if request.method == "POST":
         if request.form.get("confirm_delete") != "yes":
             flash("未确认批量删除，数据库没有变化。", "error")
-            return redirect(url_for("failed_nodes_page"))
+            return redirect(url_for("failed_nodes_page", status=status))
 
         conn = open_writable_db()
         try:
-            total_failed = conn.execute(
-                "SELECT COUNT(*) FROM nodes WHERE status='failed'"
+            total_nodes = conn.execute(
+                "SELECT COUNT(*) FROM nodes WHERE status=?",
+                (status,),
             ).fetchone()[0]
             protected = conn.execute(
                 """
                 SELECT COUNT(*)
                 FROM nodes n
-                WHERE n.status='failed'
+                WHERE n.status=?
                   AND EXISTS (
                       SELECT 1 FROM country_selections cs
                       WHERE cs.node_id=n.id
                   )
-                """
+                """,
+                (status,),
             ).fetchone()[0]
             cursor = conn.execute(
                 """
                 DELETE FROM nodes
-                WHERE status='failed'
-                  AND id NOT IN (
-                      SELECT node_id FROM country_selections
+                WHERE status=?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM country_selections cs
+                      WHERE cs.node_id=nodes.id
                   )
-                """
+                """,
+                (status,),
             )
             deleted = cursor.rowcount
             conn.commit()
         except Exception:
             conn.rollback()
-            app.logger.exception("批量清理检测失败节点时发生错误")
+            app.logger.exception("批量清理%s时发生错误", status_label)
             flash("批量删除失败，数据库事务已回滚。", "error")
-            return redirect(url_for("failed_nodes_page"))
+            return redirect(url_for("failed_nodes_page", status=status))
         finally:
             conn.close()
 
         app.logger.warning(
-            "Web 批量清理检测失败节点：deleted=%s protected=%s total=%s",
-            deleted, protected, total_failed,
+            "Web 批量清理节点：status=%s deleted=%s protected=%s total=%s",
+            status, deleted, protected, total_nodes,
         )
-        message = f"已从 nodes.db 永久删除 {deleted} 条检测失败节点。"
+        message = f"已从 nodes.db 永久删除 {deleted} 条{status_label}。"
         if protected:
-            message += f"另有 {protected} 条仍被国家选择记录引用，已保留；请先取消选择再处理。"
+            message += f"另有 {protected} 条仍被国家当前出口选择引用，已保留；请先取消选择再处理。"
         flash(message, "success" if deleted or not protected else "error")
-        return redirect(url_for("failed_nodes_page"))
+        return redirect(url_for("failed_nodes_page", status=status))
 
     conn = open_readonly_db()
     try:
@@ -1018,23 +1028,25 @@ def failed_nodes_page():
             """
             SELECT n.id, n.name, n.protocol, n.server, n.server_port,
                    n.exit_ip, n.country_code, n.country_name, n.checked_at,
-                   g.name AS group_name, g.country_code AS group_code
+                   n.enabled, g.name AS group_name, g.country_code AS group_code
             FROM nodes n
             LEFT JOIN country_groups g ON g.id=n.group_id
-            WHERE n.status='failed'
+            WHERE n.status=?
             ORDER BY n.checked_at DESC, n.id DESC
-            """
+            """,
+            (status,),
         ).fetchall()
         selected_count = conn.execute(
             """
             SELECT COUNT(*)
             FROM nodes n
-            WHERE n.status='failed'
+            WHERE n.status=?
               AND EXISTS (
                   SELECT 1 FROM country_selections cs
                   WHERE cs.node_id=n.id
               )
-            """
+            """,
+            (status,),
         ).fetchone()[0]
     finally:
         conn.close()
@@ -1043,8 +1055,51 @@ def failed_nodes_page():
         FAILED_NODES_HTML,
         nodes=[dict(row) for row in rows],
         selected_count=selected_count,
+        status=status,
+        status_label=status_label,
         csrf_token=get_csrf_token(),
     )
+
+
+@app.route("/nodes/<status>/delete/<int:node_id>", methods=["POST"])
+def delete_status_node(status, node_id):
+    if status not in ("active", "failed"):
+        abort(404)
+    status_label = "有效节点" if status == "active" else "检测失败节点"
+    conn = open_writable_db()
+    try:
+        node = conn.execute(
+            "SELECT id FROM nodes WHERE id=? AND status=?",
+            (node_id, status),
+        ).fetchone()
+        if node is None:
+            flash("节点不存在或状态已变化，未执行删除。", "error")
+            return redirect(url_for("failed_nodes_page", status=status))
+
+        selected = conn.execute(
+            "SELECT 1 FROM country_selections WHERE node_id=? LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        if selected:
+            flash(
+                f"节点 #{node_id} 仍被国家当前出口选择引用，请先取消选择再删除。",
+                "error",
+            )
+            return redirect(url_for("failed_nodes_page", status=status))
+
+        conn.execute("DELETE FROM nodes WHERE id=? AND status=?", (node_id, status))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        app.logger.exception("删除%s失败：node=%s", status_label, node_id)
+        flash(f"删除节点 #{node_id} 失败，请查看管理后台日志。", "error")
+        return redirect(url_for("failed_nodes_page", status=status))
+    finally:
+        conn.close()
+
+    app.logger.warning("Web 单条删除节点：status=%s node=%s", status, node_id)
+    flash(f"节点 #{node_id} 已从 nodes.db 永久删除。", "success")
+    return redirect(url_for("failed_nodes_page", status=status))
 
 
 # ============================================================
@@ -2225,7 +2280,6 @@ a {
 
             <div class="actions">
                 <button type="submit">导入并检测节点</button>
-                <a href="{{ url_for('failed_nodes_page') }}">管理检测失败节点</a>
                 <a href="{{ url_for('dashboard') }}">取消</a>
             </div>
         </form>
@@ -2387,7 +2441,6 @@ DASHBOARD_HTML = """
             </p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <a href="{{ url_for('add_nodes_page') }}" class="btn">+ 添加节点</a>
-                <a href="{{ url_for('failed_nodes_page') }}" class="btn">管理检测失败节点</a>
             </div>
         </div>
     </section>
@@ -2406,8 +2459,22 @@ DASHBOARD_HTML = """
                 <tbody>
                     {% for item in data.status_counts %}
                     <tr>
-                        <td>{{ item.status }}</td>
-                        <td>{{ item.count }}</td>
+                        <td>
+                            {% if item.status in ('active', 'failed') %}
+                                <a href="{{ url_for('failed_nodes_page', status=item.status) }}">
+                                    {{ '有效节点' if item.status == 'active' else '检测失败节点' }}
+                                </a>
+                            {% else %}
+                                {{ item.status }}
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if item.status in ('active', 'failed') %}
+                                <a href="{{ url_for('failed_nodes_page', status=item.status) }}">{{ item.count }}</a>
+                            {% else %}
+                                {{ item.count }}
+                            {% endif %}
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -3023,16 +3090,21 @@ FAILED_NODES_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>检测失败节点管理</title>
+<title>{{ status_label }}管理</title>
 """ + STYLE + """
 </head>
 <body>
 <header>
-    <h1>检测失败节点管理</h1>
-    <p>集中查看并清理检测状态为 failed 的节点</p>
+    <h1>{{ status_label }}管理</h1>
+    <p>查看、单独删除或批量清理当前状态的节点</p>
 </header>
 <main>
     <p><a class="back-link" href="{{ url_for('dashboard') }}">← 返回仪表盘</a></p>
+    <p>
+        <a href="{{ url_for('failed_nodes_page', status='active') }}">有效节点</a>
+        ·
+        <a href="{{ url_for('failed_nodes_page', status='failed') }}">检测失败节点</a>
+    </p>
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
         <div class="panel" style="padding:14px 18px;margin-bottom:12px">
@@ -3045,30 +3117,31 @@ FAILED_NODES_HTML = """
         {% endfor %}
     {% endwith %}
     <section class="section">
-        <div class="panel">
+        <div class="panel" style="padding:18px">
             <h2>清理说明</h2>
-            <p>当前检测失败节点：<strong>{{ nodes|length }}</strong> 条。</p>
-            <p>批量删除只处理检测状态为 <code>failed</code> 的节点，不会删除 pending 或 active 节点，也不会删除国家分类、代理入口或检测日志。</p>
-            <p>仍被国家当前选择记录引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
-            {% if nodes %}
-            <form method="POST" action="{{ url_for('failed_nodes_page') }}"
-                  onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前选择引用的检测失败节点吗？此操作无法撤销。');">
+            <p>当前{{ status_label }}：<strong>{{ nodes|length }}</strong> 条。</p>
+            <p>批量删除只处理状态为 <code>{{ status }}</code> 的节点，不会删除其他状态节点、国家分类、代理入口或检测日志。</p>
+            <p>仍被国家当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
+            {% if nodes|length > selected_count %}
+            <form method="POST" action="{{ url_for('failed_nodes_page', status=status) }}"
+                  onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前出口选择引用的{{ status_label }}吗？此操作无法撤销。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="confirm_delete" value="yes">
-                <button type="submit" class="danger">一键删除全部检测失败节点</button>
+                <button type="submit" class="danger">一键清除全部{{ status_label }}</button>
             </form>
             {% endif %}
         </div>
     </section>
     <section class="section">
-        <h2>失败节点列表</h2>
+        <h2>{{ status_label }}列表</h2>
         <div class="panel table-wrap">
             {% if nodes %}
             <table>
                 <thead>
                     <tr>
                         <th>节点 ID</th><th>名称</th><th>协议</th>
-                        <th>服务器</th><th>出口 IP</th><th>分类</th><th>最近检测</th>
+                        <th>服务器</th><th>出口 IP</th><th>分类</th>
+                        <th>最近检测</th><th>操作</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -3081,12 +3154,23 @@ FAILED_NODES_HTML = """
                         <td>{{ item.exit_ip or '-' }}</td>
                         <td>{{ item.group_name or '未分类' }}{% if item.group_code %} ({{ item.group_code }}){% endif %}</td>
                         <td>{{ item.checked_at or '-' }}</td>
+                        <td>
+                            {% if item.id in [] %}
+                            {% endif %}
+                            {% if item.id %}
+                            <form method="POST" action="{{ url_for('delete_status_node', status=status, node_id=item.id) }}"
+                                  onsubmit="return confirm('确定永久删除节点 #{{ item.id }}？此操作无法撤销。');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="danger">永久删除</button>
+                            </form>
+                            {% endif %}
+                        </td>
                     </tr>
                 {% endfor %}
                 </tbody>
             </table>
             {% else %}
-            <div class="empty">目前没有检测失败节点。</div>
+            <div class="empty">目前没有{{ status_label }}。</div>
             {% endif %}
         </div>
     </section>
