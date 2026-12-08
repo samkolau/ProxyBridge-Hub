@@ -177,7 +177,7 @@ def ensure_acme_webroot():
 
 def listener_process(port):
     if not shutil.which("ss"):
-        return None
+        raise RuntimeError("缺少 ss 命令（iproute2），无法安全判断端口归属。")
     output = run(["ss", "-lntp"], check=False).stdout
     matches = []
     for line in output.splitlines():
@@ -649,7 +649,8 @@ def main():
             not pair or (str(pair[0]).startswith("/etc/letsencrypt/") and certbot_uses_http01(pair[0]))
         ):
             port80 = listener_process(80)
-            if port80 and f'("{ {"apache": "apache2", "nginx": "nginx"}[server] }"' not in port80:
+            expected_http_process = "apache2" if server == "apache" else "nginx"
+            if port80 and f'("{expected_http_process}"' not in port80:
                 raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法完成 HTTP-01 验证/续期：{}".format(server, port80))
         if server == "caddy" and not pair:
             owner80 = listener_process(80)
