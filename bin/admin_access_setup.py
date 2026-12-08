@@ -24,7 +24,7 @@ ACME_MARKER = ACME_ROOT / ".managed-by-multicountry-proxy"
 ACME_ROOT_CREATED = False
 CREATED_DIRS = []
 RESULT_KEYS = ("mode", "bind", "https", "trust_proxy", "public_url",
-               "proxy_server", "proxy_port", "host", "email", "cert", "key")
+               "proxy_server", "proxy_port", "host", "email", "cert", "key", "renewal_mode")
 CREATED_PATHS = []
 BACKUPS = {}
 ENABLED_MODULES = []
@@ -619,7 +619,7 @@ def main():
     result = {"mode": mode, "bind": "127.0.0.1", "https": "0",
               "trust_proxy": "0", "public_url": "http://127.0.0.1:{}/".format(ADMIN_PORT),
               "proxy_server": "", "proxy_port": "", "host": "", "email": "",
-              "cert": "", "key": ""}
+              "cert": "", "key": "", "renewal_mode": ""}
     if mode == "1":
         print("\n严重安全提示：公网 HTTP 不加密。管理员密码、会话 Cookie 和后台数据")
         print("可能被链路上的网络运营者或攻击者窃听、篡改。仅建议临时或可信网络使用。")
@@ -795,10 +795,11 @@ def main():
         else:
             config = caddy_setup(host, port, email, pair)
         url_host = "[" + host + "]" if ":" in host else host
+        renewal_mode = "caddy" if server == "caddy" and not pair else ("certbot" if str(cert).startswith("/etc/letsencrypt/") else "external")
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
                        "public_url":"https://{}{}{}".format(url_host, "" if port == 443 else ":" + str(port), "/"),
                        "proxy_server":server, "proxy_port":str(port), "host":host,
-                       "email":email, "cert":str(cert), "key":str(key)})
+                       "email":email, "cert":str(cert), "key":str(key), "renewal_mode":renewal_mode})
     payload = {key: result[key] for key in RESULT_KEYS}
     payload.update({
         "created_paths": [str(path) for path in CREATED_PATHS],
