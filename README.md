@@ -66,7 +66,7 @@ Follow the numbered guide on the dashboard in order:
    Countries with no enabled external endpoints keep their private sing-box upstream but have no client-facing gateway listener.
 8. The dashboard's **代理访问范围** setting controls whether enabled gateways listen only on the VPS/Docker network or on all interfaces. Entering a public IP/domain only creates a shareable address; it does not open a listener or firewall. Public use additionally requires public mode, enabled endpoints, and the corresponding TCP ports allowed in the cloud firewall/UFW.
 
-The Web admin systemd unit intentionally retains `NoNewPrivileges=true`. Configuration generation therefore does not call `sudo` from the Web process; privileged service start/synchronization is a separate SSH step as shown above.
+The Web admin still runs as the unprivileged `multicountry` user. `NoNewPrivileges` is disabled only because sudo's setuid transition cannot work when it is enabled; the sudoers policy grants this account access only to the root-owned, argument-validated project helpers (not a root shell or arbitrary commands). Configuration generation itself does not call `sudo`; service start/synchronization remains a separate SSH step as shown above.
 
 ## Services
 
