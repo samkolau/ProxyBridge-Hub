@@ -179,20 +179,20 @@ def existing_vhost_uses(server, host, port):
         except OSError:
             continue
         if server == "apache":
-            for match in re.finditer(r"<VirtualHost\\s+([^>]+)>(.*?)</VirtualHost>", source, re.I | re.S):
-                if re.search(r":{}(?:\\s|$)".format(port), match.group(1)) and re.search(
-                    r"^\\s*ServerName\\s+{}\\s*$".format(re.escape(host)), match.group(2), re.I | re.M
+            for match in re.finditer(r"<VirtualHost\s+([^>]+)>(.*?)</VirtualHost>", source, re.I | re.S):
+                if re.search(r":{}(?:\s|$)".format(port), match.group(1)) and re.search(
+                    r"^\s*ServerName\s+{}\s*$".format(re.escape(host)), match.group(2), re.I | re.M
                 ):
                     return True
         elif server == "caddy":
-            pattern = r"^\\s*(?:https?://)?{}:{}\\s*\\{{".format(re.escape(host), port)
+            pattern = r"^\s*(?:https?://)?{}:{}\s*\{{".format(re.escape(host), port)
             if re.search(pattern, source, re.I | re.M):
                 return True
-            if port == 443 and re.search(r"^\\s*(?:https?://)?{}\\s*\\{{".format(re.escape(host)), source, re.I | re.M):
+            if port == 443 and re.search(r"^\s*(?:https?://)?{}\s*\{{".format(re.escape(host)), source, re.I | re.M):
                 return True
         else:
             clean = re.sub(r"(?m)#.*$", "", source)
-            for match in re.finditer(r"\\bserver\\s*\\{", clean):
+            for match in re.finditer(r"\bserver\s*\{", clean):
                 depth = 1
                 end = match.end()
                 while end < len(clean) and depth:
@@ -202,12 +202,11 @@ def existing_vhost_uses(server, host, port):
                         depth -= 1
                     end += 1
                 block = clean[match.end():end]
-                if re.search(r"^\\s*listen\\s+[^;]*\\b{}\\b".format(port), block, re.I | re.M) and re.search(
-                    r"^\\s*server_name\\s+[^;]*\\b{}\\b".format(re.escape(host)), block, re.I | re.M
+                if re.search(r"^\s*listen\s+[^;]*\b{}\b".format(port), block, re.I | re.M) and re.search(
+                    r"^\s*server_name\s+[^;]*\b{}\b".format(re.escape(host)), block, re.I | re.M
                 ):
                     return True
     return False
-
 
 def detect_servers():
     found = []
