@@ -64,6 +64,7 @@ ADMIN_HASH_ROUNDS = 310_000
 PUBLIC_PROXY_HOST_PATH = CONFIG_DIR / "proxy-public-host.txt"
 ACCESS_MODE_PATH = Path("/var/lib/multicountry-proxy/access-mode.json")
 ACCESS_MODE_HELPER = Path(os.environ.get("MULTICOUNTRY_ACCESS_MODE_HELPER", "/usr/local/sbin/multicountry-set-proxy-access"))
+GATEWAY_HELPER = Path(os.environ.get("MULTICOUNTRY_GATEWAY_HELPER", "/usr/local/sbin/multicountry-manage-country-gateway"))
 _pending_credentials = {}
 
 HOST = "127.0.0.1"
@@ -435,6 +436,27 @@ def run_node_command(*args, timeout=30):
     except Exception as exc:
         app.logger.exception("调用节点管理命令失败")
         return False, str(exc)
+
+def sync_country_gateway(country_code):
+    """同步并仅重启指定国家的 gateway 实例。"""
+    code = str(country_code).upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return False, "国家代码无效"
+    if not GATEWAY_HELPER.exists():
+        return False, "国家网关控制程序不存在，请重新运行升级程序"
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "sync-country", code],
+            capture_output=True, text=True, timeout=75, check=False,
+        )
+        detail = "\\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return result.returncode == 0, detail or ("同步成功" if result.returncode == 0 else "国家网关同步失败")
+    except Exception as exc:
+        app.logger.exception("同步国家网关失败：%s", code)
+        return False, str(exc)
+
 
 # ============================================================
 # 国家详情数据
@@ -1199,13 +1221,25 @@ def web_set_endpoint_port(group_id, protocol):
     )
 
     if success:
-        flash(f"{protocol.upper()} 入口端口已设置为 {port}。{message}", "success")
-        app.logger.info(
-            "Web 修改代理入口端口：country=%s protocol=%s port=%s",
-            data["country"]["country_code"],
-            protocol,
-            port,
-        )
+        sync_ok, sync_message = sync_country_gateway(data["country"]["country_code"])
+        if not sync_ok:
+            old_port = endpoint.get("listen_port")
+            if old_port:
+                run_node_command(
+                    "endpoint", "set",
+                    "--country", data["country"]["country_code"],
+                    "--protocol", protocol, "--port", old_port,
+                )
+                sync_country_gateway(data["country"]["country_code"])
+            flash(f"入口端口更新未能生效，已尝试恢复原设置：{sync_message}", "error")
+        else:
+            flash(f"{protocol.upper()} 入口端口已设置为 {port}。{sync_message}", "success")
+            app.logger.info(
+                "Web 修改代理入口端口：country=%s protocol=%s port=%s",
+                data["country"]["country_code"],
+                protocol,
+                port,
+            )
     else:
         flash(f"设置入口端口失败：{message}", "error")
 
@@ -1254,14 +1288,25 @@ def web_change_endpoint_state(group_id, protocol, action):
     )
 
     if success:
-        state_text = "启用" if action == "enable" else "停用"
-        flash(f"{protocol.upper()} 入口已{state_text}。{message}", "success")
-        app.logger.info(
-            "Web 修改代理入口状态：country=%s protocol=%s action=%s",
-            data["country"]["country_code"],
-            protocol,
-            action,
-        )
+        sync_ok, sync_message = sync_country_gateway(data["country"]["country_code"])
+        if not sync_ok:
+            rollback_action = "disable" if action == "enable" else "enable"
+            run_node_command(
+                "endpoint", rollback_action,
+                "--country", data["country"]["country_code"],
+                "--protocol", protocol,
+            )
+            sync_country_gateway(data["country"]["country_code"])
+            flash(f"入口状态更新失败，已尝试恢复原状态：{sync_message}", "error")
+        else:
+            state_text = "启用" if action == "enable" else "停用"
+            flash(f"{protocol.upper()} 入口已{state_text}。{sync_message}", "success")
+            app.logger.info(
+                "Web 修改代理入口状态：country=%s protocol=%s action=%s",
+                data["country"]["country_code"],
+                protocol,
+                action,
+            )
     else:
         flash(f"修改入口状态失败：{message}", "error")
 
