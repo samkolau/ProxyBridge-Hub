@@ -129,6 +129,41 @@ def main():
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5"], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "http"], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5", "--mode", "public"], env)
+
+        # The root gateway helper delegates all nodes.db reads/writes to this
+        # application-owned CLI; verify its snapshot/rollback contract.
+        endpoint_rows = json.loads(run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db", "list-endpoints"
+        ], env))
+        assert any(row["country_code"] == "TH" for row in endpoint_rows)
+        with sqlite3.connect(db) as conn:
+            old_internal_port = conn.execute("""
+                SELECT internal_port FROM proxy_endpoints
+                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                  AND protocol='socks5'
+            """).fetchone()[0]
+        changed_port = free_port()
+        snapshot_text = run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db",
+            "endpoint-apply", "TH", "socks5", "internal", "set", str(changed_port)
+        ], env)
+        snapshot = json.loads(snapshot_text)
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("""
+                SELECT internal_port FROM proxy_endpoints
+                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                  AND protocol='socks5'
+            """).fetchone()[0] == changed_port
+        run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db",
+            "endpoint-rollback", json.dumps(snapshot, separators=(",", ":"))
+        ], env)
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("""
+                SELECT internal_port FROM proxy_endpoints
+                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                  AND protocol='socks5'
+            """).fetchone()[0] == old_internal_port
         with sqlite3.connect(db) as conn:
             us_ranges = conn.execute("""
                 SELECT internal_port, external_port
