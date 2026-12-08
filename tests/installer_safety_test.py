@@ -107,5 +107,26 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertTrue(all(command.strip() == "daemon-reload" for command in commands))
 
 
+class NodeCheckLiveLogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+
+    def test_check_history_api_reports_log_and_running_task_without_cache(self):
+        self.assertIn('@app.route("/api/nodes/check-history")', self.app_source)
+        self.assertIn('"history": history', self.app_source)
+        self.assertIn('"running": running', self.app_source)
+        self.assertIn('"pid": pid if running else None', self.app_source)
+        self.assertIn('Cache-Control", "no-store, no-cache, must-revalidate, max-age=0', self.app_source)
+
+    def test_add_nodes_page_polls_and_auto_scrolls_live_check_output(self):
+        self.assertIn('id="check-history-output"', self.app_source)
+        self.assertIn('id="check-task-status"', self.app_source)
+        self.assertIn('fetch(historyUrl', self.app_source)
+        self.assertIn('window.setInterval(refreshCheckHistory, 1200)', self.app_source)
+        self.assertIn('output.scrollTop = output.scrollHeight', self.app_source)
+        self.assertIn("url_for('node_check_history_api')|tojson", self.app_source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
