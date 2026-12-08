@@ -36,7 +36,7 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertNotIn("127.0.0.1:5000", service)
         self.assertIn("默认值：50100", self.source)
         self.assertIn("sock.bind((" + '"127.0.0.1", admin_port' + "))", self.source)
-        self.assertIn("不能与代理入口端口范围重叠", self.source)
+        self.assertIn("不能与内部或外部代理入口端口范围重叠", self.source)
         self.assertIn("installation-selected-admin-port", readme)
         self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
 
@@ -175,9 +175,11 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
         self.assertIn('proxy_examples_api=url_for("country_proxy_examples_api"', self.app_source)
 
     def test_newly_shown_credentials_use_the_current_access_mode_host(self):
-        uri_builder = self.app_source.split("def _build_proxy_uri(", 1)[1].split("@app.route", 1)[0]
-        self.assertIn('mode = _read_access_mode()', uri_builder)
-        self.assertIn('"172.17.0.1" if mode == "internal" else _public_proxy_host()', uri_builder)
+        uri_builder = self.app_source.split("def _build_proxy_uris(", 1)[1].split("def _build_proxy_uri(", 1)[0]
+        self.assertIn('"172.17.0.1', uri_builder)
+        self.assertIn('_public_proxy_host()', uri_builder)
+        legacy_builder = self.app_source.split("def _build_proxy_uri(", 1)[1].split("@app.route", 1)[0]
+        self.assertIn('mode = _read_access_mode()', legacy_builder)
 
 
 class CountryGroupingDashboardLayoutTests(unittest.TestCase):
