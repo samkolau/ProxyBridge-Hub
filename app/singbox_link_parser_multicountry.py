@@ -1118,6 +1118,13 @@ def select_node(args):
                 node_id = excluded.node_id,
                 selected_at = excluded.selected_at
         """, (node["group_id"], node["id"], now))
+        conn.execute("""
+            INSERT INTO upstream_profiles
+                (profile_key, group_id, name, node_id, enabled, created_at, updated_at)
+            VALUES (?, ?, '上游1', ?, 1, ?, ?)
+            ON CONFLICT(profile_key) DO UPDATE SET
+                node_id=excluded.node_id, enabled=1, updated_at=excluded.updated_at
+        """, (f"default-{node['group_id']}", node["group_id"], node["id"], now, now))
 
         conn.commit()
 
@@ -1851,13 +1858,79 @@ def change_proxy_endpoint_state(args):
     return 0
 
 
+def read_active_country_profiles(db_path):
+    """Read enabled upstream profiles whose selected nodes passed country validation."""
+    db_path = Path(db_path).resolve()
+    if not db_path.exists():
+        raise FileNotFoundError(f"节点数据库不存在：{db_path}")
+    uri = db_path.as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        status_rows = conn.execute("SELECT status, COUNT(*) AS n FROM nodes GROUP BY status").fetchall()
+        status_counts = {row["status"]: row["n"] for row in status_rows}
+        total_profiles = conn.execute("SELECT COUNT(*) FROM upstream_profiles WHERE enabled=1").fetchone()[0]
+        rows = conn.execute("""
+            SELECT p.id, p.profile_key, p.name, p.group_id, p.node_id,
+                   n.name AS node_name, n.protocol, n.outbound_json, n.exit_ip,
+                   n.country_code AS node_country_code, n.status, n.enabled AS node_enabled,
+                   g.name AS country_name, g.country_code AS group_country_code,
+                   n.group_id AS node_group_id, n.last_success_at
+            FROM upstream_profiles p
+            JOIN country_groups g ON g.id=p.group_id
+            JOIN nodes n ON n.id=p.node_id
+            WHERE p.enabled=1
+            ORDER BY UPPER(g.country_code), p.id
+        """).fetchall()
+    finally:
+        conn.close()
+
+    countries = {}
+    invalid_count = 0
+    for row in rows:
+        valid = (
+            row["status"] == "active"
+            and row["node_enabled"] == 1
+            and bool(row["exit_ip"])
+            and bool(row["node_country_code"])
+            and str(row["node_country_code"]).upper() == str(row["group_country_code"]).upper()
+            and row["node_group_id"] == row["group_id"]
+        )
+        if not valid:
+            invalid_count += 1
+            continue
+        code = str(row["group_country_code"]).upper()
+        outbound = json.loads(row["outbound_json"])
+        tag = f"node-{row['node_id']:04d}"
+        outbound["tag"] = tag
+        countries.setdefault(code, {
+            "group_id": row["group_id"],
+            "country_name": row["country_name"],
+            "profiles": [],
+        })
+        countries[code]["profiles"].append({
+            "id": row["id"],
+            "profile_key": row["profile_key"],
+            "name": row["name"],
+            "node_id": row["node_id"],
+            "node_name": row["node_name"],
+            "protocol": row["protocol"],
+            "exit_ip": row["exit_ip"],
+            "last_success_at": row["last_success_at"],
+            "tag": tag,
+            "outbound": outbound,
+        })
+    invalid_count += max(0, total_profiles - len(rows))
+    return countries, status_counts, invalid_count
+
+
 def build_country_entrypoints(args):
-    """Generate private sing-box SOCKS inbounds plus public gateway mapping."""
-    countries, status_counts, invalid_count = read_active_country_nodes(args.db)
+    """Generate private sing-box SOCKS inbounds plus per-country profile mapping."""
+    countries, status_counts, invalid_count = read_active_country_profiles(args.db)
     if not countries:
         raise RuntimeError("没有可用的手动选择节点，未生成入口配置。")
 
-    # 入口配置生成阶段严格只读 nodes.db：不创建表、不补索引、不写入任何数据。
+    # Profile schema and legacy-profile migration are initialized before this read-only export.
     db_path = Path(args.db).resolve()
     db_uri = db_path.as_uri() + "?mode=ro"
     conn = sqlite3.connect(db_uri, uri=True)
@@ -1881,8 +1954,6 @@ def build_country_entrypoints(args):
 
     username = args.username
     password = args.password
-    # Keep the internal SOCKS credentials stable across regenerations. Otherwise
-    # every config refresh would force every country's gateway to restart.
     if args.credentials.exists():
         try:
             saved = args.credentials.read_text(encoding="utf-8")
@@ -1896,60 +1967,91 @@ def build_country_entrypoints(args):
         except OSError:
             pass
     password = password or secrets.token_urlsafe(24)
+
     inbounds, outbounds, route_rules = [], [], []
     gateway_endpoints, gateway_upstreams = [], {}
     used_public = set()
+    outbound_tags = set()
     report = {
-        "architecture": "account-gateway -> private sing-box SOCKS5 inbound",
-        "listen": "gateway owns public endpoint ports; sing-box binds 127.0.0.1 only",
+        "architecture": "account-gateway -> per-profile private sing-box SOCKS5 inbound",
+        "listen": "gateway owns client ports; sing-box binds 127.0.0.1 only",
         "api": "127.0.0.1:9090",
         "status_counts": status_counts,
         "country_count": 0,
+        "profile_count": 0,
         "selected_node_count": 0,
         "invalid_selections": invalid_count,
         "countries": {},
         "automatic_failover": False,
         "automatic_node_switching": False,
-        "note": "每个国家仅使用手动选择的单一节点；同一国家 SOCKS5/HTTP 共用节点，不启用自动切换。",
+        "note": "每个国家可配置多个手动上游方案；账号绑定方案；不同方案允许选择同一原始节点。",
     }
+
+    internal_start = int(args.internal_port_start)
+    if not 1024 <= internal_start <= 65535:
+        raise RuntimeError("内部 sing-box 端口起始值必须在 1024-65535。")
 
     for code, data in sorted(countries.items()):
         country_endpoints = endpoints.get(code, [])
-        node = data["nodes"][0]
-        # Stable two-letter ISO country-code allocation: adding/removing another
-        # country never shifts this country's internal SOCKS port.
-        internal_port = (
-            args.internal_port_start
-            + (ord(code[0]) - ord("A")) * 26
-            + (ord(code[1]) - ord("A"))
+        profile_configs = {}
+        profile_reports = []
+        for profile in data["profiles"]:
+            profile_id = int(profile["id"])
+            internal_port = internal_start + profile_id
+            if not 1 <= internal_port <= 65535:
+                raise RuntimeError(
+                    f"{code}/{profile['name']} 的内部端口超出范围；请调整 internal-port-start。"
+                )
+            node_tag = profile["tag"]
+            inbound_tag = f"in-socks-{code.lower()}-{profile_id}"
+            inbounds.append({
+                "type": "socks",
+                "tag": inbound_tag,
+                "listen": "127.0.0.1",
+                "listen_port": internal_port,
+                "users": [{"username": username, "password": password}],
+            })
+            if node_tag not in outbound_tags:
+                outbounds.append(profile["outbound"])
+                outbound_tags.add(node_tag)
+            route_rules.append({
+                "inbound": [inbound_tag],
+                "action": "route",
+                "outbound": node_tag,
+            })
+            profile_configs[profile["profile_key"]] = {
+                "host": "127.0.0.1",
+                "port": internal_port,
+                "username": username,
+                "password": password,
+                "profile_name": profile["name"],
+                "node_id": profile["node_id"],
+                "node_name": profile["node_name"],
+            }
+            profile_reports.append({
+                "profile_key": profile["profile_key"],
+                "name": profile["name"],
+                "node_id": profile["node_id"],
+                "node_name": profile["node_name"],
+                "protocol": profile["protocol"],
+                "exit_ip": profile["exit_ip"],
+                "sing_box_internal": f"127.0.0.1:{internal_port}",
+                "tag": node_tag,
+            })
+
+        default_profile = next(
+            (p["profile_key"] for p in data["profiles"] if p["profile_key"] == f"default-{data['group_id']}"),
+            data["profiles"][0]["profile_key"],
         )
-        if not 1 <= internal_port <= 65535:
-            raise RuntimeError("内部端口超出有效范围。")
-        node_tag = node["tag"]
-        inbound_tag = f"in-socks-{code.lower()}"
-        inbounds.append({
-            "type": "socks",
-            "tag": inbound_tag,
-            "listen": "127.0.0.1",
-            "listen_port": internal_port,
-            "users": [{"username": username, "password": password}],
-        })
-        outbounds.append(node["outbound"])
-        route_rules.append({"inbound": [inbound_tag], "action": "route", "outbound": node_tag})
         gateway_upstreams[code] = {
-            "host": "127.0.0.1",
-            "port": internal_port,
-            "username": username,
-            "password": password,
+            "default_profile": default_profile,
+            "profiles": profile_configs,
         }
+
         country_report = {
             "country_name": data["country_name"],
-            "node_count": 1,
-            "shared_node": {
-                "id": node["id"], "name": node["name"],
-                "protocol": node["protocol"], "exit_ip": node["exit_ip"], "tag": node_tag,
-            },
-            "sing_box_internal": f"127.0.0.1:{internal_port}",
+            "profile_count": len(profile_reports),
+            "profiles": profile_reports,
             "automatic_failover": False,
         }
         for endpoint in country_endpoints:
@@ -1962,11 +2064,7 @@ def build_country_entrypoints(args):
             if not source_port or not 1 <= port <= 65535:
                 raise RuntimeError(f"{code} {protocol} 入口端口无效或偏移后超出范围。")
             for old_host, old_port, old_code, old_protocol in used_public:
-                overlap = (
-                    host == old_host
-                    or host == "0.0.0.0"
-                    or old_host == "0.0.0.0"
-                )
+                overlap = host == old_host or host == "0.0.0.0" or old_host == "0.0.0.0"
                 if port == old_port and overlap:
                     raise RuntimeError(
                         f"对外监听端口冲突：{code}/{protocol} 与 "
@@ -1981,10 +2079,11 @@ def build_country_entrypoints(args):
             })
             country_report[protocol] = {"listen": f"{host}:{port}", "owner": "account_gateway"}
         report["countries"][code] = country_report
-        report["selected_node_count"] += 1
+        report["profile_count"] += len(profile_reports)
+        report["selected_node_count"] += len(profile_reports)
 
     if not gateway_upstreams:
-        raise RuntimeError("没有可用的手动选择节点，未生成配置。")
+        raise RuntimeError("没有可用的上游方案，未生成配置。")
 
     outbounds.append({"type": "direct", "tag": "direct"})
     api_port = int(args.api_port)
@@ -2008,13 +2107,11 @@ def build_country_entrypoints(args):
         f"用户名：{username}\n密码：{password}\n\n不要公开分享此文件。\n",
         encoding="utf-8",
     )
-    # 写入完成后再收紧权限，避免先 chmod 一个尚不存在的文件。
     try:
         os.chmod(args.output, 0o600)
         os.chmod(args.gateway_config, 0o600)
         os.chmod(args.credentials, 0o600)
     except OSError:
-        # Windows 的 chmod 权限语义有限；正式部署前仍需通过 NTFS ACL 限制访问。
         pass
     report["country_count"] = len(report["countries"])
     report["config"] = str(args.output.resolve())
@@ -2024,16 +2121,17 @@ def build_country_entrypoints(args):
 
     print("国家代理配置生成完成（尚未启动任何服务）")
     print(f"启用国家数：{report['country_count']}")
+    print(f"上游方案数量：{report['profile_count']}")
     print(f"sing-box 内部入口数量：{len(inbounds)}")
-    print(f"网关对外入口数量：{len(gateway_endpoints)}")
-    print(f"无效选择记录：{invalid_count}")
+    print(f"网关入口数量：{len(gateway_endpoints)}")
+    print(f"无效上游方案：{invalid_count}")
     for code, data in sorted(report["countries"].items()):
-        node = data["shared_node"]
-        print(f"{code} / {data['country_name']}: 节点 #{node['id']} ({node['protocol']})")
-        print(f"  sing-box 内部：{data['sing_box_internal']}")
-        for protocol in ("socks5", "http"):
-            if protocol in data:
-                print(f"  {protocol} 公网入口：{data[protocol]['listen']}")
+        print(f"{code} / {data['country_name']}: {data['profile_count']} 个上游方案")
+        for profile in data["profiles"]:
+            print(
+                f"  {profile['name']}: 节点 #{profile['node_id']} "
+                f"{profile['protocol']} / {profile['exit_ip']} / {profile['sing_box_internal']}"
+            )
     print(f"\nsing-box 配置：{args.output.resolve()}")
     print(f"网关配置：{args.gateway_config.resolve()}")
     print(f"统计报告：{args.report.resolve()}")

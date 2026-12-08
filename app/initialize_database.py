@@ -49,6 +49,26 @@ def initialize_nodes_db(path: Path):
             FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE,
             FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS upstream_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_key TEXT NOT NULL UNIQUE,
+            group_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            node_id INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(group_id, name),
+            FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE,
+            FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
+        )''')
+        conn.execute('''INSERT OR IGNORE INTO upstream_profiles
+            (profile_key, group_id, name, node_id, enabled, created_at, updated_at)
+            SELECT 'default-' || cs.group_id, cs.group_id, '上游1', cs.node_id, 1,
+                   cs.selected_at, cs.selected_at
+            FROM country_selections cs
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_upstream_profiles_group ON upstream_profiles(group_id, enabled)')
         conn.execute('''CREATE TABLE IF NOT EXISTS proxy_endpoints (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             group_id INTEGER NOT NULL,
