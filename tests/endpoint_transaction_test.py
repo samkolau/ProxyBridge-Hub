@@ -144,7 +144,6 @@ class EndpointTransactionTests(unittest.TestCase):
          manager.GATEWAY_DIR, manager.MODE_FILE) = self._old_constants
         self.tmp.cleanup()
 
-    @staticmethod
     def free_port(self):
         for _ in range(20):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
