@@ -18,7 +18,7 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - Ubuntu 22.04 / 24.04 (systemd)
 - Python 3 and `python3-venv`
 - A Linux `sing-box` executable placed at `/opt/multicountry-proxy/bin/sing-box`
-- A MaxMind GeoLite2 Country MMDB file at `/opt/multicountry-proxy/data/GeoLite2-Country.mmdb`
+- GeoLite2 Country MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
 
 Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key in this package or commit it to source control.
 
@@ -29,7 +29,7 @@ Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key i
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
 4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the proxy port range (default `21001`), and the Web admin loopback port (default `50100`). The admin port must not overlap the 18-port proxy allocation range and must be available on `127.0.0.1`.
 5. On first installation, set the Web administrator password when prompted (at least 12 characters).
-6. Place the official Linux sing-box binary and GeoLite2 MMDB file at the paths above.
+6. Place the official Linux sing-box binary at `/opt/multicountry-proxy/bin/sing-box`. The installer prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
 7. After reviewing the installed unit files, start the Web admin service explicitly:
    `sudo systemctl enable --now multicountry-proxy-admin.service`
 8. Access the dashboard through an SSH tunnel. From your local computer, run:
@@ -47,7 +47,7 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 ## First-run workflow
 
 1. Paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links into the Web UI. The app stores them in `data/nodes.txt`, stages each upload under `data/tmp/`, and imports them into the database.
-2. New nodes are detected sequentially using sing-box, curl, and GeoLite2.
+2. New nodes are detected sequentially using sing-box, curl, and GeoLite2. The installer prefers the latest P3TERX GeoLite2 Country database and falls back to a valid bundled database when GitHub cannot be reached.
 3. Create or use country groups and manually choose one active node per country.
 4. Initialize SOCKS5 / HTTP endpoint rows. Set or adjust ports and enable the protocols you need.
 5. Select **Generate all-country proxy configs**. This writes `config/sing-box-country-entrypoints.json` and `config/gateway-endpoints.json`.
