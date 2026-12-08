@@ -169,6 +169,15 @@ def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: 
 
 def sync_country(country: str) -> None:
     code = normalize_country(country)
+    legacy_active = run_systemctl(
+        "is-active", "--quiet", "multicountry-account-gateway.service"
+    ).returncode == 0
+    if legacy_active:
+        raise RuntimeError(
+            "检测到旧版全国家网关 multicountry-account-gateway.service 仍在运行。"
+            "请先安排停机窗口执行 systemctl disable --now multicountry-account-gateway.service，"
+            "再重新生成/同步国家网关配置。"
+        )
     if not AGGREGATE_CONFIG.is_file():
         raise RuntimeError("尚未生成全国家代理配置，请先在 Web 后台点击“生成代理配置”")
     aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
