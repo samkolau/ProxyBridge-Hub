@@ -282,7 +282,7 @@ def ensure_certbot(is_ip):
         binary = shutil.which("certbot")
     version_text = run([binary, "--version"], check=False).stdout
     import re
-    found = re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)", version_text)
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", version_text)
     version = tuple(map(int, found.groups())) if found else (0, 0, 0)
     if is_ip and version < (5, 4, 0):
         if not shutil.which("snap"):
@@ -297,7 +297,7 @@ def ensure_certbot(is_ip):
             raise RuntimeError("安装 Certbot Snap 版失败：{}".format(snap_install.stdout))
         binary = "/snap/bin/certbot"
         version_text = run([binary, "--version"], check=False).stdout
-        found = re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)", version_text)
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", version_text)
         version = tuple(map(int, found.groups())) if found else (0, 0, 0)
         if version < (5, 4, 0):
             raise RuntimeError("IP 证书需要 Certbot 5.4.0 或更新版本。当前版本：{}".format(version_text.strip()))
@@ -321,7 +321,7 @@ def request_cert(host, email, is_ip, webroot):
                 "--email", email, "--webroot", "-w", str(webroot),
                 "--preferred-profile", "shortlived", "--ip-address", host]
     else:
-        args = ["certbot", "certonly", "--non-interactive", "--agree-tos",
+        args = [binary, "certonly", "--non-interactive", "--agree-tos",
                 "--email", email, "--webroot", "-w", str(webroot), "-d", host]
     result = run(args, check=False)
     if result.returncode:
