@@ -3306,11 +3306,12 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
     ]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
     try:
         with log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(
-                f"\\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\\n"
-                f"开始导入并检测：本次提交 {valid_count} 条链接。\\n"
+                f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
+                f"开始导入并检测：本次提交 {valid_count} 条链接。\n"
             )
             log_file.flush()
             process = subprocess.Popen(
@@ -3374,16 +3375,16 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
             conn.commit()
 
         summary = (
-            "导入检测完成：\\n"
-            f"本次提交：{valid_count} 条链接\\n"
-            f"新增节点：{len(new_nodes)} 条\\n"
-            f"重复或已存在：{max(0, duplicates_or_existing)} 条\\n"
-            f"自动分配国家分类：{assigned} 条\\n"
-            f"检测失败：{failed} 条\\n"
+            "导入检测完成：\n"
+            f"本次提交：{valid_count} 条链接\n"
+            f"新增节点：{len(new_nodes)} 条\n"
+            f"重复或已存在：{max(0, duplicates_or_existing)} 条\n"
+            f"自动分配国家分类：{assigned} 条\n"
+            f"检测失败：{failed} 条\n"
             f"暂未归类：{unclassified} 条"
         )
         if rejected:
-            summary += "\\n不支持的格式已忽略：" + ", ".join(rejected)
+            summary += "\n不支持的格式已忽略：" + ", ".join(rejected)
         append_node_check_history(summary)
     except Exception as exc:
         app.logger.exception("后台导入检测任务失败")
@@ -3456,13 +3457,13 @@ def add_nodes_page():
             with nodes_file.open("rb") as handle:
                 handle.seek(-1, os.SEEK_END)
                 last_byte = handle.read(1)
-            with nodes_file.open("a", encoding="utf-8", newline="\\n") as handle:
-                if last_byte not in (b"\\n", b"\\r"):
-                    handle.write("\\n")
-                handle.write("\\n".join(valid_links) + "\\n")
+            with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
+                if last_byte not in (b"\n", b"\r"):
+                    handle.write("\n")
+                handle.write("\n".join(valid_links) + "\n")
         else:
-            with nodes_file.open("a", encoding="utf-8", newline="\\n") as handle:
-                handle.write("\\n".join(valid_links) + "\\n")
+            with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write("\n".join(valid_links) + "\n")
 
         import_dir = DATA_DIR / "tmp"
         import_dir.mkdir(parents=True, exist_ok=True)
@@ -3470,7 +3471,7 @@ def add_nodes_page():
             mode="w", encoding="utf-8", suffix=".txt",
             prefix="web-import-", dir=str(import_dir), delete=False,
         ) as handle:
-            handle.write("\\n".join(valid_links) + "\\n")
+            handle.write("\n".join(valid_links) + "\n")
             temp_path = Path(handle.name)
 
         append_node_check_history(
