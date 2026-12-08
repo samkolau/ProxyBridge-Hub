@@ -207,8 +207,8 @@ if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + 18 )) ||
   exit 1
 fi
 
-# TCP bind probes happen before any installation changes.
-# Both independent listener ranges bind on all IPv4 interfaces; the admin binds only to loopback.
+# TCP bind probes are conservative and happen before any installation changes.
+# The admin probe uses all IPv4 interfaces so both public-direct and loopback modes are covered.
 python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<'PY'
 import socket
 import sys
@@ -525,8 +525,8 @@ chmod 0644 "$ADMIN_UNIT"
 # daemon-reload registers unit definitions only; no service is enabled or signalled.
 systemctl daemon-reload
 SYSTEMD_RELOAD_NEEDED=0
-systemctl enable --now multicountry-proxy-admin.service
 ADMIN_SERVICE_STARTED=1
+systemctl enable --now multicountry-proxy-admin.service
 
 # Installation completed successfully; disable failure cleanup.
 trap - EXIT INT TERM
