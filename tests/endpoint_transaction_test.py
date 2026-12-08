@@ -88,6 +88,7 @@ class EndpointTransactionTests(unittest.TestCase):
         self.states = {"JP_active": True, "JP_enabled": True, "singbox": True}
         self.systemctl_calls = []
         self.fail_first_restart = False
+        self.fail_all_restarts = False
         self.restart_count = 0
 
         def fake_systemctl(*args):
@@ -107,6 +108,9 @@ class EndpointTransactionTests(unittest.TestCase):
                     return SimpleNamespace(returncode=0 if self.states["JP_enabled"] else 1, stdout="", stderr="")
                 return SimpleNamespace(returncode=1, stdout="", stderr="")
             if op == "restart":
+                if self.fail_all_restarts:
+                    self.restart_count += 1
+                    return SimpleNamespace(returncode=1, stdout="", stderr="simulated persistent restart failure")
                 if self.fail_first_restart and self.restart_count == 0:
                     self.restart_count += 1
                     return SimpleNamespace(returncode=1, stdout="", stderr="simulated restart failure")
@@ -198,6 +202,14 @@ class EndpointTransactionTests(unittest.TestCase):
         self.assertEqual(self.endpoint(), (1, self.old_port))
         self.assertEqual(self.country_file.read_bytes(), original_config)
         self.assertTrue(self.states["JP_active"])
+
+    def test_failed_compensation_is_reported_as_unconfirmed(self):
+        original_config = self.country_file.read_bytes()
+        self.fail_all_restarts = True
+        with self.assertRaisesRegex(RuntimeError, "回滚未能完全确认"):
+            manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
+        self.assertEqual(self.endpoint(), (1, self.old_port))
+        self.assertEqual(self.country_file.read_bytes(), original_config)
 
     def test_wildcard_port_conflict_is_rejected_before_database_commit(self):
         with sqlite3.connect(self.db) as conn:
