@@ -192,6 +192,7 @@ def sync_country(country: str) -> None:
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
     started_by_us = False
+    enabled_by_us = False
 
     try:
         atomic_json(path, updated)
@@ -200,17 +201,23 @@ def sync_country(country: str) -> None:
                 result = run_systemctl("stop", service)
                 if result.returncode:
                     raise RuntimeError((result.stderr or result.stdout or "停止国家网关失败").strip())
-            print(f"{code} 当前没有启用的外部入口；仅更新该国配置。")
+            if was_enabled:
+                result = run_systemctl("disable", service)
+                if result.returncode:
+                    raise RuntimeError((result.stderr or result.stdout or "禁用国家网关失败").strip())
+            print(f"{code} 当前没有启用的外部入口；该国网关已停止并按需取消开机启动。")
             return
 
         if was_active:
             result = run_systemctl("restart", service)
-        elif was_enabled:
+        else:
+            if not was_enabled:
+                result = run_systemctl("enable", service)
+                if result.returncode:
+                    raise RuntimeError((result.stderr or result.stdout or "启用国家网关失败").strip())
+                enabled_by_us = True
             result = run_systemctl("start", service)
             started_by_us = result.returncode == 0
-        else:
-            print(f"{code} 配置已更新；该国家网关尚未启用 systemd，保持停止状态。")
-            return
 
         if result.returncode or run_systemctl("is-active", "--quiet", service).returncode != 0:
             detail = (result.stderr or result.stdout or "国家网关启动/重启失败").strip()
@@ -238,6 +245,8 @@ def sync_country(country: str) -> None:
             run_systemctl("restart", service)
         elif started_by_us:
             run_systemctl("stop", service)
+        if enabled_by_us:
+            run_systemctl("disable", service)
         raise
 
 
