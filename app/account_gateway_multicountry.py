@@ -144,6 +144,9 @@ def init_db(path):
             updated_at TEXT NOT NULL,
             FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
         )""")
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)")}
+        if "upstream_profile_key" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN upstream_profile_key TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_gateway_sessions_account ON gateway_sessions(account_id)")
         conn.commit()
 
@@ -154,7 +157,7 @@ def make_password_hash(password, salt=None):
     return salt, digest
 
 
-def add_account(path, country_code, protocol, username, password, note):
+def add_account(path, country_code, protocol, username, password, note, upstream_profile_key=""):
     country_code = str(country_code).upper()
     if len(country_code) != 2 or not country_code.isalpha():
         raise ValueError("国家代码必须是两个英文字母")
@@ -168,9 +171,9 @@ def add_account(path, country_code, protocol, username, password, note):
     with db_connect(path) as conn:
         conn.execute("""
             INSERT INTO accounts
-                (country_code, protocol, username, salt, password_hash, note, enabled, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-        """, (country_code, protocol, username, salt, digest, note, now_text()))
+                (country_code, protocol, username, salt, password_hash, note, enabled, created_at, upstream_profile_key)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        """, (country_code, protocol, username, salt, digest, note, now_text(), str(upstream_profile_key or "")))
         conn.commit()
 
 
@@ -197,7 +200,7 @@ def list_accounts(path):
     with db_connect(path) as conn:
         rows = conn.execute("""
             SELECT a.id, a.country_code, a.protocol, a.username, a.note, a.enabled, a.created_at,
-                   a.last_connect, a.bytes_up, a.bytes_down,
+                   a.last_connect, a.bytes_up, a.bytes_down, a.upstream_profile_key,
                    COUNT(s.session_id) AS active_connections,
                    COALESCE(SUM(s.upload_rate), 0) AS upload_rate,
                    COALESCE(SUM(s.download_rate), 0) AS download_rate
@@ -220,6 +223,19 @@ def account_enabled(path, account_id):
     with db_connect(path) as conn:
         row = conn.execute("SELECT enabled FROM accounts WHERE id=?", (account_id,)).fetchone()
     return bool(row and row["enabled"])
+
+
+def set_account_upstream_profile(path, account_id, profile_key):
+    profile_key = str(profile_key or "").strip()
+    if len(profile_key) > 128:
+        raise ValueError("上游方案标识过长")
+    with db_connect(path) as conn:
+        cur = conn.execute(
+            "UPDATE accounts SET upstream_profile_key=? WHERE id=?",
+            (profile_key, account_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def set_account_country(path, account_id, country_code):
@@ -335,10 +351,27 @@ class Gateway:
         self.endpoints = self.config.get("endpoints", [])
 
     def upstream_for(self, account):
-        item = self.upstreams.get(account["country_code"])
-        if not item:
-            raise ConnectionError(f"未配置国家 {account['country_code']} 的 sing-box 上游")
-        return item
+        country = str(account["country_code"]).upper()
+        item = self.upstreams.get(country)
+        if not isinstance(item, dict):
+            raise ConnectionError(f"未配置国家 {country} 的 sing-box 上游")
+
+        # New format: one country contains multiple named upstream profiles.
+        # Accounts are pinned to a profile key; an empty key is kept compatible
+        # with legacy accounts and resolves to the country's default profile.
+        if isinstance(item.get("profiles"), dict):
+            profile_key = str(account.get("upstream_profile_key") or item.get("default_profile") or "")
+            selected = item["profiles"].get(profile_key)
+            if not isinstance(selected, dict):
+                raise ConnectionError(
+                    f"账号 {account.get('id')} 绑定的上游方案 {profile_key or '(默认)'} 不存在或未启用"
+                )
+            return selected
+
+        # Backward compatibility with the previous single-upstream config.
+        if "host" in item and "port" in item:
+            return item
+        raise ConnectionError(f"国家 {country} 的上游配置格式无效")
 
     async def start(self):
         if not self.upstreams:
