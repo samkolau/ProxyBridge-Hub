@@ -2007,10 +2007,17 @@ def build_country_entrypoints(args):
         conn.close()
 
     endpoints = {}
+    reserved_gateway_ports = set()
     for row in endpoint_rows:
         code = row["country_code"].upper()
-        endpoints.setdefault(code, []).append(dict(row))
+        item = dict(row)
+        endpoints.setdefault(code, []).append(item)
+        if item.get("internal_enabled") and item.get("internal_port"):
+            reserved_gateway_ports.add(int(item["internal_port"]) + int(args.port_offset))
+        if item.get("external_enabled") and item.get("external_port"):
+            reserved_gateway_ports.add(int(item["external_port"]) + int(args.port_offset))
 
+    used_singbox_ports = set()
     username = args.username
     password = args.password
     if args.credentials.exists():
@@ -2057,10 +2064,13 @@ def build_country_entrypoints(args):
         for profile in data["profiles"]:
             profile_id = int(profile["id"])
             internal_port = internal_start + profile_id
+            while internal_port in reserved_gateway_ports or internal_port in used_singbox_ports:
+                internal_port += 1
             if not 1 <= internal_port <= 65535:
                 raise RuntimeError(
-                    f"{code}/{profile['name']} 的内部端口超出范围；请调整 internal-port-start。"
+                    f"{code}/{profile['name']} 的 sing-box 内部端口超出范围；请调整 internal-port-start 或减少上游方案数量。"
                 )
+            used_singbox_ports.add(internal_port)
             node_tag = profile["tag"]
             inbound_tag = f"in-socks-{code.lower()}-{profile_id}"
             inbounds.append({
