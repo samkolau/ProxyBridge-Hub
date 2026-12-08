@@ -331,7 +331,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
     Require all granted
 </Directory>
 """.format(webroot=webroot)
-    if port != 443:
+    if not apache_has_listen(port):
         content += "Listen {}\n".format(port)
     content += """
 <VirtualHost *:{port}>
@@ -575,8 +575,8 @@ def main():
         if "@" not in email or email.startswith("@") or email.endswith("@"):
             raise RuntimeError("请填写有效的联系邮箱。")
         port_text = ask("HTTPS 对外监听端口（默认 443；可自定义）", "443")
-        if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
-            raise RuntimeError("HTTPS 端口必须是 1-65535 的整数。")
+        if not port_text.isdigit() or not 1 <= int(port_text) <= 65535 or int(port_text) == 80:
+            raise RuntimeError("HTTPS 端口必须是 1-65535 的整数，且不能使用 HTTP-01 验证专用的 80 端口。")
         port = int(port_text)
         servers = detect_servers()
         active = [name for name, is_active in servers if is_active]
