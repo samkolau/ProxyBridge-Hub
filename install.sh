@@ -80,8 +80,9 @@ if [[ -e "$STATE_DIR" && ! -d "$STATE_DIR" ]]; then
 fi
 if [[ -d "$STATE_DIR" ]]; then
   state_owner="$(stat -c '%U:%G' "$STATE_DIR")"
-  if [[ "$state_owner" != "root:multicountry" ]]; then
-    echo "现有状态目录所有者不是 root:multicountry（当前：$state_owner），拒绝修改。" >&2
+  state_mode="$(stat -c '%a' "$STATE_DIR")"
+  if [[ "$state_owner" != "root:multicountry" || "$state_mode" != "750" ]]; then
+    echo "现有状态目录权限必须是 root:multicountry 0750（当前：$state_owner $state_mode），拒绝修改。" >&2
     exit 1
   fi
 fi
@@ -91,14 +92,21 @@ if [[ -L "$GATEWAY_DIR" || ( -e "$GATEWAY_DIR" && ! -d "$GATEWAY_DIR" ) ]]; then
 fi
 if [[ -d "$GATEWAY_DIR" ]]; then
   gateway_owner="$(stat -c '%U:%G' "$GATEWAY_DIR")"
-  if [[ "$gateway_owner" != "root:multicountry" ]]; then
-    echo "国家网关配置目录所有者不是 root:multicountry（当前：$gateway_owner），拒绝修改。" >&2
+  gateway_mode="$(stat -c '%a' "$GATEWAY_DIR")"
+  if [[ "$gateway_owner" != "root:multicountry" || "$gateway_mode" != "750" ]]; then
+    echo "国家网关配置目录权限必须是 root:multicountry 0750（当前：$gateway_owner $gateway_mode），拒绝修改。" >&2
     exit 1
   fi
 fi
 if [[ -e "$MODE_FILE" || -L "$MODE_FILE" ]]; then
   if [[ -L "$MODE_FILE" || ! -f "$MODE_FILE" ]]; then
     echo "访问模式文件不是普通文件，拒绝使用：$MODE_FILE" >&2
+    exit 1
+  fi
+  mode_owner="$(stat -c '%U:%G' "$MODE_FILE")"
+  mode_perm="$(stat -c '%a' "$MODE_FILE")"
+  if [[ "$mode_owner" != "root:multicountry" || "$mode_perm" != "640" ]]; then
+    echo "访问模式文件权限必须是 root:multicountry 0640（当前：$mode_owner $mode_perm），拒绝使用。" >&2
     exit 1
   fi
   INITIAL_MODE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("mode", "internal"))' "$MODE_FILE")"
