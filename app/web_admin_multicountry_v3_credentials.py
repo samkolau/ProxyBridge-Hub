@@ -3132,7 +3132,7 @@ FAILED_NODES_HTML = """
             {% if nodes|length > selected_count %}
             <form method="POST" action="{{ url_for('failed_nodes_page', status=status) }}"
                   onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前出口选择引用的{{ status_label }}吗？此操作无法撤销。');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="confirm_delete" value="yes">
                 <button type="submit" class="danger">一键清除全部{{ status_label }}</button>
             </form>
@@ -3167,7 +3167,7 @@ FAILED_NODES_HTML = """
                             {% else %}
                                 <form method="POST" action="{{ url_for('delete_status_node', status=status, node_id=item.id) }}"
                                       onsubmit="return confirm('确定永久删除节点 #{{ item.id }}？此操作无法撤销。');">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <button type="submit" class="danger">永久删除</button>
                                 </form>
                             {% endif %}
