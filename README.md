@@ -1,13 +1,13 @@
 # Multi-country Proxy Manager
 
-Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, manually selecting one active node per country, and exposing authenticated SOCKS5 / HTTP account endpoints through a separate gateway.
+Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each country, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
 
 ## Security model
 
 - The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
 - The account gateway is the only component that accepts SOCKS5 / HTTP proxy clients. Both protocols require per-account username/password authentication. Authentication is checked against PBKDF2 password hashes in the account database.
-- The initial access mode defaults to **internal only**: gateway listeners bind to the Docker bridge gateway `172.17.0.1`, suitable for containers on the same Docker bridge (for example MPD-HLS). During installation, choose `1` for internal access or `2` for public access; pressing Enter selects internal access.
-- The Web dashboard can switch between **仅 VPS/Docker 内部使用** and **允许外部设备连接**. Public mode changes the bind address of enabled country gateways and applies the change to those gateway instances; it does not restart the shared sing-box process. The Web service's sudo permission is limited to a root-owned helper with fixed, validated subcommands for access-mode changes, country synchronization, and transactional endpoint changes; it does not grant a general root shell.
+- Each country has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
+- The dashboard's country detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all countries to one mode; individual countries can subsequently run both modes simultaneously.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
 - The Web admin service listens only on `127.0.0.1` at the management port selected during installation (default `50100`). The installer checks that port before making system changes. It does not configure, reload, or otherwise modify Apache; use an SSH tunnel to access the dashboard, or configure a reverse proxy separately after reviewing your existing web-server configuration.
@@ -33,7 +33,7 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 1. Extract the release archive on the Ubuntu server.
 2. Run `sudo bash install.sh`.
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
-4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the proxy port range (default `21001`), and the Web admin loopback port (default `50100`). The admin port must not overlap the 18-port proxy allocation range and must be available on `127.0.0.1`.
+4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin loopback port (default `50100`). Both proxy ranges are checked for availability and overlap with the admin port.
 5. On first installation, set the Web administrator password when prompted (at least 12 characters).
 6. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
 7. After reviewing the installed unit files, start the Web admin service explicitly:
@@ -72,7 +72,7 @@ Both helper files should be `root:root 755`; the sudoers file should be `root:ro
 
 ## Proxy port allocation
 
-The installer asks for a starting port (default `21001`). The nine built-in country codes are assigned two consecutive ports each in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP uses the next. The initial port range is saved in the application config. Other countries can be assigned ports from the Web UI.
+The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per country in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New countries receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
 
 ## First-run workflow
 
@@ -81,14 +81,13 @@ Follow the numbered guide on the dashboard in order:
 1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
 2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
 3. On the dashboard, use **批量创建国家分类并归类成功节点**. Missing country groups are created automatically, and successful nodes with a recognized country are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its country, the node remains a successful unclassified node and can be manually assigned to a country group; its actual country remains marked unknown.
-4. Open each country detail page, choose one active node for that country, initialize SOCKS5 / HTTP endpoint rows if needed, set ports, and enable only the protocols you intend to use.
-5. Return to the dashboard and select **生成全局代理配置**. This only writes the sing-box and gateway configuration files; it does not start or restart services.
-6. Start the shared sing-box service from SSH after reviewing the generated config:
+4. Open a country detail page. The home page continues to show one row per country; multiple upstreams are managed inside that country's **上游线路管理** tabs (上游1、上游2……). Add as many profiles as needed and select a successfully detected node for each. Different profiles may select the same original node.
+5. Create proxy accounts and bind each account to one upstream profile. Existing accounts without an explicit profile continue to use the default 上游1. The same account and profile selection work through both internal and public listeners.
+6. In the country detail page, set the internal and external port pairs independently, then enable/disable each SOCKS5/HTTP listener separately. Both sets may be enabled at once.
+7. Generate the sing-box and gateway configurations, review them, then start the shared sing-box and synchronize country gateways:
    `sudo systemctl enable --now multicountry-singbox.service`
-7. Synchronize and start only countries with enabled external endpoints:
    `sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all`
-   Countries with no enabled external endpoints keep their private sing-box upstream but have no client-facing gateway listener.
-8. The dashboard's **代理访问范围** setting controls whether enabled gateways listen only on the VPS/Docker network or on all interfaces. Entering a public IP/domain only creates a shareable address; it does not open a listener or firewall. Public use additionally requires public mode, enabled endpoints, and the corresponding TCP ports allowed in the cloud firewall/UFW.
+8. Each country gateway routes an authenticated account to its bound upstream profile. The country detail page shows the independent listener states; the dashboard's global access-mode switch is a bulk shortcut. Public use also requires opening only the necessary external TCP ports in the cloud firewall/UFW.
 
 The Web admin still runs as the unprivileged `multicountry` user. `NoNewPrivileges` is disabled only because sudo's setuid transition cannot work when it is enabled; the sudoers policy grants this account access only to the root-owned, argument-validated project helpers (not a root shell or arbitrary commands). Configuration generation itself does not call `sudo`; service start/synchronization remains a separate SSH step as shown above.
 
