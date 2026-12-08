@@ -230,12 +230,14 @@ PY
 rollback() {
   local rc=$?
   local rollback_failed=0
-  trap - ERR
+
+  # Run rollback exactly once for every unsuccessful exit, including explicit exit.
+  # Ignore further signals while cleanup is in progress.
+  trap - EXIT
+  trap '' INT TERM
   set +e
 
   if [[ "$rc" -eq 0 ]]; then rc=1; fi
-  trap - ERR INT TERM
-  set +e
 
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
   if [[ -n "${SINGBOX_STAGE:-}" && -d "$SINGBOX_STAGE" ]]; then rm -rf -- "$SINGBOX_STAGE" || rollback_failed=1; fi
@@ -275,7 +277,11 @@ rollback() {
   fi
   exit "$rc"
 }
-trap rollback ERR INT TERM
+# ERR does not cover explicit "exit" statements. EXIT does.
+# Convert signals to exit statuses so the EXIT handler performs the same rollback.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap rollback EXIT
 
 if [[ "$NEED_GROUP_CREATE" -eq 1 ]]; then
   groupadd --system multicountry
@@ -490,7 +496,8 @@ fi
 systemctl daemon-reload
 SYSTEMD_RELOAD_NEEDED=0
 
-trap - ERR
+# Installation completed successfully; disable failure cleanup.
+trap - EXIT INT TERM
 
 echo
 echo "安装文件已部署。"
