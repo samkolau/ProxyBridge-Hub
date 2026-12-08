@@ -45,7 +45,7 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("默认值：50100", self.source)
         self.assertIn('sock.bind(("0.0.0.0", admin_port))', self.source)
         self.assertIn("不能与内部或外部代理入口端口范围重叠", self.source)
-        self.assertIn("installation-selected-admin-port", readme)
+        self.assertIn("installation-selected bind address and port", readme)
         self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
         self.assertIn("admin_access_setup.py", self.source)
 
