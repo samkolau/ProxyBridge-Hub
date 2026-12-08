@@ -27,7 +27,7 @@ PUBLIC_HOST = "0.0.0.0"
 
 def normalize_country(value: str) -> str:
     code = str(value).upper()
-    if len(code) != 2 or not code.isalpha():
+    if len(code) != 2 or not code.isascii() or not code.isalpha():
         raise ValueError("国家代码必须是两个英文字母")
     return code
 
@@ -192,7 +192,7 @@ def sync_country(country: str) -> None:
     previous_bytes = path.read_bytes() if path.exists() else None
     previous = json.loads(previous_bytes.decode("utf-8")) if previous_bytes else None
     endpoints = updated["endpoints"]
-    new_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\\n").encode("utf-8")
+    new_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     service = f"{SERVICE_PREFIX}{code}.service"
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
