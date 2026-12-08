@@ -104,7 +104,12 @@ def main():
                      "--country", country, "--protocol", protocol], env)
         with sqlite3.connect(db) as conn:
             us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US') ORDER BY protocol").fetchall()
+            th_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH') ORDER BY protocol").fetchall()
         assert {int(row[1]) for row in us_ports} == {32000, 32001}, us_ports
+        # Countries outside the built-in port map must receive two unique
+        # ports automatically; no manual port entry is needed in the UI.
+        assert len(th_ports) == 2 and all(row[1] for row in th_ports), th_ports
+        assert len({int(row[1]) for row in th_ports}) == 2, th_ports
         socks_port, http_port = free_port(), free_port()
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "socks5", "--port", str(socks_port)], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "http", "--port", str(http_port)], env)
