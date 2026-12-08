@@ -251,7 +251,7 @@ def activate_country(country: str) -> None:
             initial_mode = "internal"
         checked_app("gateway-db", "activate-country", code, initial_mode)
 
-
+    checked_app("gateway-db", "validate-ports", code)
     generate_global_config()
     singbox_active = run_systemctl(
         "is-active", "--quiet", "multicountry-singbox.service"
