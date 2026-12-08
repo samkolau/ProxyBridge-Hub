@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Focused offline tests for country endpoint transaction and compensation."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import socket
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bin"))
+import manage_country_gateway as manager
+
+
+class EndpointTransactionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="country-endpoint-tx-")
+        self.root = Path(self.tmp.name)
+        self.db = self.root / "nodes.db"
+        self.config = self.root / "config"
+        self.gateways = self.config / "gateways"
+        self.mode_file = self.root / "access-mode.json"
+        self.config.mkdir()
+        self.gateways.mkdir()
+        self.mode_file.write_text('{"mode":"public"}', encoding="utf-8")
+        self.old_port = self.free_port()
+        self.new_port = self.free_port()
+        self._old_constants = (
+            manager.DB_PATH, manager.AGGREGATE_CONFIG,
+            manager.GATEWAY_DIR, manager.MODE_FILE,
+        )
+        manager.DB_PATH = self.db
+        manager.AGGREGATE_CONFIG = self.config / "gateway-endpoints.json"
+        manager.GATEWAY_DIR = self.gateways
+        manager.MODE_FILE = self.mode_file
+
+        with sqlite3.connect(self.db) as conn:
+            conn.executescript("""
+                CREATE TABLE country_groups (
+                    id INTEGER PRIMARY KEY,
+                    country_code TEXT NOT NULL
+                );
+                CREATE TABLE proxy_endpoints (
+                    id INTEGER PRIMARY KEY,
+                    group_id INTEGER NOT NULL,
+                    protocol TEXT NOT NULL,
+                    enabled INTEGER NOT NULL,
+                    listen_host TEXT NOT NULL,
+                    listen_port INTEGER,
+                    updated_at TEXT
+                );
+                INSERT INTO country_groups(id,country_code) VALUES
+                    (1,'JP'), (2,'TH');
+            """)
+            conn.executemany("""
+                INSERT INTO proxy_endpoints
+                    (id,group_id,protocol,enabled,listen_host,listen_port,updated_at)
+                VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)
+            """, [
+                (1, 1, "socks5", 1, "0.0.0.0", self.old_port),
+                (2, 1, "http", 0, "0.0.0.0", self.free_port()),
+                (3, 2, "socks5", 0, "0.0.0.0", self.free_port()),
+            ])
+
+        self.aggregate = {
+            "upstreams": {
+                "JP": {"host": "127.0.0.1", "port": 24001, "username": "u", "password": "p"},
+                "TH": {"host": "127.0.0.1", "port": 24002, "username": "u", "password": "p"},
+            }
+        }
+        manager.AGGREGATE_CONFIG.write_text(
+            json.dumps(self.aggregate), encoding="utf-8"
+        )
+        old_rows = manager.load_endpoint_rows()
+        old_config = manager.build_country_config("JP", self.aggregate, old_rows, "public")
+        self.country_file = self.gateways / "JP.json"
+        self.country_file.write_text(
+            json.dumps(old_config, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        self.states = {"JP_active": True, "JP_enabled": True, "singbox": True}
+        self.systemctl_calls = []
+        self.fail_first_restart = False
+        self.restart_count = 0
+
+        def fake_systemctl(*args):
+            self.systemctl_calls.append(args)
+            op = args[0]
+            unit = args[-1]
+            if op == "is-active":
+                if unit == "multicountry-account-gateway.service":
+                    return SimpleNamespace(returncode=3, stdout="", stderr="")
+                if unit == "multicountry-singbox.service":
+                    return SimpleNamespace(returncode=0 if self.states["singbox"] else 3, stdout="", stderr="")
+                if unit == "multicountry-gateway@JP.service":
+                    return SimpleNamespace(returncode=0 if self.states["JP_active"] else 3, stdout="", stderr="")
+                return SimpleNamespace(returncode=3, stdout="", stderr="")
+            if op == "is-enabled":
+                if unit == "multicountry-gateway@JP.service":
+                    return SimpleNamespace(returncode=0 if self.states["JP_enabled"] else 1, stdout="", stderr="")
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            if op == "restart":
+                if self.fail_first_restart and self.restart_count == 0:
+                    self.restart_count += 1
+                    return SimpleNamespace(returncode=1, stdout="", stderr="simulated restart failure")
+                self.restart_count += 1
+                self.states["JP_active"] = True
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if op == "start":
+                self.states["JP_active"] = True
+            elif op == "stop":
+                self.states["JP_active"] = False
+            elif op == "enable":
+                self.states["JP_enabled"] = True
+            elif op == "disable":
+                self.states["JP_enabled"] = False
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.systemctl_patch = patch.object(manager, "run_systemctl", side_effect=fake_systemctl)
+        self.systemctl_patch.start()
+        self.atomic_patch = patch.object(
+            manager, "atomic_json",
+            side_effect=lambda path, value: Path(path).write_text(
+                json.dumps(value, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            ),
+        )
+        self.atomic_patch.start()
+        self.verify_patch = patch.object(manager, "verify_country_listeners", return_value=None)
+        self.verify_patch.start()
+
+    def tearDown(self):
+        self.verify_patch.stop()
+        self.atomic_patch.stop()
+        self.systemctl_patch.stop()
+        (manager.DB_PATH, manager.AGGREGATE_CONFIG,
+         manager.GATEWAY_DIR, manager.MODE_FILE) = self._old_constants
+        self.tmp.cleanup()
+
+    @staticmethod
+    def free_port():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def endpoint(self):
+        with sqlite3.connect(self.db) as conn:
+            return conn.execute(
+                "SELECT enabled,listen_port FROM proxy_endpoints WHERE id=1"
+            ).fetchone()
+
+    def test_success_updates_database_and_only_restarts_target_country(self):
+        manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
+        self.assertEqual(self.endpoint(), (1, self.new_port))
+        self.assertEqual(
+            sum(1 for call in self.systemctl_calls
+                if call[:2] == ("restart", "multicountry-gateway@JP.service")),
+            1,
+        )
+        self.assertFalse(any(
+            "multicountry-singbox.service" in call and call[0] in ("restart", "stop", "start")
+            for call in self.systemctl_calls
+        ))
+        self.assertFalse(any(
+            "multicountry-gateway@TH.service" in call
+            for call in self.systemctl_calls
+        ))
+
+    def test_restart_failure_restores_database_and_country_config(self):
+        original_config = self.country_file.read_bytes()
+        self.fail_first_restart = True
+        with self.assertRaisesRegex(RuntimeError, "数据库、国家配置和对应网关"):
+            manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
+        self.assertEqual(self.endpoint(), (1, self.old_port))
+        self.assertEqual(self.country_file.read_bytes(), original_config)
+        self.assertTrue(self.states["JP_active"])
+
+    def test_wildcard_port_conflict_is_rejected_before_database_commit(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "UPDATE proxy_endpoints SET enabled=1,listen_port=? WHERE id=3",
+                (self.new_port,),
+            )
+        with self.assertRaisesRegex(ValueError, "端口冲突"):
+            manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
+        self.assertEqual(self.endpoint(), (1, self.old_port))
+
+    def test_os_listener_conflict_is_rejected_before_database_commit(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("0.0.0.0", self.new_port))
+            occupied.listen(1)
+            with self.assertRaisesRegex(RuntimeError, "无法绑定"):
+                manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
+        self.assertEqual(self.endpoint(), (1, self.old_port))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
