@@ -14,10 +14,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
-import tempfile
 
 ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")
 ACME_MARKER = ACME_ROOT / ".managed-by-multicountry-proxy"
@@ -824,10 +824,16 @@ def main():
     print("\n管理后台访问模式配置完成：{}".format(result["public_url"]))
 
 
+def handle_signal(signum, frame):
+    raise KeyboardInterrupt("收到中断信号，开始回滚管理后台访问配置。")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
     try:
         main()
-    except Exception as exc:
+    except BaseException as exc:
         try:
             rollback()
         except Exception as rollback_exc:
