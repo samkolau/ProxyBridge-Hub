@@ -348,19 +348,25 @@ def rollback():
 
 def apache_has_listen(port):
     import re
+    listeners = listener_process(port)
+    if listeners and '("apache2"' in listeners:
+        return True
     root = Path("/etc/apache2")
-    if not root.is_dir():
-        return False
+    configs = [root / "ports.conf"]
+    for subdir in ("conf-enabled", "sites-enabled"):
+        directory = root / subdir
+        if directory.is_dir():
+            configs.extend(path for path in directory.rglob("*.conf") if path.is_file())
     pattern = re.compile(r"^\s*Listen\s+(?:(?:\[[^\]]+\]|[^:\s]+):)?"+str(port)+r"(?:\s|$)", re.I | re.M)
-    for config in root.rglob("*"):
-        if config.is_file() and not config.is_symlink():
-            try:
-                if pattern.search(config.read_text(encoding="utf-8", errors="ignore")):
-                    return True
-            except OSError:
-                pass
+    for config in configs:
+        if not config.is_file():
+            continue
+        try:
+            if pattern.search(config.read_text(encoding="utf-8", errors="ignore")):
+                return True
+        except OSError:
+            pass
     return False
-
 
 def apache_setup(host, port, cert, key, webroot):
     host = config_host(host)
