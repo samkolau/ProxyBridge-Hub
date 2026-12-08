@@ -75,7 +75,7 @@ app = Flask(__name__)
 
 # 只有安装器明确配置了受信任的本机反向代理时才信任转发头。
 # 公网 HTTP 直连和 SSH/本机模式不能信任客户端自行伪造的 X-Forwarded-*。
-_trust_proxy_headers = os.environ.get("MULTICOUNTRY_TRUST_PROXY_HEADERS", "0").strip().lower() in ("1", "true", "yes", "on")
+_trust_proxy_headers = os.environ.get("MULTICOUNTRY_TRUST_PROXY_HEADERS", "1").strip().lower() in ("1", "true", "yes", "on")
 if _trust_proxy_headers:
     from werkzeug.middleware.proxy_fix import ProxyFix
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)
