@@ -192,7 +192,7 @@ MULTICOUNTRY_DATA_DIR="$PREFIX/data" MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" MU
 install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z]
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z], $GATEWAY_HELPER sync-all, $GATEWAY_HELPER refresh-all
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
