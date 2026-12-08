@@ -22,7 +22,7 @@ NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/config /opt/multicountry-proxy/secrets /opt/multicountry-proxy/logs
+ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/config /opt/multicountry-proxy/secrets /opt/multicountry-proxy/logs /var/lib/multicountry-proxy
 
 [Install]
 WantedBy=multi-user.target
