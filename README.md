@@ -91,7 +91,7 @@ The Web admin still runs as the unprivileged `multicountry` user. `NoNewPrivileg
 
 ## Services
 
-- `multicountry-proxy-admin.service`: Gunicorn on `127.0.0.1:<installation-selected-admin-port>` (default `50100`)
+- `multicountry-proxy-admin.service`: Gunicorn on the installation-selected bind address and port (default `127.0.0.1:50100`; public HTTP mode deliberately uses `0.0.0.0`)
 - `multicountry-singbox.service`: one shared sing-box process with private per-country upstream inbounds on `127.0.0.1`
 - `multicountry-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per country, for example `multicountry-gateway@JP.service`
 
