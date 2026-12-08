@@ -522,11 +522,39 @@ sed -e "s/__ADMIN_PORT__/$ADMIN_PORT/g" \
   "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
 chmod 0644 "$ADMIN_UNIT"
 
-# daemon-reload registers unit definitions only; no service is enabled or signalled.
+# Register the unit, then start only the Web admin selected by the operator.
+SYSTEMD_RELOAD_NEEDED=1
 systemctl daemon-reload
-SYSTEMD_RELOAD_NEEDED=0
 ADMIN_SERVICE_STARTED=1
 systemctl enable --now multicountry-proxy-admin.service
+SYSTEMD_RELOAD_NEEDED=0
+
+if [[ "$ADMIN_HTTPS" == "1" ]]; then
+  ADMIN_PROXY_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["proxy_port"])' "$ADMIN_ACCESS_RESULT")"
+  ADMIN_HOST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["host"])' "$ADMIN_ACCESS_RESULT")"
+  CONNECT_HOST="$ADMIN_HOST"
+  if [[ "$CONNECT_HOST" == *:* ]]; then CONNECT_HOST="[$CONNECT_HOST]"; fi
+  ADMIN_HEALTH_URL="${ADMIN_PUBLIC_URL%/}/healthz"
+  ADMIN_READY=0
+  for attempt in $(seq 1 24); do
+    if curl --fail --silent --show-error --max-time 10 \
+      --connect-to "$CONNECT_HOST:$ADMIN_PROXY_PORT:127.0.0.1:$ADMIN_PROXY_PORT" \
+      "$ADMIN_HEALTH_URL" >/dev/null; then
+      ADMIN_READY=1
+      break
+    fi
+    sleep 5
+  done
+  if [[ "$ADMIN_READY" -ne 1 ]]; then
+    echo "HTTPS 反向代理健康检查失败，安装器将回滚本次管理后台配置。" >&2
+    exit 1
+  fi
+else
+  if ! curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$ADMIN_PORT/healthz" >/dev/null; then
+    echo "Web 管理后台本机健康检查失败，安装器将回滚。" >&2
+    exit 1
+  fi
+fi
 
 # Installation completed successfully; disable failure cleanup.
 trap - EXIT INT TERM
