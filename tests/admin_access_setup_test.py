@@ -42,7 +42,7 @@ class AdminAccessSetupTests(unittest.TestCase):
     def test_certificate_reuse_checks_name_expiry_and_private_key_pair(self):
         self.assertIn('"-checkend", "86400"', self.source)
         self.assertIn('"-checkip" if is_ip else "-checkhost"', self.source)
-        self.assertIn('["openssl", "pkey", "-in", str(key), "-pubout"]', self.source)
+        self.assertIn('["openssl", "pkey", "-passin", "pass:", "-in", str(key), "-pubout"]', self.source)
         self.assertIn('Path("/etc/letsencrypt/live")', self.source)
 
     def test_domain_and_ip_certificate_issuance_use_http01_webroot(self):
@@ -71,6 +71,8 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn("CREATED_PATHS.append(path)", self.source)
         self.assertIn("BACKUPS[main] = existing", self.source)
         self.assertIn("def rollback_from_result(path):", self.source)
+        self.assertIn("def existing_vhost_uses(server, host, port):", self.source)
+        self.assertIn("def certbot_lineage_renewable(cert):", self.source)
         self.assertIn('"created_paths": [str(path) for path in CREATED_PATHS]', self.source)
 
 
