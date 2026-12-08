@@ -27,7 +27,7 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 1
 fi
 
-for command_name in python3 systemctl visudo runuser install cp; do
+for command_name in python3 systemctl visudo runuser install cp mktemp rm; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "缺少必要命令：$command_name" >&2
     exit 1
@@ -37,6 +37,13 @@ python3 -m venv --help >/dev/null 2>&1 || {
   echo "缺少 python3-venv，请先安装。" >&2
   exit 1
 }
+VENV_PREFLIGHT_DIR="$(mktemp -d)"
+if ! python3 -m venv "$VENV_PREFLIGHT_DIR/check" >/dev/null 2>&1; then
+  rm -rf -- "$VENV_PREFLIGHT_DIR"
+  echo "当前 Python 环境无法创建虚拟环境，请先安装完整的 python3-venv/ensurepip。" >&2
+  exit 1
+fi
+rm -rf -- "$VENV_PREFLIGHT_DIR"
 
 if [[ ! -d "$ROOT/app" || ! -f "$ROOT/requirements.txt" || ! -f "$ROOT/data/nodes.txt.example" ]]; then
   echo "安装包不完整：缺少 app、requirements.txt 或 data/nodes.txt.example。" >&2
@@ -135,7 +142,12 @@ if [[ "$INITIAL_MODE" == "public" && ! -e "$MODE_FILE" ]]; then
 fi
 
 PROXY_START_PORT="$(ask '代理入口起始端口（每个国家分配连续 2 个端口；默认值：21001）' '21001')"
-if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 65517 )); then
+if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#PROXY_START_PORT} > 5 )); then
+  echo "代理入口起始端口必须是 1024-65517 范围内的十进制整数。" >&2
+  exit 1
+fi
+PROXY_START_PORT=$((10#$PROXY_START_PORT))
+if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 65517 )); then
   echo "代理入口起始端口必须在 1024-65517。" >&2
   exit 1
 fi
