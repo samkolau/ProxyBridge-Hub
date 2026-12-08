@@ -197,7 +197,7 @@ class EndpointTransactionTests(unittest.TestCase):
     def test_restart_failure_restores_database_and_country_config(self):
         original_config = self.country_file.read_bytes()
         self.fail_first_restart = True
-        with self.assertRaisesRegex(RuntimeError, "数据库、国家配置和对应网关"):
+        with self.assertRaisesRegex(RuntimeError, "数据库、国家配置和该国服务状态已恢复"):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.old_port))
         self.assertEqual(self.country_file.read_bytes(), original_config)
