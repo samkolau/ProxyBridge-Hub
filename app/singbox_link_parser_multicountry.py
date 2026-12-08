@@ -1599,6 +1599,29 @@ def set_proxy_endpoint(args):
     return 0
 
 
+def clear_proxy_endpoint(args):
+    protocol = normalize_endpoint_protocol(args.protocol)
+    country = args.country.upper()
+    conn = connect_db(args.db)
+    try:
+        row = conn.execute("""
+            SELECT e.id FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=? AND e.protocol=?
+        """, (country, protocol)).fetchone()
+        if not row:
+            raise RuntimeError(f"{country} 的 {protocol} 入口不存在。")
+        conn.execute(
+            "UPDATE proxy_endpoints SET listen_port=NULL, updated_at=? WHERE id=?",
+            (utc_now(), row["id"]),
+        )
+        conn.commit()
+        print(f"{country} {protocol} 入口端口已清空。")
+    finally:
+        conn.close()
+    return 0
+
+
 def change_proxy_endpoint_state(args):
     country = args.country.upper()
     protocol = normalize_endpoint_protocol(args.protocol)
@@ -2061,6 +2084,11 @@ def main():
     p_endpoint_set.add_argument("--protocol", required=True, choices=["socks5", "http"])
     p_endpoint_set.add_argument("--port", required=True, type=int)
     p_endpoint_set.set_defaults(func=set_proxy_endpoint)
+
+    p_endpoint_clear = endpoint_sub.add_parser("clear", help="清空国家入口端口")
+    p_endpoint_clear.add_argument("--country", required=True)
+    p_endpoint_clear.add_argument("--protocol", required=True, choices=["socks5", "http"])
+    p_endpoint_clear.set_defaults(func=clear_proxy_endpoint)
 
     for action in ("enable", "disable"):
         p_state = endpoint_sub.add_parser(
