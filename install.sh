@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="/usr/local/sbin/multicountry-set-proxy-access"
 GATEWAY_HELPER="/usr/local/sbin/multicountry-manage-country-gateway"
 STATE_DIR="/var/lib/multicountry-proxy"
+GATEWAY_DIR="$STATE_DIR/gateways"
 MODE_FILE="$STATE_DIR/access-mode.json"
 SUDOERS_FILE="/etc/sudoers.d/multicountry-proxy-access"
 UNIT_DIR="/etc/systemd/system"
@@ -19,6 +20,7 @@ USER_CREATED=0
 GROUP_CREATED=0
 PREFIX_CREATED=0
 STATE_DIR_CREATED=0
+GATEWAY_DIR_CREATED=0
 SYSTEMD_RELOAD_NEEDED=0
 CREATED_FILES=()
 SINGBOX_STAGE=""
@@ -80,6 +82,17 @@ if [[ -d "$STATE_DIR" ]]; then
   state_owner="$(stat -c '%U:%G' "$STATE_DIR")"
   if [[ "$state_owner" != "root:multicountry" ]]; then
     echo "现有状态目录所有者不是 root:multicountry（当前：$state_owner），拒绝修改。" >&2
+    exit 1
+  fi
+fi
+if [[ -L "$GATEWAY_DIR" || ( -e "$GATEWAY_DIR" && ! -d "$GATEWAY_DIR" ) ]]; then
+  echo "国家网关配置目录不是普通目录，拒绝使用：$GATEWAY_DIR" >&2
+  exit 1
+fi
+if [[ -d "$GATEWAY_DIR" ]]; then
+  gateway_owner="$(stat -c '%U:%G' "$GATEWAY_DIR")"
+  if [[ "$gateway_owner" != "root:multicountry" ]]; then
+    echo "国家网关配置目录所有者不是 root:multicountry（当前：$gateway_owner），拒绝修改。" >&2
     exit 1
   fi
 fi
@@ -227,6 +240,10 @@ rollback() {
     rm -rf -- "$PREFIX" || rollback_failed=1
     if [[ -e "$PREFIX" || -L "$PREFIX" ]]; then rollback_failed=1; fi
   fi
+  if [[ "$GATEWAY_DIR_CREATED" -eq 1 ]]; then
+    rmdir "$GATEWAY_DIR" 2>/dev/null || rollback_failed=1
+    if [[ -e "$GATEWAY_DIR" || -L "$GATEWAY_DIR" ]]; then rollback_failed=1; fi
+  fi
   if [[ "$STATE_DIR_CREATED" -eq 1 ]]; then
     rmdir "$STATE_DIR" 2>/dev/null || rollback_failed=1
     if [[ -e "$STATE_DIR" || -L "$STATE_DIR" ]]; then rollback_failed=1; fi
@@ -267,6 +284,12 @@ if [[ ! -d "$STATE_DIR" ]]; then
   chown root:multicountry "$STATE_DIR"
   chmod 0750 "$STATE_DIR"
 fi
+if [[ ! -d "$GATEWAY_DIR" ]]; then
+  mkdir "$GATEWAY_DIR"
+  GATEWAY_DIR_CREATED=1
+  chown root:multicountry "$GATEWAY_DIR"
+  chmod 0750 "$GATEWAY_DIR"
+fi
 
 mkdir "$PREFIX"
 PREFIX_CREATED=1
@@ -274,7 +297,9 @@ chown root:multicountry "$PREFIX"
 chmod 0750 "$PREFIX"
 install -d -o multicountry -g multicountry -m 0750 \
   "$PREFIX/app" "$PREFIX/data" "$PREFIX/data/tmp" "$PREFIX/config" \
-  "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin" "$PREFIX/config/gateways"
+  "$PREFIX/secrets" "$PREFIX/logs"
+
+install -d -o root -g multicountry -m 0750 "$PREFIX/bin"
 
 cp -a "$ROOT/app/." "$PREFIX/app/"
 install -m 0644 "$ROOT/requirements.txt" "$PREFIX/requirements.txt"
@@ -406,10 +431,11 @@ if [[ ! -e "$MODE_FILE" ]]; then
   chmod 0640 "$MODE_FILE"
 fi
 
-MULTICOUNTRY_DATA_DIR="$PREFIX/data" \
-MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" \
-MULTICOUNTRY_SECRETS_DIR="$PREFIX/secrets" \
-PYTHONPATH="$PREFIX/app" \
+runuser -u multicountry -- env \
+  MULTICOUNTRY_DATA_DIR="$PREFIX/data" \
+  MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" \
+  MULTICOUNTRY_SECRETS_DIR="$PREFIX/secrets" \
+  PYTHONPATH="$PREFIX/app" \
   "$PREFIX/venv/bin/python" -c 'import os; from pathlib import Path; from initialize_database import initialize_nodes_db, initialize_account_db; d=Path(os.environ["MULTICOUNTRY_DATA_DIR"]); initialize_nodes_db(d / "nodes.db"); initialize_account_db(d / "account-gateway.db")'
 
 CREATED_FILES+=("$HELPER")
@@ -420,13 +446,7 @@ install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_
 CREATED_FILES+=("$SUDOERS_FILE")
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z], $GATEWAY_HELPER activate-country [A-Z][A-Z], $GATEWAY_HELPER sync-all, $GATEWAY_HELPER refresh-all
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 internal [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http internal [0-9]*
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 public [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http public [0-9]*
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 internal enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 internal disable
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http internal enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http internal disable
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 public enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 public disable
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http public enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http public disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
@@ -445,7 +465,7 @@ CREATED_FILES+=("$GATEWAY_TARGET_UNIT")
 install -m 0644 "$ROOT/systemd/multicountry-gateway.target" "$GATEWAY_TARGET_UNIT"
 
 chown -R multicountry:multicountry \
-  "$PREFIX/app" "$PREFIX/data" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin"
+  "$PREFIX/app" "$PREFIX/data" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs"
 chmod 0750 "$PREFIX/secrets"
 
 if [[ ! -f "$PREFIX/secrets/admin-auth.json" ]]; then
