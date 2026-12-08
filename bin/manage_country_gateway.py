@@ -183,13 +183,28 @@ def sync_country(country: str) -> None:
     previous = json.loads(previous_bytes.decode("utf-8")) if previous_bytes else None
     endpoints = updated["endpoints"]
     new_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\\n").encode("utf-8")
-    if previous_bytes == new_bytes:
-        print(f"{code} 配置没有变化，无需重启。")
-        return
-
     service = f"{SERVICE_PREFIX}{code}.service"
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    singbox_active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+
+    if previous_bytes == new_bytes:
+        if not endpoints:
+            if was_active:
+                run_systemctl("stop", service)
+            if was_enabled:
+                run_systemctl("disable", service)
+        elif singbox_active and not was_active:
+            if not was_enabled:
+                enabled = run_systemctl("enable", service)
+                if enabled.returncode:
+                    raise RuntimeError((enabled.stderr or enabled.stdout or "启用国家网关失败").strip())
+            started = run_systemctl("start", service)
+            if started.returncode or run_systemctl("is-active", "--quiet", service).returncode:
+                raise RuntimeError((started.stderr or started.stdout or "启动国家网关失败").strip())
+        print(f"{code} 配置没有变化；已检查该国网关运行状态。")
+        return
+
     probe_new_ports(endpoints, previous if was_active else None)
     started_by_us = False
     enabled_by_us = False
@@ -208,7 +223,6 @@ def sync_country(country: str) -> None:
             print(f"{code} 当前没有启用的外部入口；该国网关已停止并按需取消开机启动。")
             return
 
-        singbox_active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
         if not was_active and not singbox_active:
             print(f"{code} 配置已更新；共享 sing-box 尚未运行，国家网关保持停止状态。")
             return
