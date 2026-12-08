@@ -27,6 +27,11 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('def admin_healthz():', self.source)
         self.assertIn('"admin_healthz"', self.source)
 
+    def test_forwarded_headers_are_trusted_only_when_explicitly_enabled(self):
+        self.assertIn('MULTICOUNTRY_TRUST_PROXY_HEADERS', self.source)
+        self.assertIn('if _trust_proxy_headers:', self.source)
+        self.assertIn('ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)', self.source)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
