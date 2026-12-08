@@ -63,6 +63,23 @@ def main():
         out = run([sys.executable, str(parser), "--db", str(db), "import", "--input", str(nodes_file), "--no-detect"], env)
         assert "新增 3 条" in out, out
 
+        # Re-importing an identical failed node must keep its database ID and
+        # enqueue it for recheck instead of silently treating it as a no-op.
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE nodes SET status='failed',exit_ip=NULL,country_code=NULL,country_name=NULL WHERE id=1")
+            conn.execute("UPDATE nodes SET status='active',exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan' WHERE id=2")
+            conn.execute("UPDATE nodes SET status='active',exit_ip='192.0.2.30',country_code='JP',country_name='Japan' WHERE id=3")
+            conn.commit()
+        duplicate_out = run([
+            sys.executable, str(parser), "--db", str(db), "import",
+            "--input", str(nodes_file), "--no-detect"
+        ], env)
+        assert "新增 0 条" in duplicate_out, duplicate_out
+        assert "已存在/重复 3 条" in duplicate_out, duplicate_out
+        assert "需要重新检测 1 条" in duplicate_out, duplicate_out
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] == 3
+
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
             conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
@@ -163,6 +180,7 @@ def main():
                 proc.kill(); proc.wait()
 
         print("PASS: import 3 protocols (no live network probe)")
+        print("PASS: re-importing an identical failed node queues the existing row without creating a duplicate")
         print("PASS: Web upload temp files and generated config defaults target writable data/config directories")
         print("PASS: synthetic country classification and manual node selection")
         print("PASS: SOCKS5/HTTP endpoint initialization, installer-configured port allocation and enable")
