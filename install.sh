@@ -55,8 +55,8 @@ if ! python3 -m venv "$VENV_PREFLIGHT_DIR/check" >/dev/null 2>&1; then
 fi
 rm -rf -- "$VENV_PREFLIGHT_DIR"
 
-if [[ ! -d "$ROOT/app" || ! -f "$ROOT/requirements.txt" || ! -f "$ROOT/data/nodes.txt.example" ]]; then
-  echo "安装包不完整：缺少 app、requirements.txt 或 data/nodes.txt.example。" >&2
+if [[ ! -d "$ROOT/app" || ! -f "$ROOT/requirements.txt" || ! -f "$ROOT/data/nodes.txt.example" || ! -f "$ROOT/bin/admin_access_setup.py" || ! -f "$ROOT/systemd/proxy-admin.service" ]]; then
+  echo "安装包不完整：缺少 app、requirements.txt、data/nodes.txt.example、bin/admin_access_setup.py 或 systemd/proxy-admin.service。" >&2
   exit 1
 fi
 
