@@ -79,7 +79,7 @@ def certificate_matches(cert, key, host, is_ip):
         return False
 
 
-def find_existing_certificate(host, is_ip):
+def find_existing_certificate(host, is_ip, server):
     import re
     pairs = []
     letsencrypt = Path("/etc/letsencrypt/live")
@@ -88,7 +88,11 @@ def find_existing_certificate(host, is_ip):
             pairs.append((cert, cert.with_name("privkey.pem")))
 
     # Reuse certificates already referenced by installed web-server configs.
-    config_roots = (Path("/etc/apache2"), Path("/etc/nginx"), Path("/etc/caddy"))
+    config_roots = {
+        "apache": (Path("/etc/apache2"),),
+        "nginx": (Path("/etc/nginx"),),
+        "caddy": (Path("/etc/caddy"),),
+    }[server]
     cert_patterns = (
         re.compile(r"^\s*SSLCertificateFile\s+[\"']?([^\"'\s;]+)", re.I | re.M),
         re.compile(r"^\s*ssl_certificate\s+([^;\s]+)", re.I | re.M),
@@ -114,20 +118,6 @@ def find_existing_certificate(host, is_ip):
                 pairs.append((Path(cert), Path(key)))
             for match in tls_pattern.finditer(text):
                 pairs.append((Path(match.group(1)), Path(match.group(2))))
-
-    # Caddy's native ACME storage also contains matching cert/key pairs.
-    for root in (
-        Path("/var/lib/caddy/.local/share/caddy/certificates"),
-        Path("/root/.local/share/caddy/certificates"),
-        Path("/home/caddy/.local/share/caddy/certificates"),
-    ):
-        if root.is_dir():
-            for cert in list(root.rglob("*.crt")) + list(root.rglob("*.pem")):
-                if cert.name in {"privkey.pem", "key.pem"}:
-                    continue
-                for key in (cert.with_name("key.pem"), cert.with_name("privkey.pem"),
-                            cert.with_suffix(".key")):
-                    pairs.append((cert, key))
 
     seen = set()
     for cert, key in pairs:
@@ -403,7 +393,7 @@ def request_cert(host, email, is_ip, webroot):
     result = run(args, check=False)
     if result.returncode:
         raise RuntimeError("证书自动申请失败：\n{}\n请确认域名/IP 指向本机，公网 TCP 80 可访问，且云安全组已放行。".format(result.stdout))
-    pair = find_existing_certificate(host, is_ip)
+    pair = find_existing_certificate(host, is_ip, server)
     if not pair:
         raise RuntimeError("Certbot 显示申请完成，但没有找到匹配域名/IP 且私钥配对的有效证书。")
     return pair
@@ -498,6 +488,15 @@ def main():
             raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定。".format(port))
         print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
         print("即使 HTTPS 对外端口选择 8443/18443，证书验证仍使用 80 端口。")
+        if server in {"apache", "nginx"} and not pair:
+            port80 = listener_process(80)
+            if port80 and f'("{ {"apache": "apache2", "nginx": "nginx"}[server] }"' not in port80:
+                raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法直接完成 HTTP-01 验证：{}".format(server, port80))
+        if server == "caddy" and not pair:
+            for challenge_port in (80, 443):
+                owner = listener_process(challenge_port)
+                if owner and '("caddy"' not in owner:
+                    raise RuntimeError("Caddy 自动申请证书需要可用的 ACME 验证入口，但 TCP {} 被其他服务占用：{}".format(challenge_port, owner))
         pair = find_existing_certificate(host, is_ip)
         if server in {"apache", "nginx"}:
             ensure_certbot(is_ip)
@@ -506,6 +505,19 @@ def main():
             # Caddy's native ACME client renews DNS-name certificates automatically.
             if pair:
                 cert, key = pair
+                if str(cert).startswith("/etc/letsencrypt/"):
+                    ensure_certbot(False)
+                    TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
+                    hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
+                    if hook.exists():
+                        raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
+                    hook.parent.mkdir(parents=True, exist_ok=True)
+                    write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload caddy\n")
+                    os.chmod(hook, 0o755)
+                    RELOAD_SERVICES.add("caddy")
+                    timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+                    if timer_result.returncode:
+                        raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
             else:
                 if is_ip:
                     raise RuntimeError("当前不自动假设 Caddy 支持 Let's Encrypt IP 短效证书。请为 IP 证书选择 Apache/Nginx + Certbot 5.4+，或提供已有有效 IP 证书。")
