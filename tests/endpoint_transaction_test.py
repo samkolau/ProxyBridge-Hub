@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sqlite3
 import tempfile
 import unittest
@@ -32,13 +34,41 @@ class EndpointTransactionTests(unittest.TestCase):
         self.old_port = self.free_port()
         self.new_port = self.free_port()
         self._old_constants = (
-            manager.DB_PATH, manager.AGGREGATE_CONFIG,
-            manager.GATEWAY_DIR, manager.MODE_FILE,
+            manager.DB_PATH, manager.AGGREGATE_CONFIG, manager.GATEWAY_DIR,
+            manager.MODE_FILE, manager.CONFIG_DIR, manager.DATA_DIR, manager.SECRETS_DIR,
         )
         manager.DB_PATH = self.db
         manager.AGGREGATE_CONFIG = self.config / "gateway-endpoints.json"
         manager.GATEWAY_DIR = self.gateways
         manager.MODE_FILE = self.mode_file
+        manager.CONFIG_DIR = self.config
+        manager.DATA_DIR = self.root
+        manager.SECRETS_DIR = self.root / "secrets"
+        manager.SECRETS_DIR.mkdir()
+
+        def local_run_as_app(*args, timeout=180):
+            env = os.environ.copy()
+            env["MULTICOUNTRY_DATA_DIR"] = str(self.root)
+            env["MULTICOUNTRY_CONFIG_DIR"] = str(self.config)
+            env["MULTICOUNTRY_SECRETS_DIR"] = str(manager.SECRETS_DIR)
+            return subprocess.run(
+                [sys.executable, str(ROOT / "app" / "singbox_link_parser_multicountry.py"),
+                 "--db", str(self.db), *map(str, args)],
+                text=True, capture_output=True, timeout=timeout, env=env, check=False,
+            )
+
+        def read_app_json(path, *, missing_ok=False):
+            try:
+                return json.loads(Path(path).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                if missing_ok:
+                    return None
+                raise
+
+        self.app_patch = patch.object(manager, "run_as_app", side_effect=local_run_as_app)
+        self.app_patch.start()
+        self.reader_patch = patch.object(manager, "read_app_json", side_effect=read_app_json)
+        self.reader_patch.start()
 
         with sqlite3.connect(self.db) as conn:
             conn.executescript("""
@@ -149,8 +179,10 @@ class EndpointTransactionTests(unittest.TestCase):
         self.verify_patch.stop()
         self.atomic_patch.stop()
         self.systemctl_patch.stop()
-        (manager.DB_PATH, manager.AGGREGATE_CONFIG,
-         manager.GATEWAY_DIR, manager.MODE_FILE) = self._old_constants
+        self.reader_patch.stop()
+        self.app_patch.stop()
+        (manager.DB_PATH, manager.AGGREGATE_CONFIG, manager.GATEWAY_DIR,
+         manager.MODE_FILE, manager.CONFIG_DIR, manager.DATA_DIR, manager.SECRETS_DIR) = self._old_constants
         self.tmp.cleanup()
 
     def free_port(self):
@@ -222,7 +254,7 @@ class EndpointTransactionTests(unittest.TestCase):
                 "UPDATE proxy_endpoints SET enabled=1,internal_enabled=1,internal_port=?,listen_port=? WHERE id=3",
                 (self.new_port, self.new_port),
             )
-        with self.assertRaisesRegex(ValueError, "端口冲突"):
+        with self.assertRaisesRegex(RuntimeError, "端口冲突"):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.old_port))
 
