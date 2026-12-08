@@ -2016,15 +2016,15 @@ def auto_group_nodes(args):
             JOIN country_groups g ON UPPER(n.country_code) = UPPER(g.country_code)
             WHERE n.status='active'
               AND n.country_code IS NOT NULL AND n.country_code != ''
-              AND n.group_id IS NULL
+              AND (n.group_id IS NULL OR n.group_id != g.id)
             ORDER BY n.country_code, n.id
         """).fetchall()
 
         moved = {}
         for node in rows:
             conn.execute(
-                "UPDATE nodes SET group_id=? WHERE id=? AND group_id IS NULL AND status='active'",
-                (node["group_id"], node["id"]),
+                "UPDATE nodes SET group_id=? WHERE id=? AND status='active' AND (group_id IS NULL OR group_id != ?)",
+                (node["group_id"], node["id"], node["group_id"]),
             )
             if conn.execute("SELECT changes()").fetchone()[0]:
                 code = node["country_code"].upper()
