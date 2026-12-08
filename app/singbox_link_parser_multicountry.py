@@ -1710,7 +1710,22 @@ def build_country_entrypoints(args):
         endpoints.setdefault(code, []).append(dict(row))
 
     username = args.username
-    password = args.password or secrets.token_urlsafe(24)
+    password = args.password
+    # Keep the internal SOCKS credentials stable across regenerations. Otherwise
+    # every config refresh would force every country's gateway to restart.
+    if args.credentials.exists():
+        try:
+            saved = args.credentials.read_text(encoding="utf-8")
+            saved_user = re.search(r"(?m)^用户名：(.+)$", saved)
+            saved_password = re.search(r"(?m)^密码：(.+)$", saved)
+            if saved_user and saved_password:
+                if not args.password:
+                    password = saved_password.group(1).strip()
+                if args.username == "localproxy":
+                    username = saved_user.group(1).strip()
+        except OSError:
+            pass
+    password = password or secrets.token_urlsafe(24)
     inbounds, outbounds, route_rules = [], [], []
     gateway_endpoints, gateway_upstreams = [], {}
     used_public = set()
