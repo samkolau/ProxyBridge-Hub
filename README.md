@@ -54,7 +54,7 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 
 1. Paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links into the Web UI. The app stores them in `data/nodes.txt`, stages each upload under `data/tmp/`, and imports them into the database.
 2. New nodes are detected sequentially using sing-box, curl, and GeoLite2. Duplicate links are not re-imported or automatically re-detected.
-3. If a node was imported while sing-box or GeoLite2 was unavailable, use **批量重新检测未成功节点** on the dashboard, or the **重新检测** action on an individual unclassified node. The batch runs in the background, processes one node at a time, and preserves failed node records so they can be retried. The equivalent CLI command is `python3 app/singbox_link_parser_multicountry.py --db /opt/multicountry-proxy/data/nodes.db node check-pending`.
+3. If a node was imported while sing-box or GeoLite2 was unavailable, use **批量重新检测未成功节点** on the dashboard, or the **重新检测** action on an individual unclassified node. The batch runs in the background, processes one node at a time, and preserves failed node records so they can be retried. The equivalent CLI command is `/opt/multicountry-proxy/venv/bin/python /opt/multicountry-proxy/app/singbox_link_parser_multicountry.py --db /opt/multicountry-proxy/data/nodes.db --singbox /opt/multicountry-proxy/bin/sing-box node check-pending`.
 4. Create or use country groups and manually choose one active node per country.
 4. Initialize SOCKS5 / HTTP endpoint rows. Set or adjust ports and enable the protocols you need.
 5. Select **Generate all-country proxy configs**. This writes `config/sing-box-country-entrypoints.json` and `config/gateway-endpoints.json`.
