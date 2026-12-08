@@ -2,15 +2,26 @@
 """Static regression checks for Web admin access and certificate provisioning."""
 from pathlib import Path
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "bin" / "admin_access_setup.py"
+sys.path.insert(0, str(ROOT / "bin"))
+from admin_access_setup import valid_host
 
 
 class AdminAccessSetupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = HELPER.read_text(encoding="utf-8")
+
+    def test_host_input_validation_distinguishes_domain_and_ip(self):
+        self.assertEqual(valid_host("admin.example.com", False), "admin.example.com")
+        self.assertEqual(valid_host("ADMIN.EXAMPLE.COM.", False), "admin.example.com")
+        self.assertIsNone(valid_host("192.0.2.10", False))
+        self.assertEqual(valid_host("203.0.113.10", True), "203.0.113.10")
+        self.assertIsNone(valid_host("admin.example.com", True))
+        self.assertIsNone(valid_host("bad host.example", False))
 
     def test_four_independent_access_modes_are_offered(self):
         for label in (
