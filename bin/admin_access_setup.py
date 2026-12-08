@@ -634,6 +634,8 @@ def main():
             if server != "caddy":
                 raise RuntimeError("所选 {} 未安装。为避免擅自安装或改变系统 Web 服务，请先安装后重试。".format(server))
             raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
+        if server not in active:
+            raise RuntimeError("所选 {} 服务当前未运行。为避免擅自启动现有 Web 服务，请先启动它后重新运行安装器，或选择正在运行的反向代理。".format(server))
         pair = find_existing_certificate(host, is_ip, server)
         if existing_vhost_uses(server, host, port):
             raise RuntimeError("所选 Web 服务已经有 {}:{} 的虚拟主机。为避免覆盖或抢占现有网站，请选择另一个 HTTPS 端口。".format(host, port))
