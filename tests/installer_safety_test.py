@@ -57,6 +57,14 @@ class InstallerSafetyTests(unittest.TestCase):
             self.source,
         ))
 
+    def test_geoip_prefers_latest_release_and_validates_bundled_fallback(self):
+        self.assertIn("releases/latest/download/GeoLite2-Country.mmdb", self.source)
+        self.assertIn("raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb", self.source)
+        self.assertIn('GEOIP_BUNDLED="$ROOT/data/GeoLite2-Country.mmdb"', self.source)
+        self.assertIn("maxminddb.open_database(sys.argv[1])", self.source)
+        self.assertIn('install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"', self.source)
+        self.assertLess(self.source.index("releases/latest/download/GeoLite2-Country.mmdb"), self.source.index('if [[ -z "$GEOIP_SOURCE" ]]'))
+
     def test_systemd_is_only_reloaded_to_register_units(self):
         commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
         self.assertTrue(commands)
