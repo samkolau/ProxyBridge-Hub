@@ -582,13 +582,13 @@ def main():
                 os.chmod(hook, 0o755)
         if server == "apache":
             config = apache_setup(host, port, cert, key, ACME_ROOT)
-            if "apache2" in RELOAD_SERVICES:
-                run(["systemctl", "reload", "apache2"])
+            if CERTBOT_TIMER and str(cert).startswith("/etc/letsencrypt/"):
                 timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
                 if timer_result.returncode:
                     raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
+            if CERTBOT_TIMER and str(cert).startswith("/etc/letsencrypt/"):
                 timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
                 if timer_result.returncode:
                     raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
