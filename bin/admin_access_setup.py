@@ -80,13 +80,61 @@ def certificate_matches(cert, key, host, is_ip):
 
 
 def find_existing_certificate(host, is_ip):
-    roots = [Path("/etc/letsencrypt/live")]
-    candidates = []
-    for root in roots:
+    import re
+    pairs = []
+    letsencrypt = Path("/etc/letsencrypt/live")
+    if letsencrypt.is_dir():
+        for cert in letsencrypt.glob("*/fullchain.pem"):
+            pairs.append((cert, cert.with_name("privkey.pem")))
+
+    # Reuse certificates already referenced by installed web-server configs.
+    config_roots = (Path("/etc/apache2"), Path("/etc/nginx"), Path("/etc/caddy"))
+    cert_patterns = (
+        re.compile(r"^\\s*SSLCertificateFile\\s+[\\\"']?([^\\\"'\\s;]+)", re.I | re.M),
+        re.compile(r"^\\s*ssl_certificate\\s+([^;\\s]+)", re.I | re.M),
+    )
+    key_patterns = (
+        re.compile(r"^\\s*SSLCertificateKeyFile\\s+[\\\"']?([^\\\"'\\s;]+)", re.I | re.M),
+        re.compile(r"^\\s*ssl_certificate_key\\s+([^;\\s]+)", re.I | re.M),
+    )
+    tls_pattern = re.compile(r"^\\s*tls\\s+(\\S+)\\s+(\\S+)\\s*$", re.I | re.M)
+    for root in config_roots:
+        if not root.is_dir():
+            continue
+        for config in root.rglob("*"):
+            if not config.is_file() or config.is_symlink():
+                continue
+            try:
+                text = config.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            certs = [match.group(1) for pattern in cert_patterns for match in pattern.finditer(text)]
+            keys = [match.group(1) for pattern in key_patterns for match in pattern.finditer(text)]
+            for cert, key in zip(certs, keys):
+                pairs.append((Path(cert), Path(key)))
+            for match in tls_pattern.finditer(text):
+                pairs.append((Path(match.group(1)), Path(match.group(2))))
+
+    # Caddy's native ACME storage also contains matching cert/key pairs.
+    for root in (
+        Path("/var/lib/caddy/.local/share/caddy/certificates"),
+        Path("/root/.local/share/caddy/certificates"),
+        Path("/home/caddy/.local/share/caddy/certificates"),
+    ):
         if root.is_dir():
-            candidates.extend(root.glob("*/fullchain.pem"))
-    for cert in candidates:
-        key = cert.with_name("privkey.pem")
+            for cert in list(root.rglob("*.crt")) + list(root.rglob("*.pem")):
+                if cert.name in {"privkey.pem", "key.pem"}:
+                    continue
+                for key in (cert.with_name("key.pem"), cert.with_name("privkey.pem"),
+                            cert.with_suffix(".key")):
+                    pairs.append((cert, key))
+
+    seen = set()
+    for cert, key in pairs:
+        pair = (str(cert), str(key))
+        if pair in seen:
+            continue
+        seen.add(pair)
         if certificate_matches(cert, key, host, is_ip):
             return cert, key
     return None
@@ -394,6 +442,8 @@ def main():
         host = valid_host(ask("请输入要用于 HTTPS 访问的公网 IP" if is_ip else "请输入已解析到本 VPS 的域名", ""), is_ip)
         if not host:
             raise RuntimeError("输入的 IP/域名格式无效。")
+        if is_ip and not ipaddress.ip_address(host).is_global:
+            raise RuntimeError("不能为私有、保留或非公网 IP 申请公开 HTTPS 证书。")
         email = ask("证书通知邮箱（证书到期、自动续期失败或安全问题时接收提醒；填写能联系到域名/IP 所有者的有效邮箱，不是后台登录账号）", "")
         if "@" not in email or email.startswith("@") or email.endswith("@"):
             raise RuntimeError("请填写有效的联系邮箱。")
@@ -421,6 +471,8 @@ def main():
                     sock.bind(("0.0.0.0", port))
                 except OSError as exc:
                     raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定：{}".format(port, exc))
+        print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
+        print("即使 HTTPS 对外端口选择 8443/18443，证书验证仍使用 80 端口。")
         pair = find_existing_certificate(host, is_ip)
         if server in {"apache", "nginx"}:
             ensure_certbot(is_ip)
