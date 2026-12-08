@@ -532,6 +532,8 @@ def main():
             raise RuntimeError("未确认明文 HTTP 风险，安装已取消。")
         result["bind"] = "0.0.0.0"
         host = ask("用于访问后台的公网 IP 或域名（仅用于显示 URL，可留空）", "")
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
         result["public_url"] = "http://{}:{}/".format(host, ADMIN_PORT) if host else "http://<VPS-IP>:{}".format(ADMIN_PORT)
     elif mode in {"2", "3"}:
         is_ip = mode == "3"
@@ -659,8 +661,9 @@ def main():
                     raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         else:
             config = caddy_setup(host, port, email, pair)
+        url_host = "[" + host + "]" if ":" in host else host
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
-                       "public_url":"https://{}{}{}".format(host, "" if port == 443 else ":" + str(port), "/"),
+                       "public_url":"https://{}{}{}".format(url_host, "" if port == 443 else ":" + str(port), "/"),
                        "proxy_server":server, "proxy_port":str(port), "host":host,
                        "email":email, "cert":str(cert), "key":str(key)})
     payload = {key: result[key] for key in RESULT_KEYS}
