@@ -93,6 +93,8 @@ def main():
         gwc = json.loads(gateway_config.read_text(encoding="utf-8"))
         assert sb["inbounds"][0]["listen"] == "127.0.0.1"
         assert len(gwc["endpoints"]) == 2
+        assert set(gwc["upstreams"]) == {"TH", "TW", "JP"}
+        assert len(sb["inbounds"]) == 3
 
         spec = importlib.util.spec_from_file_location("gateway_module", APP / "account_gateway_multicountry.py")
         gateway_module = importlib.util.module_from_spec(spec)
@@ -107,10 +109,12 @@ def main():
         runtime_config["endpoints"] = [
             {**ep, "listen_host": "127.0.0.1"} for ep in runtime_config["endpoints"]
         ]
+        runtime_config["endpoints"] = [ep for ep in runtime_config["endpoints"] if ep["country_code"] == "TH"]
+        runtime_config["upstreams"] = {"TH": runtime_config["upstreams"]["TH"]}
         runtime_gateway = config / "gateway-loopback.json"
         runtime_gateway.write_text(json.dumps(runtime_config), encoding="utf-8")
         proc = subprocess.Popen([sys.executable, str(APP / "account_gateway_multicountry.py"),
-                                 "--db", str(account_db), "serve", "--config", str(runtime_gateway)],
+                                 "--db", str(account_db), "serve", "--country", "TH", "--config", str(runtime_gateway)],
                                 cwd=APP, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             ready = set()
@@ -143,36 +147,35 @@ def main():
         print("PASS: account DB, password hash verification and wrong-password rejection")
         print("PASS: gateway process starts and binds both local test ports")
 
-        # The privileged mode-switch helper is tested without invoking systemctl.
-        helper_path = ROOT / "bin" / "set_proxy_access_mode.py"
-        helper_spec = importlib.util.spec_from_file_location("access_mode_helper", helper_path)
-        helper = importlib.util.module_from_spec(helper_spec)
-        helper_spec.loader.exec_module(helper)
-        internal_cfg = helper.build_updated_config(gwc, "internal")
-        public_cfg = helper.build_updated_config(gwc, "public")
-        assert all(x["listen_host"] == "172.17.0.1" for x in internal_cfg["endpoints"])
-        assert all(x["listen_host"] == "0.0.0.0" for x in public_cfg["endpoints"])
-        assert all(x["listen"] == "127.0.0.1" for x in sb["inbounds"])
-        helper.probe_ports(gwc)
-        conflict_sock = socket.socket()
-        conflict_sock.bind(("127.0.0.1", socks_port))
+        # Pure-function tests for the new per-country gateway controller.
+        manager_path = ROOT / "bin" / "manage_country_gateway.py"
+        manager_spec = importlib.util.spec_from_file_location("country_gateway_manager", manager_path)
+        manager = importlib.util.module_from_spec(manager_spec)
+        manager_spec.loader.exec_module(manager)
+        assert manager.hosts_overlap("0.0.0.0", "172.17.0.1")
+        assert manager.hosts_overlap("127.0.0.1", "127.0.0.1")
+        assert not manager.hosts_overlap("127.0.0.1", "172.17.0.1")
+        country_cfg = manager.build_country_config(
+            "JP",
+            {"upstreams": {"JP": {"host": "127.0.0.1", "port": 24002, "username": "u", "password": "p"}}},
+            [{"country_code": "JP", "protocol": "socks5", "enabled": 0, "listen_port": 21003}],
+            "internal",
+        )
+        assert country_cfg["endpoints"] == []
+        assert set(country_cfg["upstreams"]) == {"JP"}
         try:
-            try:
-                helper.probe_ports(gwc)
-            except RuntimeError:
-                pass
-            else:
-                raise AssertionError("busy gateway port was not detected")
-        finally:
-            conflict_sock.close()
-        try:
-            helper.build_updated_config(gwc, "invalid")
+            manager.validate_endpoint_conflicts([
+                {"country_code": "JP", "protocol": "socks5", "enabled": 1, "listen_port": 23000},
+                {"country_code": "TH", "protocol": "http", "enabled": 1, "listen_port": 23000},
+            ], "0.0.0.0")
         except ValueError:
             pass
         else:
-            raise AssertionError("invalid access mode was accepted")
-        print("PASS: access mode switches only gateway binds; sing-box upstream stays loopback")
-        print("PASS: stopped-gateway port checks detect occupied TCP ports")
+            raise AssertionError("wildcard TCP port conflict was not detected")
+        assert all(x["listen"] == "127.0.0.1" for x in sb["inbounds"])
+        print("PASS: each selected country receives a private sing-box upstream even when its external endpoints are disabled")
+        print("PASS: country gateway configs isolate one country's endpoints and upstream")
+        print("PASS: wildcard/identical TCP bind conflicts are detected; disjoint addresses are allowed")
         print("NOTE: Web UI runtime is separately dependent on Flask/Gunicorn packages.")
 
 
