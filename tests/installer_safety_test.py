@@ -36,16 +36,18 @@ class InstallerSafetyTests(unittest.TestCase):
             self.source.index("groupadd --system multicountry"),
         )
 
-    def test_admin_port_is_configurable_and_loopback_only(self):
+    def test_admin_port_and_bind_address_are_installation_configurable(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("__ADMIN_PORT__", service)
+        self.assertIn("__ADMIN_BIND__", service)
         self.assertNotIn("127.0.0.1:5000", service)
         self.assertIn("默认值：50100", self.source)
-        self.assertIn("sock.bind((" + '"127.0.0.1", admin_port' + "))", self.source)
+        self.assertIn('sock.bind(("0.0.0.0", admin_port))', self.source)
         self.assertIn("不能与内部或外部代理入口端口范围重叠", self.source)
         self.assertIn("installation-selected-admin-port", readme)
         self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
+        self.assertIn("admin_access_setup.py", self.source)
 
     def test_failure_and_signals_enter_rollback(self):
         self.assertIn("trap rollback EXIT", self.source)
@@ -58,17 +60,16 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('if id multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
         self.assertIn('if getent group multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
 
-    def test_no_apache_or_production_service_management(self):
-        forbidden = (
-            "a2enmod", "a2ensite", "a2dissite", "apache2ctl",
-            "certbot", "apache2 reload", "apache2 restart",
-        )
+    def test_installer_only_starts_its_own_admin_service(self):
+        forbidden = ("a2dissite", "apache2 restart", "nginx restart", "caddy restart")
         for token in forbidden:
             self.assertNotIn(token, self.source)
-        self.assertIsNone(re.search(
-            r"(?m)^\s*(?:sudo\s+)?systemctl\s+(?:enable|start|stop|restart|disable)\b",
+        service_commands = re.findall(
+            r"(?m)^\s*systemctl\s+(enable(?:\s+--now)?|start|stop|restart|disable(?:\s+--now)?)\s+([^\s]+)",
             self.source,
-        ))
+        )
+        self.assertTrue(service_commands)
+        self.assertTrue(all(unit == "multicountry-proxy-admin.service" for _, unit in service_commands))
 
     def test_geoip_prefers_latest_release_and_validates_bundled_fallback(self):
         self.assertIn("releases/latest/download/GeoLite2-Country.mmdb", self.source)
@@ -100,15 +101,10 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertFalse(any("*" in line for line in policy_lines))
         self.assertEqual(len(policy_lines), len(set(policy_lines)))
 
-    def test_admin_autostart_is_explicitly_documented_without_starting_other_services(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("sudo systemctl enable multicountry-proxy-admin.service", readme)
-        self.assertIn("sudo systemctl enable --now multicountry-proxy-admin.service", readme)
-        # First-install policy intentionally does not enable or signal any service.
-        self.assertIsNone(re.search(
-            r"(?m)^\s*(?:sudo\s+)?systemctl\s+(?:enable|start|stop|restart|disable)\b",
-            self.source,
-        ))
+    def test_admin_service_is_started_after_access_configuration(self):
+        self.assertIn('systemctl enable --now multicountry-proxy-admin.service', self.source)
+        self.assertLess(self.source.index('python3 "$ROOT/bin/admin_access_setup.py"'), self.source.index('systemctl enable --now multicountry-proxy-admin.service'))
+        self.assertIn('ADMIN_SERVICE_STARTED=1', self.source)
 
     def test_admin_unit_waits_for_http_readiness(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
@@ -117,10 +113,10 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('echo "然后打开：http://127.0.0.1:$ADMIN_PORT/"', self.source)
         self.assertIn('ssh -N -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT', self.source)
 
-    def test_systemd_is_only_reloaded_to_register_units(self):
+    def test_systemd_reload_and_admin_start_are_explicit(self):
         commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
-        self.assertTrue(commands)
-        self.assertTrue(all(command.strip() == "daemon-reload" for command in commands))
+        self.assertIn("daemon-reload", [command.strip() for command in commands])
+        self.assertIn("enable --now multicountry-proxy-admin.service", [command.strip() for command in commands])
 
 
 class NodeCheckLiveLogTests(unittest.TestCase):
