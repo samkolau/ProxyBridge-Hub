@@ -24,6 +24,13 @@ GATEWAY_DIR_CREATED=0
 SYSTEMD_RELOAD_NEEDED=0
 CREATED_FILES=()
 SINGBOX_STAGE=""
+ADMIN_ACCESS_RESULT=""
+ADMIN_ACCESS_CONFIGURED=0
+ADMIN_SERVICE_STARTED=0
+ADMIN_BIND="127.0.0.1"
+ADMIN_HTTPS="0"
+ADMIN_TRUST_PROXY="0"
+ADMIN_PUBLIC_URL=""
 
 if [[ "$EUID" -ne 0 ]]; then
   echo "请使用 sudo 执行：sudo bash install.sh" >&2
@@ -220,9 +227,9 @@ for start in starts:
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 try:
-    sock.bind(("127.0.0.1", admin_port))
+    sock.bind(("0.0.0.0", admin_port))
 except OSError as exc:
-    raise SystemExit(f"管理后台 TCP 端口 {admin_port} 当前无法绑定：{exc}")
+    raise SystemExit(f"管理后台 TCP 端口 {admin_port} 当前无法绑定（按最严格的全接口方式预检）：{exc}")
 finally:
     sock.close()
 PY
@@ -240,6 +247,13 @@ rollback() {
   if [[ "$rc" -eq 0 ]]; then rc=1; fi
 
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
+  if [[ "$ADMIN_SERVICE_STARTED" -eq 1 ]]; then
+    systemctl disable --now multicountry-proxy-admin.service || rollback_failed=1
+  fi
+  if [[ "$ADMIN_ACCESS_CONFIGURED" -eq 1 && -n "$ADMIN_ACCESS_RESULT" && -s "$ADMIN_ACCESS_RESULT" ]]; then
+    python3 "$ROOT/bin/admin_access_setup.py" --rollback-result "$ADMIN_ACCESS_RESULT" || rollback_failed=1
+  fi
+  if [[ -n "$ADMIN_ACCESS_RESULT" && -f "$ADMIN_ACCESS_RESULT" ]]; then rm -f -- "$ADMIN_ACCESS_RESULT" || rollback_failed=1; fi
   if [[ -n "${SINGBOX_STAGE:-}" && -d "$SINGBOX_STAGE" ]]; then rm -rf -- "$SINGBOX_STAGE" || rollback_failed=1; fi
   if [[ -n "${GEOIP_STAGE:-}" && -d "$GEOIP_STAGE" ]]; then rm -rf -- "$GEOIP_STAGE" || rollback_failed=1; fi
   for file in "${CREATED_FILES[@]}"; do
@@ -271,9 +285,9 @@ rollback() {
   fi
 
   if [[ "$rollback_failed" -eq 0 ]]; then
-    echo "回滚核验通过：本次创建的文件、目录和账户已清理；没有启停任何服务，也没有修改 Apache。" >&2
+    echo "回滚核验通过：本次创建的文件、目录和账户已清理；仅回滚本次安装启用的管理后台及反向代理配置。" >&2
   else
-    echo "严重警告：回滚核验未通过。请检查上方错误和残留对象；安装器没有尝试重启或停止任何服务。" >&2
+    echo "严重警告：回滚核验未通过。请检查上方错误和残留对象；不会停止或重启与本项目无关的服务。" >&2
   fi
   exit "$rc"
 }
@@ -466,13 +480,6 @@ chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
 
 SYSTEMD_RELOAD_NEEDED=1
-CREATED_FILES+=("$ADMIN_UNIT")
-sed -e "s/__ADMIN_PORT__/$ADMIN_PORT/g" \
-  -e "s/__ADMIN_BIND__/127.0.0.1/g" \
-  -e "s/__ADMIN_HTTPS__/0/g" \
-  -e "s/__TRUST_PROXY_HEADERS__/0/g" \
-  "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
-chmod 0644 "$ADMIN_UNIT"
 CREATED_FILES+=("$SINGBOX_UNIT")
 install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
 CREATED_FILES+=("$LEGACY_GATEWAY_UNIT")
@@ -496,12 +503,34 @@ if [[ ! -f "$PREFIX/secrets/admin-auth.json" ]]; then
     "$PREFIX/venv/bin/python" "$PREFIX/app/web_admin_multicountry_v3_credentials.py" --init-admin
 fi
 
+echo
+echo "现在配置 Web 管理后台的访问方式、HTTPS 证书和自动续期。"
+ADMIN_ACCESS_RESULT="$(mktemp)"
+python3 "$ROOT/bin/admin_access_setup.py" --admin-port "$ADMIN_PORT" --result-file "$ADMIN_ACCESS_RESULT"
+ADMIN_ACCESS_CONFIGURED=1
+ADMIN_BIND="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["bind"])' "$ADMIN_ACCESS_RESULT")"
+ADMIN_HTTPS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["https"])' "$ADMIN_ACCESS_RESULT")"
+ADMIN_TRUST_PROXY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["trust_proxy"])' "$ADMIN_ACCESS_RESULT")"
+ADMIN_PUBLIC_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["public_url"])' "$ADMIN_ACCESS_RESULT")"
+
+SYSTEMD_RELOAD_NEEDED=1
+CREATED_FILES+=("$ADMIN_UNIT")
+sed -e "s/__ADMIN_PORT__/$ADMIN_PORT/g" \
+  -e "s/__ADMIN_BIND__/$ADMIN_BIND/g" \
+  -e "s/__ADMIN_HTTPS__/$ADMIN_HTTPS/g" \
+  -e "s/__TRUST_PROXY_HEADERS__/$ADMIN_TRUST_PROXY/g" \
+  "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
+chmod 0644 "$ADMIN_UNIT"
+
 # daemon-reload registers unit definitions only; no service is enabled or signalled.
 systemctl daemon-reload
 SYSTEMD_RELOAD_NEEDED=0
+systemctl enable --now multicountry-proxy-admin.service
+ADMIN_SERVICE_STARTED=1
 
 # Installation completed successfully; disable failure cleanup.
 trap - EXIT INT TERM
+if [[ -n "$ADMIN_ACCESS_RESULT" && -f "$ADMIN_ACCESS_RESULT" ]]; then rm -f -- "$ADMIN_ACCESS_RESULT"; fi
 
 echo
 echo "安装文件已部署。"
@@ -510,14 +539,22 @@ echo "内部代理入口起始端口：$PROXY_START_PORT"
 echo "外部代理入口起始端口：$EXTERNAL_PROXY_START_PORT"
 echo "两组端口起始值间隔：$PORT_GAP"
 echo "首次一键启动国家代理时默认启用：$INITIAL_MODE"
-echo "Web 管理后台仅监听 127.0.0.1:$ADMIN_PORT。"
-echo "安装器没有配置或 reload Apache，也没有启用、启动、停止或重启任何服务。"
-echo
-echo "确认后可单独启动 Web 后台："
-echo "  sudo systemctl enable --now multicountry-proxy-admin.service"
-echo "通过 SSH 隧道访问："
-echo "  ssh -N -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT <VPS用户>@<VPS地址>"
-echo "然后打开：http://127.0.0.1:$ADMIN_PORT/"
+echo "Web 管理后台监听地址：$ADMIN_BIND:$ADMIN_PORT"
+echo "管理后台访问地址：$ADMIN_PUBLIC_URL"
+if [[ "$ADMIN_HTTPS" == "1" ]]; then
+  echo "HTTPS 已配置；证书自动续期已交由所选反向代理/Certbot 管理。"
+  echo "请确认云厂商安全组及系统防火墙已放行 HTTPS 对外端口。"
+else
+  if [[ "$ADMIN_BIND" == "0.0.0.0" ]]; then
+    echo "警告：当前为公网 HTTP 明文连接，密码和会话 Cookie 不加密。"
+    echo "请仅临时使用，并尽快切换到 HTTPS。"
+  else
+    echo "后台仅允许本机访问；远程访问请使用 SSH 隧道："
+    echo "  ssh -N -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT <VPS用户>@<VPS地址>"
+    echo "然后打开：http://127.0.0.1:$ADMIN_PORT/"
+  fi
+fi
+echo "安装器已启用并启动 Web 管理后台；其他代理服务仍未启动。"
 echo
 echo "sing-box、旧版账号网关及各国家 gateway 均未启动；生成并检查配置后再单独启动。"
 echo "注意：本安装器只支持首次安装；检测到现有应用目录或目标系统文件时会拒绝覆盖。"
