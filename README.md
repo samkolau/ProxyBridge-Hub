@@ -46,20 +46,38 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 3. Create or use country groups and manually choose one active node per country.
 4. Initialize SOCKS5 / HTTP endpoint rows. Set or adjust ports and enable the protocols you need.
 5. Select **Generate all-country proxy configs**. This writes `config/sing-box-country-entrypoints.json` and `config/gateway-endpoints.json`.
-6. Start the proxy services only after reviewing the generated config and confirming that the required ports are available. The installer does not automatically enable the proxy services.
-7. Use the dashboard's **代理访问范围** section to keep the gateway internal or deliberately enable public access.
+6. Start the shared sing-box service only after reviewing the generated config:
+   `sudo systemctl enable --now multicountry-singbox.service`
+7. Synchronize and start only the countries that have enabled external endpoints:
+   `sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all`
+   This creates/enables `multicountry-gateway@CC.service` instances only for countries with active endpoints. Countries with no enabled external endpoints keep their private sing-box upstream but have no gateway listener.
+8. Use the dashboard's **代理访问范围** section to keep all country gateways internal or deliberately enable public access. A mode change rebinds the enabled country gateway instances; it does not restart sing-box.
 
 ## Services
 
 - `proxy-admin.service`: Gunicorn on `127.0.0.1:5000`
-- `multicountry-singbox.service`: private upstream inbounds on `127.0.0.1`
-- `multicountry-account-gateway.service`: authenticated SOCKS5 / HTTP endpoints
+- `multicountry-singbox.service`: one shared sing-box process with private per-country upstream inbounds on `127.0.0.1`
+- `multicountry-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per country, for example `multicountry-gateway@JP.service`
 
-The sing-box and account-gateway unit files are installed but not enabled or started by the installer.
+Each country gateway reads only `config/gateways/CC.json`, listens only on that country's enabled external endpoints, and only clears its own country's live-session rows during startup/shutdown. Changing an endpoint port or enabled state synchronizes and restarts only that country's gateway. If the country has no enabled external endpoint, its gateway is stopped and disabled while its private sing-box upstream remains generated.
+
+Changing a selected exit node requires regenerating the shared sing-box config and restarting the shared sing-box service. Existing country gateway processes do not restart when their own endpoint/upstream mapping is unchanged. Changing the global internal/public bind mode updates and restarts the enabled country gateways, but does not restart sing-box.
+
+The installer installs the units and helpers but does not start sing-box. After generating configs, start sing-box and run `multicountry-manage-country-gateway sync-all` as shown above. The old `multicountry-account-gateway.service` is retained only for migration compatibility and must not run alongside the country instances.
 
 ## Upgrade and rollback
 
 Run the new release's `sudo bash install.sh` again. The installer backs up `/opt/multicountry-proxy`, relevant systemd files, the generated Apache site and Apache `ports.conf`, and the access-mode sudoers file. Existing SQLite databases, nodes, accounts, credentials, and selected access mode are preserved. On a failed installation it attempts to restore the backup automatically. Do not delete `/var/backups/multicountry-proxy/` until the release is verified.
+
+### Migrating from the previous single-gateway service
+
+If `multicountry-account-gateway.service` is currently active, plan a brief proxy interruption. After installing the new files, stop the legacy listener explicitly before generating/synchronizing the new country instances:
+
+```bash
+sudo systemctl disable --now multicountry-account-gateway.service
+```
+
+Then generate the all-country configs in the Web dashboard, start the shared sing-box service, and run the `sync-all` command above. The controller refuses to synchronize while the legacy listener is active, so it will not silently compete for the same ports. Apache, MPD-HLS, O11, Xray, and Dante are not managed by these gateway units.
 
 ## Tests
 
