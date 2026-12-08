@@ -987,11 +987,16 @@ def country_upstream_add(group_id):
         conn = open_writable_db()
         try:
             if not name:
-                count = conn.execute(
-                    "SELECT COUNT(*) FROM upstream_profiles WHERE group_id=?",
-                    (group_id,),
-                ).fetchone()[0]
-                name = f"上游{count + 1}"
+                existing_names = {
+                    row[0] for row in conn.execute(
+                        "SELECT name FROM upstream_profiles WHERE group_id=?",
+                        (group_id,),
+                    ).fetchall()
+                }
+                number = 1
+                while f"上游{number}" in existing_names:
+                    number += 1
+                name = f"上游{number}"
             if len(name) > 64:
                 raise ValueError("上游名称不能超过 64 个字符")
             profile_key = "up-" + secrets.token_hex(12)

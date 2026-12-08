@@ -176,7 +176,7 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
 
     def test_newly_shown_credentials_use_the_current_access_mode_host(self):
         uri_builder = self.app_source.split("def _build_proxy_uris(", 1)[1].split("def _build_proxy_uri(", 1)[0]
-        self.assertIn('"172.17.0.1', uri_builder)
+        self.assertIn('@172.17.0.1:', uri_builder)
         self.assertIn('_public_proxy_host()', uri_builder)
         legacy_builder = self.app_source.split("def _build_proxy_uri(", 1)[1].split("@app.route", 1)[0]
         self.assertIn('mode = _read_access_mode()', legacy_builder)
