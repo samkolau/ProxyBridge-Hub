@@ -1160,8 +1160,28 @@ def web_generate_proxy_configs():
                 os.chmod(protected_file, 0o600)
             except OSError:
                 pass
-        flash("代理配置生成成功。当前只生成配置文件，不会自动启动或重启 sing-box / 网关服务。", "success")
-        app.logger.info("Web 生成代理配置：%s", output)
+        if not GATEWAY_HELPER.exists():
+            success = False
+            message = "国家网关控制程序不存在，请重新运行升级程序"
+        else:
+            try:
+                refreshed = subprocess.run(
+                    ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
+                    capture_output=True, text=True, timeout=180, check=False,
+                )
+                if refreshed.returncode:
+                    success = False
+                    message = (refreshed.stderr or refreshed.stdout or "国家网关配置同步失败").strip()
+                else:
+                    message = (refreshed.stdout or "").strip()
+            except Exception as exc:
+                success = False
+                message = str(exc)
+        if success:
+            flash("代理配置生成成功。" + ((" " + message) if message else ""), "success")
+            app.logger.info("Web 生成代理配置：%s", output)
+        else:
+            flash(f"代理配置已生成，但运行配置同步/共享 sing-box 更新失败：{message}", "error")
     else:
         flash(f"代理配置生成失败：{message}", "error")
     return redirect(url_for("dashboard"))
