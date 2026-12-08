@@ -165,6 +165,50 @@ def port_available_for_server(port, server):
     raise RuntimeError("HTTPS 端口 {} 已被其他程序占用：{}。请选择其他端口。".format(port, listeners))
 
 
+def existing_vhost_uses(server, host, port):
+    import re
+    root = {"apache": Path("/etc/apache2"), "nginx": Path("/etc/nginx"),
+            "caddy": Path("/etc/caddy")}[server]
+    if not root.is_dir():
+        return False
+    for config in root.rglob("*"):
+        if not config.is_file() or config.is_symlink():
+            continue
+        try:
+            source = config.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if server == "apache":
+            for match in re.finditer(r"<VirtualHost\\s+([^>]+)>(.*?)</VirtualHost>", source, re.I | re.S):
+                if re.search(r":{}(?:\\s|$)".format(port), match.group(1)) and re.search(
+                    r"^\\s*ServerName\\s+{}\\s*$".format(re.escape(host)), match.group(2), re.I | re.M
+                ):
+                    return True
+        elif server == "caddy":
+            pattern = r"^\\s*(?:https?://)?{}:{}\\s*\\{{".format(re.escape(host), port)
+            if re.search(pattern, source, re.I | re.M):
+                return True
+            if port == 443 and re.search(r"^\\s*(?:https?://)?{}\\s*\\{{".format(re.escape(host)), source, re.I | re.M):
+                return True
+        else:
+            clean = re.sub(r"(?m)#.*$", "", source)
+            for match in re.finditer(r"\\bserver\\s*\\{", clean):
+                depth = 1
+                end = match.end()
+                while end < len(clean) and depth:
+                    if clean[end] == "{":
+                        depth += 1
+                    elif clean[end] == "}":
+                        depth -= 1
+                    end += 1
+                block = clean[match.end():end]
+                if re.search(r"^\\s*listen\\s+[^;]*\\b{}\\b".format(port), block, re.I | re.M) and re.search(
+                    r"^\\s*server_name\\s+[^;]*\\b{}\\b".format(re.escape(host)), block, re.I | re.M
+                ):
+                    return True
+    return False
+
+
 def detect_servers():
     found = []
     checks = [
@@ -505,6 +549,10 @@ def main():
                 raise RuntimeError("所选 {} 未安装。为避免擅自安装或改变系统 Web 服务，请先安装后重试。".format(server))
             raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
         pair = find_existing_certificate(host, is_ip, server)
+        if existing_vhost_uses(server, host, port):
+            raise RuntimeError("所选 Web 服务已经有 {}:{} 的虚拟主机。为避免覆盖或抢占现有网站，请选择另一个 HTTPS 端口。".format(host, port))
+        if pair and not str(pair[0]).startswith("/etc/letsencrypt/"):
+            print("已找到匹配证书并将直接复用。该证书不在 Certbot 管理目录，原签发工具的续期任务会保留；请确认它本身已启用自动续期。")
         if not port_available_for_server(port, server):
             raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定。".format(port))
         print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
