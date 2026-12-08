@@ -1650,7 +1650,7 @@ def init_proxy_endpoints(args):
                     assigned += 1
 
         conn.commit()
-        print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned 个}。")
+        print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned}。")
         print("已有非空端口保持不变；新国家会自动获得 SOCKS5 / HTTP 两个端口。")
     except Exception:
         conn.rollback()

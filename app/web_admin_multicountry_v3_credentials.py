@@ -1459,7 +1459,7 @@ def web_init_country_endpoints(group_id):
         abort(404)
     success, message = run_node_command("endpoint", "init")
     if success:
-        flash("各国家 SOCKS5/HTTP 入口记录已初始化；尚未设置的端口需要在本页填写。", "success")
+        flash("各国家 SOCKS5/HTTP 入口记录已初始化；缺失端口会自动分配。", "success")
     else:
         flash(f"入口初始化失败：{message}", "error")
     return redirect(url_for("country_detail", group_id=group_id))

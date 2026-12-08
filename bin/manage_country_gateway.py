@@ -735,16 +735,16 @@ def sync_all() -> None:
 def refresh_all() -> None:
     migrate_legacy_gateway()
     generate_global_config()
-    sync_all()
     active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
-    if not active:
-        print("共享 sing-box 当前未运行；全局配置已自动更新，未擅自启动代理服务。")
+    if active:
+        result = run_systemctl("restart", "multicountry-singbox.service")
+        if result.returncode or run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
+            raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
+        sync_all()
+        print("全局配置已自动刷新；共享 sing-box 已重载，各国家网关已核验。")
         return
-    result = run_systemctl("restart", "multicountry-singbox.service")
-    if result.returncode or run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
-        raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
     sync_all()
-    print("全局配置已自动刷新；共享 sing-box 已重载，各国家网关已核验。")
+    print("共享 sing-box 当前未运行；全局配置已自动更新，未擅自启动代理服务。")
 
 
 def main() -> int:
