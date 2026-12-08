@@ -1805,7 +1805,9 @@ def set_proxy_endpoint(args):
     conn = connect_db(args.db)
     try:
         row = conn.execute("""
-            SELECT e.id FROM proxy_endpoints e
+            SELECT e.id, e.internal_enabled, e.internal_port,
+                   e.external_enabled, e.external_port
+            FROM proxy_endpoints e
             JOIN country_groups g ON g.id=e.group_id
             WHERE UPPER(g.country_code)=? AND e.protocol=?
         """, (country, protocol)).fetchone()
@@ -1814,10 +1816,13 @@ def set_proxy_endpoint(args):
         if mode == "internal":
             conflict = conn.execute("""
                 SELECT COUNT(*) FROM proxy_endpoints
-                WHERE internal_enabled=1 AND internal_port=? AND id!=?
-            """, (args.port, row["id"])).fetchone()[0]
-            if conflict:
-                raise RuntimeError("内部监听端口已被其他国家入口占用。")
+                WHERE id!=? AND (
+                    (internal_enabled=1 AND internal_port=?) OR
+                    (external_enabled=1 AND external_port=?)
+                )
+            """, (row["id"], args.port, args.port)).fetchone()[0]
+            if conflict or (row["external_enabled"] and row["external_port"] == args.port):
+                raise RuntimeError("该端口已被内部或外部监听入口占用。")
             conn.execute("""
                 UPDATE proxy_endpoints SET internal_port=?, listen_port=?, updated_at=?
                 WHERE id=?
@@ -1825,10 +1830,13 @@ def set_proxy_endpoint(args):
         else:
             conflict = conn.execute("""
                 SELECT COUNT(*) FROM proxy_endpoints
-                WHERE external_enabled=1 AND external_port=? AND id!=?
-            """, (args.port, row["id"])).fetchone()[0]
-            if conflict:
-                raise RuntimeError("外部监听端口已被其他国家入口占用。")
+                WHERE id!=? AND (
+                    (internal_enabled=1 AND internal_port=?) OR
+                    (external_enabled=1 AND external_port=?)
+                )
+            """, (row["id"], args.port, args.port)).fetchone()[0]
+            if conflict or (row["internal_enabled"] and row["internal_port"] == args.port):
+                raise RuntimeError("该端口已被内部或外部监听入口占用。")
             conn.execute("""
                 UPDATE proxy_endpoints SET external_port=?, updated_at=?
                 WHERE id=?
@@ -1882,7 +1890,9 @@ def change_proxy_endpoint_state(args):
     conn = connect_db(args.db)
     try:
         row = conn.execute(f"""
-            SELECT e.id, e.{port_column} AS listener_port
+            SELECT e.id, e.internal_port, e.external_port,
+                   e.{port_column} AS listener_port,
+                   e.internal_enabled, e.external_enabled
             FROM proxy_endpoints e
             JOIN country_groups g ON g.id=e.group_id
             WHERE UPPER(g.country_code)=? AND e.protocol=?
@@ -1892,12 +1902,17 @@ def change_proxy_endpoint_state(args):
         if enabled and not row["listener_port"]:
             raise RuntimeError("该入口尚未设置端口，请先执行 endpoint set。")
         if enabled:
-            conflict = conn.execute(
-                f"SELECT COUNT(*) FROM proxy_endpoints WHERE {enabled_column}=1 AND {port_column}=? AND id!=?",
-                (row["listener_port"], row["id"]),
-            ).fetchone()[0]
-            if conflict:
-                raise RuntimeError("该监听端口已被其他国家入口占用。")
+            conflict = conn.execute("""
+                SELECT COUNT(*) FROM proxy_endpoints
+                WHERE id!=? AND (
+                    (internal_enabled=1 AND internal_port=?) OR
+                    (external_enabled=1 AND external_port=?)
+                )
+            """, (row["id"], row["listener_port"], row["listener_port"])).fetchone()[0]
+            other_enabled = row["external_enabled"] if mode == "internal" else row["internal_enabled"]
+            other_port = row["external_port"] if mode == "internal" else row["internal_port"]
+            if conflict or (other_enabled and other_port == row["listener_port"]):
+                raise RuntimeError("该监听端口已被内部或外部入口占用。")
         if mode == "internal":
             conn.execute("""
                 UPDATE proxy_endpoints SET internal_enabled=?, enabled=?, updated_at=?
