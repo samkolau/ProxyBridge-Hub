@@ -496,7 +496,23 @@ def ensure_certbot(is_ip):
     return binary
 
 
-def request_cert(host, email, is_ip, webroot, server):
+def ensure_certbot_nginx_plugin():
+    if not CERTBOT_BINARY:
+        raise RuntimeError("Certbot 尚未初始化。")
+    plugins = run([CERTBOT_BINARY, "plugins", "--text"], check=False).stdout.lower()
+    if "nginx" in plugins:
+        return
+    if CERTBOT_BINARY.startswith("/snap/"):
+        raise RuntimeError("当前 Certbot Snap 版没有检测到 Nginx 插件，无法安全使用已有 Nginx 虚拟主机完成验证。")
+    install = run(["apt-get", "install", "-y", "python3-certbot-nginx"], check=False)
+    if install.returncode:
+        raise RuntimeError("安装 Certbot Nginx 插件失败：{}".format(install.stdout))
+    plugins = run([CERTBOT_BINARY, "plugins", "--text"], check=False).stdout.lower()
+    if "nginx" not in plugins:
+        raise RuntimeError("Certbot Nginx 插件安装后仍不可用。")
+
+
+def request_cert(host, email, is_ip, webroot, server, challenge_method="webroot"):
     binary = ensure_certbot(is_ip)
     version_text = run([binary, "--version"], check=False).stdout
     version = version_text
@@ -508,6 +524,10 @@ def request_cert(host, email, is_ip, webroot, server):
         args = [binary, "certonly", "--non-interactive", "--agree-tos",
                 "--email", email, "--no-eff-email", "--webroot", "-w", str(webroot),
                 "--preferred-profile", "shortlived", "--ip-address", host]
+    elif challenge_method == "nginx":
+        ensure_certbot_nginx_plugin()
+        args = [binary, "certonly", "--non-interactive", "--agree-tos",
+                "--email", email, "--no-eff-email", "--nginx", "-d", host]
     else:
         args = [binary, "certonly", "--non-interactive", "--agree-tos",
                 "--email", email, "--no-eff-email", "--webroot", "-w", str(webroot), "-d", host]
@@ -669,30 +689,40 @@ def main():
                 if str(cert).startswith("/etc/letsencrypt/") and not certbot_lineage_renewable(Path(cert)):
                     raise RuntimeError("Let's Encrypt 证书缺少可确认的自动续期配置，拒绝将其标记为自动续期。")
             else:
-                webroot = ensure_acme_webroot()
-                # Add a dedicated HTTP-01 challenge route before requesting a new certificate.
-                if server == "apache":
-                    challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
-                    challenge_content = ""
-                    if not apache_has_listen(80):
-                        challenge_content += "Listen 80\n"
-                    challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
+                nginx_plugin_challenge = server == "nginx" and not is_ip and existing_vhost_uses("nginx", host, 80)
+                if nginx_plugin_challenge:
+                    ensure_certbot_nginx_plugin()
+                    pair = request_cert(host, email, is_ip, None, server, "nginx")
+                    cert, key = map(str, pair)
+                    if not certbot_lineage_renewable(Path(cert)):
+                        raise RuntimeError("新申请的 Let's Encrypt 证书没有生成可确认的自动续期配置。")
+                else:
+                    if server == "nginx" and is_ip and existing_vhost_uses("nginx", host, 80):
+                        raise RuntimeError("该 IP 已有 Nginx HTTP 虚拟主机，安装器不会改写现有站点以插入 IP 证书验证路径。请先准备匹配 IP 的有效证书，或调整现有站点配置后重试。")
+                    webroot = ensure_acme_webroot()
+                    # Add a dedicated HTTP-01 challenge route before requesting a new certificate.
+                    if server == "apache":
+                        challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
+                        challenge_content = ""
+                        if not apache_has_listen(80):
+                            challenge_content += "Listen 80\\n"
+                        challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
 <Directory "{}/.well-known/acme-challenge/">
     Options None
     AllowOverride None
     Require all granted
 </Directory>
 """.format(webroot, webroot)
-                    write_new(challenge_conf, challenge_content)
-                    RELOAD_SERVICES.add("apache2")
-                    enable_apache_conf("multicountry-proxy-admin-acme")
-                    check = run(["apache2ctl", "configtest"], check=False)
-                    if check.returncode:
-                        raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
-                    run(["systemctl", "reload", "apache2"])
-                else:
-                    challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
-                    write_new(challenge_conf, """server {{
+                        write_new(challenge_conf, challenge_content)
+                        RELOAD_SERVICES.add("apache2")
+                        enable_apache_conf("multicountry-proxy-admin-acme")
+                        check = run(["apache2ctl", "configtest"], check=False)
+                        if check.returncode:
+                            raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
+                        run(["systemctl", "reload", "apache2"])
+                    else:
+                        challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
+                        write_new(challenge_conf, """server {{
     listen 80;
     server_name {host};
     location ^~ /.well-known/acme-challenge/ {{
@@ -702,15 +732,15 @@ def main():
     }}
 }}
 """.format(host=config_host(host), root=webroot))
-                    check = run(["nginx", "-t"], check=False)
-                    if check.returncode:
-                        raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
-                    RELOAD_SERVICES.add("nginx")
-                    run(["systemctl", "reload", "nginx"])
-                pair = request_cert(host, email, is_ip, webroot, server)
-                cert, key = map(str, pair)
-                if not certbot_lineage_renewable(Path(cert)):
-                    raise RuntimeError("新申请的 Let's Encrypt 证书没有生成可确认的自动续期配置。")
+                        check = run(["nginx", "-t"], check=False)
+                        if check.returncode:
+                            raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
+                        RELOAD_SERVICES.add("nginx")
+                        run(["systemctl", "reload", "nginx"])
+                    pair = request_cert(host, email, is_ip, webroot, server)
+                    cert, key = map(str, pair)
+                    if not certbot_lineage_renewable(Path(cert)):
+                        raise RuntimeError("新申请的 Let's Encrypt 证书没有生成可确认的自动续期配置。")
             if str(cert).startswith("/etc/letsencrypt/"):
                 hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
                 if hook.exists():
