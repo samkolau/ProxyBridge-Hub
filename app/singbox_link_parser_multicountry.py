@@ -2308,6 +2308,237 @@ def auto_group_nodes(args):
 
     return 0
 
+
+def gateway_db_validate_country(args):
+    import sqlite3
+    code = args.country.upper()
+    conn = connect_db(args.db)
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "upstream_profiles" in tables:
+            count = conn.execute("""
+                SELECT COUNT(*) FROM upstream_profiles p
+                JOIN country_groups g ON g.id=p.group_id
+                JOIN nodes n ON n.id=p.node_id
+                WHERE UPPER(g.country_code)=? AND p.enabled=1
+                  AND n.status='active' AND n.enabled=1
+                  AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
+                  AND n.country_code IS NOT NULL
+                  AND UPPER(n.country_code)=UPPER(g.country_code)
+                  AND n.group_id=g.id
+            """, (code,)).fetchone()[0]
+            if not count:
+                raise RuntimeError(f"{code} 没有检测成功且出口国家匹配的启用上游方案，请先在国家详情页添加或修复上游。")
+        else:
+            selected = conn.execute("""
+                SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code), UPPER(g.country_code)
+                FROM country_selections s
+                JOIN nodes n ON n.id=s.node_id
+                JOIN country_groups g ON g.id=s.group_id
+                WHERE UPPER(g.country_code)=?
+            """, (code,)).fetchone()
+            if not selected:
+                raise RuntimeError(f"{code} 尚未选择可用出口节点。")
+            if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
+                raise RuntimeError(f"{code} 当前出口节点不可用或出口国家不匹配，请重新选择节点。")
+    finally:
+        conn.close()
+    return 0
+
+
+def gateway_db_activate_country(args):
+    import sqlite3
+    code = args.country.upper()
+    if args.mode not in ("internal", "public"):
+        raise ValueError("入口模式只能是 internal 或 public")
+    conn = connect_db(args.db)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if args.mode == "internal":
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET internal_enabled=1, enabled=1, listen_host='172.17.0.1'
+                WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                  AND internal_enabled=0 AND external_enabled=0
+            """, (code,))
+        else:
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET external_enabled=1, enabled=0
+                WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                  AND internal_enabled=0 AND external_enabled=0
+            """, (code,))
+        rows = conn.execute("""
+            SELECT e.id, e.internal_port, e.external_port
+            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=?
+        """, (code,)).fetchall()
+        if len(rows) != 2 or any(not row["internal_port"] or not row["external_port"] for row in rows):
+            raise RuntimeError(f"{code} 的内部/外部 SOCKS5 / HTTP 入口端口未能完整分配。")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print(f"{code} 入口初始模式已设置并通过端口检查：{args.mode}")
+    return 0
+
+
+def gateway_db_list_endpoints(args):
+    import sqlite3
+    conn = connect_db(args.db)
+    try:
+        rows = conn.execute("""
+            SELECT UPPER(g.country_code) AS country_code,
+                   e.protocol, e.enabled, e.listen_host, e.listen_port,
+                   e.internal_enabled, e.internal_port,
+                   e.external_enabled, e.external_port
+            FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            ORDER BY UPPER(g.country_code), e.protocol
+        """).fetchall()
+        print(json.dumps([dict(row) for row in rows], ensure_ascii=False))
+    finally:
+        conn.close()
+    return 0
+
+
+def _gateway_db_endpoint_rows(conn):
+    rows = conn.execute("""
+        SELECT UPPER(g.country_code) AS country_code,
+               e.protocol, e.enabled, e.listen_host, e.listen_port,
+               e.internal_enabled, e.internal_port,
+               e.external_enabled, e.external_port
+        FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+    """).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _gateway_db_validate_endpoint_rows(rows):
+    active = []
+    for row in rows:
+        code = str(row.get("country_code", "")).upper()
+        if row.get("protocol") not in ("socks5", "http"):
+            raise ValueError(f"{code} 的入口协议无效")
+        listeners = []
+        if "internal_enabled" in row:
+            if row.get("internal_enabled"):
+                listeners.append(("172.17.0.1", row.get("internal_port")))
+            if row.get("external_enabled"):
+                listeners.append(("0.0.0.0", row.get("external_port")))
+        elif row.get("enabled"):
+            listeners.append((row.get("listen_host") or "172.17.0.1", row.get("listen_port")))
+        for host, raw_port in listeners:
+            port = int(raw_port or 0)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"{code} 启用入口端口无效")
+            for old_host, old_port, old_code, old_protocol in active:
+                overlap = host == old_host or host == "0.0.0.0" or old_host == "0.0.0.0"
+                if port == old_port and overlap:
+                    raise ValueError(f"端口冲突：{code}/{row['protocol']} 与 {old_code}/{old_protocol} 都占用 {host}:{port}")
+            active.append((host, port, code, row["protocol"]))
+
+
+def gateway_db_endpoint_apply(args):
+    import sqlite3
+    code = args.country.upper()
+    protocol = args.protocol
+    mode = args.mode
+    action = args.action
+    if len(code) != 2 or not code.isascii() or not code.isalpha():
+        raise ValueError("国家代码必须是两个英文字母")
+    if protocol not in ("socks5", "http") or mode not in ("internal", "public"):
+        raise ValueError("入口协议或模式无效")
+    if action not in ("set", "enable", "disable"):
+        raise ValueError("入口操作无效")
+    if action == "set" and (args.port is None or not 1 <= args.port <= 65535):
+        raise ValueError("端口范围必须是 1-65535")
+    conn = connect_db(args.db)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("""
+            SELECT e.id, e.enabled, e.listen_host, e.listen_port,
+                   e.internal_enabled, e.internal_port, e.external_enabled, e.external_port
+            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=? AND e.protocol=?
+        """, (code, protocol)).fetchone()
+        if row is None:
+            raise RuntimeError(f"{code} 的 {protocol} 入口不存在，请先初始化入口")
+        old_values = {key: row[key] for key in (
+            "enabled", "listen_host", "listen_port", "internal_enabled",
+            "internal_port", "external_enabled", "external_port"
+        )}
+        port_col = "internal_port" if mode == "internal" else "external_port"
+        enabled_col = "internal_enabled" if mode == "internal" else "external_enabled"
+        if action == "set":
+            if mode == "internal":
+                conn.execute("UPDATE proxy_endpoints SET internal_port=?, listen_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (args.port, args.port, row["id"]))
+            else:
+                conn.execute("UPDATE proxy_endpoints SET external_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (args.port, row["id"]))
+        else:
+            current = row[port_col]
+            if action == "enable" and not current:
+                raise RuntimeError("该入口尚未设置端口，不能启用")
+            enabled = 1 if action == "enable" else 0
+            if mode == "internal":
+                conn.execute("UPDATE proxy_endpoints SET internal_enabled=?, enabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (enabled, enabled, row["id"]))
+            else:
+                conn.execute(f"UPDATE proxy_endpoints SET {enabled_col}=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (enabled, row["id"]))
+        _gateway_db_validate_endpoint_rows(_gateway_db_endpoint_rows(conn))
+        snapshot = {"country": code, "protocol": protocol, "row_id": int(row["id"]), "old_values": old_values}
+        conn.commit()
+        print(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return 0
+
+
+def gateway_db_endpoint_rollback(args):
+    import sqlite3
+    snapshot = json.loads(args.snapshot)
+    code = str(snapshot.get("country", "")).upper()
+    protocol = snapshot.get("protocol")
+    row_id = snapshot.get("row_id")
+    old = snapshot.get("old_values")
+    required = {"enabled", "listen_host", "listen_port", "internal_enabled", "internal_port", "external_enabled", "external_port"}
+    if len(code) != 2 or protocol not in ("socks5", "http") or not isinstance(row_id, int) or not isinstance(old, dict) or set(old) != required:
+        raise ValueError("数据库回滚快照格式无效")
+    conn = connect_db(args.db)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        found = conn.execute("""
+            SELECT e.id FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+            WHERE e.id=? AND e.protocol=? AND UPPER(g.country_code)=?
+        """, (row_id, protocol, code)).fetchone()
+        if not found:
+            raise RuntimeError("数据库回滚目标记录不存在或不匹配")
+        conn.execute("""
+            UPDATE proxy_endpoints
+            SET enabled=?, listen_host=?, listen_port=?, internal_enabled=?, internal_port=?,
+                external_enabled=?, external_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
+        """, (old["enabled"], old["listen_host"], old["listen_port"], old["internal_enabled"],
+              old["internal_port"], old["external_enabled"], old["external_port"], row_id))
+        restored = conn.execute("""
+            SELECT enabled, listen_host, listen_port, internal_enabled, internal_port,
+                   external_enabled, external_port FROM proxy_endpoints WHERE id=?
+        """, (row_id,)).fetchone()
+        if restored is None or any(restored[k] != old[k] for k in required):
+            raise RuntimeError("数据库回滚后复核值不一致")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print("数据库回滚完成并通过复核")
+    return 0
+
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="sing-box 节点导入、SQLite 去重、出口 IP 检测和 GeoLite2 国家识别"
@@ -2458,6 +2689,28 @@ def main():
     p_entry.add_argument("--log-level", default="info", choices=["trace", "debug", "info", "warn", "error", "fatal", "panic"])
     p_entry.set_defaults(func=build_country_entrypoints)
 
+
+    p_gateway_db = sub.add_parser("gateway-db", help="受控的国家网关数据库事务")
+    gateway_db_sub = p_gateway_db.add_subparsers(dest="gateway_db_command", required=True)
+    p_gv = gateway_db_sub.add_parser("validate-country")
+    p_gv.add_argument("country")
+    p_gv.set_defaults(func=gateway_db_validate_country)
+    p_ga = gateway_db_sub.add_parser("activate-country")
+    p_ga.add_argument("country")
+    p_ga.add_argument("mode", choices=("internal", "public"))
+    p_ga.set_defaults(func=gateway_db_activate_country)
+    p_gl = gateway_db_sub.add_parser("list-endpoints")
+    p_gl.set_defaults(func=gateway_db_list_endpoints)
+    p_ge = gateway_db_sub.add_parser("endpoint-apply")
+    p_ge.add_argument("country")
+    p_ge.add_argument("protocol", choices=("socks5", "http"))
+    p_ge.add_argument("mode", choices=("internal", "public"))
+    p_ge.add_argument("action", choices=("set", "enable", "disable"))
+    p_ge.add_argument("port", nargs="?", type=int)
+    p_ge.set_defaults(func=gateway_db_endpoint_apply)
+    p_gr = gateway_db_sub.add_parser("endpoint-rollback")
+    p_gr.add_argument("snapshot")
+    p_gr.set_defaults(func=gateway_db_endpoint_rollback)
 
     # 国家代理入口管理
     p_endpoint = sub.add_parser("endpoint", help="国家代理入口管理")
