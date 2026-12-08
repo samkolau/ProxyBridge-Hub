@@ -751,7 +751,22 @@ def main():
                         challenge_content = ""
                         if not apache_has_listen(80):
                             challenge_content += "Listen 80\\n"
-                        challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
+                            challenge_content += """<VirtualHost *:80>
+    ServerName {host}
+    DocumentRoot /var/empty
+    <Directory /var/empty>
+        Require all denied
+    </Directory>
+    Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
+    <Directory "{webroot}/.well-known/acme-challenge/">
+        Options None
+        AllowOverride None
+        Require all granted
+    </Directory>
+</VirtualHost>
+""".format(host=config_host(host), webroot=webroot)
+                        else:
+                            challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
 <Directory "{}/.well-known/acme-challenge/">
     Options None
     AllowOverride None
@@ -774,6 +789,9 @@ def main():
         root {root};
         default_type text/plain;
         try_files $uri =404;
+    }}
+    location / {{
+        return 404;
     }}
 }}
 """.format(host=config_host(host), root=webroot))
