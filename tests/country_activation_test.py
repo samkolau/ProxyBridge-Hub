@@ -70,11 +70,11 @@ class CountryActivationTests(unittest.TestCase):
                     internal_port INTEGER, external_enabled INTEGER, external_port INTEGER,
                     updated_at TEXT
                 );
-                INSERT INTO country_groups VALUES(1, 'Testland', 'AA');
+                INSERT INTO country_groups VALUES(1, 'Testland', 'AA', datetime('now'));
                 INSERT INTO nodes VALUES(7, 'active', 1, '203.0.113.7', 'AA', 1);
                 INSERT INTO country_selections VALUES(1, 7, datetime('now'));
-                INSERT INTO proxy_endpoints VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
-                INSERT INTO proxy_endpoints VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
+                INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
+                INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
             """)
 
     def tearDown(self):
