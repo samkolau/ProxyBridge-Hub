@@ -3139,6 +3139,25 @@ COUNTRY_HTML = """
             </form>
         </div>
         <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
+            <div id="proxy-connection-examples" data-api="{{ proxy_examples_api }}" style="padding:14px 16px;margin-bottom:16px;border:1px solid var(--border,#d0d5dd);border-radius:9px;background:var(--soft,#f8fafc);">
+                <h3 style="margin:0 0 8px;">连接地址示例 <span id="proxy-example-mode" class="status">{{ '仅内部使用' if access_mode == 'internal' else '允许外部访问' }}</span></h3>
+                <p id="proxy-example-description" class="management-note">{{ proxy_examples.description }}</p>
+                <div id="proxy-example-list">
+                    {% for item in proxy_examples.examples %}
+                    <div style="margin:8px 0;">
+                        <strong>{{ item.protocol|upper }}</strong>
+                        {% if item.uri %}
+                        <code style="display:block;overflow-wrap:anywhere;margin-top:4px;">{{ item.uri }}</code>
+                        {% else %}
+                        <span class="status off">未配置公网连接地址</span>
+                        {% endif %}
+                    </div>
+                    {% else %}
+                    <div class="empty">当前没有已启用且配置端口的 SOCKS5 / HTTP 入口。</div>
+                    {% endfor %}
+                </div>
+                <p class="management-note" style="margin-bottom:0;">使用时将示例中的“账号”和“密码”替换为下方账号列表中的实际凭据。示例只显示已启用的入口，端口取自本国家当前配置。</p>
+            </div>
             <h3>账号列表</h3>
             {% if data.account_rows %}
             <table style="width:100%;border-collapse:collapse;min-width:1100px;">
@@ -3167,6 +3186,32 @@ COUNTRY_HTML = """
     </footer>
 
 </main>
+<script>
+(() => {
+  const root = document.getElementById('proxy-connection-examples');
+  if (!root) return;
+  const description = document.getElementById('proxy-example-description');
+  const modeLabel = document.getElementById('proxy-example-mode');
+  const list = document.getElementById('proxy-example-list');
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  async function refreshExamples() {
+    try {
+      const response = await fetch(root.dataset.api, {cache:'no-store', headers:{'Accept':'application/json'}});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      description.textContent = data.description || '';
+      modeLabel.textContent = data.mode === 'public' ? '允许外部访问' : '仅内部使用';
+      list.innerHTML = (data.examples || []).length
+        ? data.examples.map(item => '<div style="margin:8px 0"><strong>' + esc(item.protocol.toUpperCase()) + '</strong><code style="display:block;overflow-wrap:anywhere;margin-top:4px">' + esc(item.uri || '尚未设置公网连接地址') + '</code></div>').join('')
+        : '<div class="empty">当前没有已启用且配置端口的 SOCKS5 / HTTP 入口。</div>';
+    } catch (error) {
+      // Keep the last server-rendered content and retry on the next poll.
+    }
+  }
+  refreshExamples();
+  window.setInterval(refreshExamples, 2000);
+})();
+</script>
 </body>
 </html>
 """
@@ -3541,11 +3586,16 @@ def country_detail(group_id):
                 if row["country_code"] == data["country"]["country_code"]
             ]
 
+        access_mode = _read_access_mode()
+        proxy_examples = _get_country_proxy_examples(data["country"]["country_code"], data.get("endpoints", []), access_mode)
         return render_template_string(
             COUNTRY_HTML,
             data=data,
             csrf_token=get_csrf_token,
             public_proxy_host=_public_proxy_host(),
+            access_mode=access_mode,
+            proxy_examples=proxy_examples,
+            proxy_examples_api=url_for("country_proxy_examples_api", group_id=group_id),
         )
 
     except Exception:
@@ -3646,6 +3696,59 @@ def gateway_sessions_api():
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
+def _get_country_proxy_examples(country_code, endpoints=None, access_mode=None):
+    """Build client connection examples from enabled listener ports and current access mode."""
+    mode = access_mode or _read_access_mode()
+    host = "172.17.0.1" if mode == "internal" else _public_proxy_host()
+    rows = endpoints
+    if rows is None:
+        conn = open_readonly_db()
+        try:
+            rows = conn.execute("""
+                SELECT e.protocol, e.enabled, e.listen_port
+                FROM proxy_endpoints e
+                JOIN country_groups g ON g.id=e.group_id
+                WHERE UPPER(g.country_code)=UPPER(?)
+                ORDER BY CASE e.protocol WHEN 'socks5' THEN 1 ELSE 2 END
+            """, (country_code,)).fetchall()
+            rows = [dict(row) for row in rows]
+        finally:
+            conn.close()
+    examples = []
+    for endpoint in rows:
+        protocol = str(endpoint.get("protocol", "")).lower()
+        port = endpoint.get("listen_port")
+        if not endpoint.get("enabled") or not port or protocol not in ("socks5", "http"):
+            continue
+        examples.append({
+            "protocol": protocol,
+            "port": int(port),
+            "uri": f"{protocol}://账号:密码@{host}:{int(port)}" if host else "",
+        })
+    if mode == "internal":
+        description = "当前为仅内部模式：仅供本机 VPS 上能够访问 Docker 网桥地址的容器/服务使用，外部设备无法直接连接。"
+    else:
+        description = "当前为外部访问模式：监听在所有网络接口。外部设备和 VPS 本机均可使用下方公网地址连接；请同时确认云安全组/UFW 已放行对应 TCP 端口。"
+    if mode == "public" and not host:
+        description += " 尚未设置公网 IP/域名，请先到首页“代理访问范围”填写公网连接地址。"
+    return {"mode": mode, "host": host or "", "description": description, "examples": examples}
+
+
+@app.route("/api/country/<int:group_id>/proxy-examples")
+def country_proxy_examples_api(group_id):
+    conn = open_readonly_db()
+    try:
+        row = conn.execute("SELECT country_code FROM country_groups WHERE id=?", (group_id,)).fetchone()
+        if row is None:
+            abort(404)
+        examples = _get_country_proxy_examples(row["country_code"])
+    finally:
+        conn.close()
+    response = jsonify(examples)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+
 @app.route("/country/<int:group_id>/accounts/add", methods=["POST"])
 def country_account_add(group_id):
     conn = open_readonly_db()
@@ -3675,7 +3778,8 @@ def country_account_add(group_id):
 
 
 def _build_proxy_uri(country_code, protocol, username, password):
-    host = _public_proxy_host()
+    mode = _read_access_mode()
+    host = "172.17.0.1" if mode == "internal" else _public_proxy_host()
     if not host:
         return ""
     conn = open_readonly_db()
