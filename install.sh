@@ -142,14 +142,26 @@ if [[ "$INITIAL_MODE" == "public" && ! -e "$MODE_FILE" ]]; then
   fi
 fi
 
-PROXY_START_PORT="$(ask '代理入口起始端口（每个国家分配连续 2 个端口；默认值：21001）' '21001')"
+PROXY_START_PORT="$(ask '内部代理入口起始端口（每个国家分配 SOCKS5/HTTP 两个端口；默认值：21001）' '21001')"
 if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#PROXY_START_PORT} > 5 )); then
-  echo "代理入口起始端口必须是 1024-65517 范围内的十进制整数。" >&2
+  echo "内部代理入口起始端口必须是 1024-59517 范围内的十进制整数。" >&2
   exit 1
 fi
 PROXY_START_PORT=$((10#$PROXY_START_PORT))
-if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 65517 )); then
-  echo "代理入口起始端口必须在 1024-65517。" >&2
+if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 59517 )); then
+  echo "内部代理入口起始端口必须在 1024-59517。" >&2
+  exit 1
+fi
+DEFAULT_EXTERNAL_PORT=$((PROXY_START_PORT + 6000))
+EXTERNAL_PROXY_START_PORT="$(ask '外部代理入口起始端口（与内部端口段间隔 5000-10000；默认值：内部起始端口 + 6000）' "$DEFAULT_EXTERNAL_PORT")"
+if ! [[ "$EXTERNAL_PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#EXTERNAL_PROXY_START_PORT} > 5 )); then
+  echo "外部代理入口起始端口必须是 1024-65517 范围内的十进制整数。" >&2
+  exit 1
+fi
+EXTERNAL_PROXY_START_PORT=$((10#$EXTERNAL_PROXY_START_PORT))
+PORT_GAP=$((EXTERNAL_PROXY_START_PORT - PROXY_START_PORT))
+if (( EXTERNAL_PROXY_START_PORT < 1024 || EXTERNAL_PROXY_START_PORT > 65517 || PORT_GAP < 5000 || PORT_GAP > 10000 )); then
+  echo "外部端口起始值必须在 1024-65517，且与内部端口起始值相差 5000-10000。" >&2
   exit 1
 fi
 ADMIN_PORT="$(ask 'Web 管理后台本机端口（仅监听 127.0.0.1；默认值：50100）' '50100')"
@@ -162,27 +174,28 @@ if (( ADMIN_PORT < 1024 || ADMIN_PORT > 65535 )); then
   echo "管理后台端口必须在 1024-65535。" >&2
   exit 1
 fi
-if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + 18 )); then
-  echo "管理后台端口不能与代理入口端口范围重叠。" >&2
+if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + 18 )) || (( ADMIN_PORT >= EXTERNAL_PROXY_START_PORT && ADMIN_PORT < EXTERNAL_PROXY_START_PORT + 18 )); then
+  echo "管理后台端口不能与内部或外部代理入口端口范围重叠。" >&2
   exit 1
 fi
 
 # TCP bind probes happen before any installation changes.
-# Proxy endpoints bind on all IPv4 interfaces; the admin binds only to loopback.
-python3 - "$PROXY_START_PORT" "$ADMIN_PORT" <<'PY'
+# Both independent listener ranges bind on all IPv4 interfaces; the admin binds only to loopback.
+python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<'PY'
 import socket
 import sys
 
-start = int(sys.argv[1])
-admin_port = int(sys.argv[2])
-for port in range(start, start + 18):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(("0.0.0.0", port))
-    except OSError as exc:
-        raise SystemExit(f"代理 TCP 端口 {port} 当前无法绑定：{exc}")
-    finally:
-        sock.close()
+starts = (int(sys.argv[1]), int(sys.argv[2]))
+admin_port = int(sys.argv[3])
+for start in starts:
+    for port in range(start, start + 18):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError as exc:
+            raise SystemExit(f"代理 TCP 端口 {port} 当前无法绑定：{exc}")
+        finally:
+            sock.close()
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 try:
@@ -382,7 +395,7 @@ install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARG
 rm -rf -- "$GEOIP_STAGE"
 echo "GeoIP 数据库已安装：$GEOIP_TARGET（来源：$GEOIP_SOURCE）"
 
-printf '{"start_port": %s}\n' "$PROXY_START_PORT" > "$PREFIX/config/endpoint-port-settings.json"
+printf '{"internal_start_port": %s, "external_start_port": %s, "initial_mode": "%s"}\n' "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$INITIAL_MODE" > "$PREFIX/config/endpoint-port-settings.json"
 chown multicountry:multicountry "$PREFIX/config/endpoint-port-settings.json"
 chmod 0640 "$PREFIX/config/endpoint-port-settings.json"
 

@@ -82,6 +82,21 @@ def initialize_nodes_db(path: Path):
             UNIQUE(group_id, protocol),
             FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE
         )''')
+        endpoint_cols = {r[1] for r in conn.execute('PRAGMA table_info(proxy_endpoints)')}
+        for column, definition in (
+            ('internal_enabled', 'INTEGER NOT NULL DEFAULT 0'),
+            ('internal_port', 'INTEGER'),
+            ('external_enabled', 'INTEGER NOT NULL DEFAULT 0'),
+            ('external_port', 'INTEGER'),
+        ):
+            if column not in endpoint_cols:
+                conn.execute(f'ALTER TABLE proxy_endpoints ADD COLUMN {column} {definition}')
+        conn.execute("""
+            UPDATE proxy_endpoints
+            SET internal_enabled=enabled,
+                internal_port=COALESCE(internal_port, listen_port)
+            WHERE internal_port IS NULL OR internal_enabled=0
+        """)
         conn.execute('CREATE INDEX IF NOT EXISTS idx_proxy_endpoints_enabled ON proxy_endpoints(enabled, listen_host, listen_port)')
         conn.commit()
 

@@ -1360,25 +1360,28 @@ COUNTRY_PORTS = {
 }
 
 
-def load_country_ports():
-    """读取安装器配置的代理入口起始端口；未配置时保持旧版默认端口。"""
+def load_country_ports(setting_key="internal_start_port", default_start=21001):
+    """Load a stable per-country port map for one listener range."""
     path = CONFIG_DIR / "endpoint-port-settings.json"
     if not path.exists():
-        return COUNTRY_PORTS
-    try:
-        settings = json.loads(path.read_text(encoding="utf-8"))
-        start = int(settings.get("start_port", 21001))
-        if not 1024 <= start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
-            return COUNTRY_PORTS
-        return {
-            code: (start + index * 2, start + index * 2 + 1)
-            for index, code in enumerate(COUNTRY_PORTS)
-        }
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return COUNTRY_PORTS
+        start = default_start
+    else:
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            fallback = settings.get("start_port", default_start) if setting_key == "internal_start_port" else default_start
+            start = int(settings.get(setting_key, fallback))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            start = default_start
+    if not 1024 <= start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+        start = default_start
+    return {
+        code: (start + index * 2, start + index * 2 + 1)
+        for index, code in enumerate(COUNTRY_PORTS)
+    }
 
 
 COUNTRY_PORTS = load_country_ports()
+EXTERNAL_COUNTRY_PORTS = load_country_ports("external_start_port", 27001)
 
 
 
@@ -1574,7 +1577,7 @@ def normalize_endpoint_protocol(value):
 
 
 def init_proxy_endpoints(args):
-    """初始化所有国家入口；缺失端口自动分配且不覆盖已有端口。"""
+    """Initialize both independent listener ranges without overwriting assigned ports."""
     conn = connect_db(args.db)
     now = utc_now()
     created = 0
@@ -1590,6 +1593,38 @@ def init_proxy_endpoints(args):
         finally:
             probe.close()
 
+    settings_path = CONFIG_DIR / "endpoint-port-settings.json"
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        settings = {}
+    internal_start = int(settings.get("internal_start_port", settings.get("start_port", 21001)))
+    external_start = int(settings.get("external_start_port", internal_start + 6000))
+    initial_mode = settings.get("initial_mode", "internal")
+    if initial_mode not in ("internal", "public"):
+        initial_mode = "internal"
+    if not 1024 <= internal_start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+        raise ValueError("内部入口起始端口超出有效范围")
+    if not 1024 <= external_start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+        raise ValueError("外部入口起始端口超出有效范围")
+    if not 5000 <= abs(external_start - internal_start) <= 10000:
+        raise ValueError("内外入口起始端口必须相差 5000-10000")
+
+    internal_map = {
+        code: (internal_start + index * 2, internal_start + index * 2 + 1)
+        for index, code in enumerate(COUNTRY_PORTS)
+    }
+    external_map = {
+        code: (external_start + index * 2, external_start + index * 2 + 1)
+        for index, code in enumerate(COUNTRY_PORTS)
+    }
+    reserved = {
+        int(port)
+        for mapping in (internal_map, external_map)
+        for pair in mapping.values()
+        for port in pair
+    }
+
     try:
         conn.execute("BEGIN IMMEDIATE")
         groups = conn.execute("""
@@ -1597,72 +1632,107 @@ def init_proxy_endpoints(args):
             ORDER BY UPPER(country_code), id
         """).fetchall()
         existing = conn.execute("""
-            SELECT listen_port FROM proxy_endpoints
-            WHERE listen_port IS NOT NULL
+            SELECT internal_port, external_port, listen_port FROM proxy_endpoints
         """).fetchall()
-        used = {int(row["listen_port"]) for row in existing}
-        # Reserve every built-in country's configured pair before allocating
-        # dynamic ports, so alphabetic ordering cannot steal a later pair.
-        reserved = {
+        used = {
             int(port)
-            for pair in COUNTRY_PORTS.values()
-            for port in pair
+            for row in existing
+            for port in (row["internal_port"], row["external_port"], row["listen_port"])
+            if port
         }
-        settings_path = CONFIG_DIR / "endpoint-port-settings.json"
-        try:
-            settings = json.loads(settings_path.read_text(encoding="utf-8"))
-            next_port = int(settings.get("start_port", 21001))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            next_port = 21001
-        if not 1024 <= next_port <= 65517:
-            next_port = 21001
 
-        def allocate_port(preferred=None):
-            nonlocal next_port
+        internal_next = internal_start
+        external_next = external_start
+
+        def allocate_port(preferred, mode):
+            nonlocal internal_next, external_next
             if preferred:
                 candidate = int(preferred)
-                if candidate not in used and 1024 <= candidate <= 65535 and port_is_free(candidate):
+                if candidate not in used and port_is_free(candidate):
                     used.add(candidate)
                     return candidate
-            while next_port <= 65535:
-                candidate = next_port
-                next_port += 1
-                if candidate in used or candidate in reserved or not port_is_free(candidate):
-                    continue
-                used.add(candidate)
-                return candidate
-            raise RuntimeError("没有可用的代理 TCP 端口，请调整入口起始端口。")
+            if mode == "internal":
+                while internal_next <= 65535:
+                    candidate = internal_next
+                    internal_next += 1
+                    if candidate in used or candidate in reserved or not port_is_free(candidate):
+                        continue
+                    used.add(candidate)
+                    return candidate
+            else:
+                while external_next <= 65535:
+                    candidate = external_next
+                    external_next += 1
+                    if candidate in used or candidate in reserved or not port_is_free(candidate):
+                        continue
+                    used.add(candidate)
+                    return candidate
+            raise RuntimeError(f"没有可用的{mode}代理 TCP 端口，请调整安装器端口范围。")
 
         for group in groups:
             code = str(group["country_code"]).upper()
-            preferred = COUNTRY_PORTS.get(code)
+            preferred_internal = internal_map.get(code)
+            preferred_external = external_map.get(code)
             for index, protocol in enumerate(("socks5", "http")):
                 row = conn.execute("""
-                    SELECT id, listen_port FROM proxy_endpoints
+                    SELECT id, listen_port, internal_port, external_port,
+                           enabled, internal_enabled, external_enabled
+                    FROM proxy_endpoints
                     WHERE group_id=? AND protocol=?
                 """, (group["id"], protocol)).fetchone()
+
                 if row is None:
-                    port = allocate_port(preferred[index] if preferred else None)
+                    internal_port = allocate_port(
+                        preferred_internal[index] if preferred_internal else None, "internal"
+                    )
+                    external_port = allocate_port(
+                        preferred_external[index] if preferred_external else None, "external"
+                    )
+                    internal_enabled = 1 if initial_mode == "internal" else 0
+                    external_enabled = 1 if initial_mode == "public" else 0
                     conn.execute("""
                         INSERT INTO proxy_endpoints
-                        (group_id, protocol, enabled, listen_host, listen_port,
-                         username, created_at, updated_at)
-                        VALUES (?, ?, 0, '127.0.0.1', ?, 'localproxy', ?, ?)
-                    """, (group["id"], protocol, port, now, now))
+                            (group_id, protocol, enabled, listen_host, listen_port,
+                             internal_enabled, internal_port, external_enabled, external_port,
+                             username, created_at, updated_at)
+                        VALUES (?, ?, ?, '172.17.0.1', ?, ?, ?, ?, ?, 'localproxy', ?, ?)
+                    """, (
+                        group["id"], protocol, internal_enabled, internal_port,
+                        internal_enabled, internal_port, external_enabled, external_port, now, now,
+                    ))
                     created += 1
+                    assigned += 2
+                    continue
+
+                internal_port = row["internal_port"] or row["listen_port"]
+                external_port = row["external_port"]
+                if not internal_port:
+                    internal_port = allocate_port(
+                        preferred_internal[index] if preferred_internal else None, "internal"
+                    )
                     assigned += 1
-                elif row["listen_port"] is None:
-                    port = allocate_port(preferred[index] if preferred else None)
-                    conn.execute("""
-                        UPDATE proxy_endpoints
-                        SET listen_port=?, updated_at=?
-                        WHERE id=?
-                    """, (port, now, row["id"]))
+                if not external_port:
+                    external_port = allocate_port(
+                        preferred_external[index] if preferred_external else None, "external"
+                    )
                     assigned += 1
+                internal_enabled = int(row["internal_enabled"] if row["internal_enabled"] is not None else row["enabled"])
+                external_enabled = int(row["external_enabled"] or 0)
+                conn.execute("""
+                    UPDATE proxy_endpoints
+                    SET enabled=?, listen_host='172.17.0.1', listen_port=?,
+                        internal_enabled=?, internal_port=?,
+                        external_enabled=?, external_port=?, updated_at=?
+                    WHERE id=?
+                """, (
+                    internal_enabled, internal_port, internal_enabled, internal_port,
+                    external_enabled, external_port, now, row["id"],
+                ))
 
         conn.commit()
-        print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned}。")
-        print("已有非空端口保持不变；新国家会自动获得 SOCKS5 / HTTP 两个端口。")
+        print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned} 个。")
+        print(f"内部端口段起始：{internal_start}；外部端口段起始：{external_start}。")
+        print("内部与外部入口使用独立端口；两组开关互不影响。")
     except Exception:
         conn.rollback()
         raise
