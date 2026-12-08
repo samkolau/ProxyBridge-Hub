@@ -146,10 +146,8 @@ def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: 
     enabled_rows = [row for row in country_rows if row.get("enabled")]
     upstream = aggregate.get("upstreams", {}).get(code)
     if not isinstance(upstream, dict):
-        if enabled_rows:
-            raise RuntimeError(
-                f"{code} 已启用外部入口，但没有 sing-box 内部上游；请先选择该国节点并生成配置"
-            )
+        # No manually selected exit node means this country must expose no
+        # listener, even if stale/default endpoint rows are marked enabled.
         return {"country_code": code, "endpoints": [], "upstreams": {}}
     host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
     endpoints = []
