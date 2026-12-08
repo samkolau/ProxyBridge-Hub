@@ -227,6 +227,17 @@ def open_readonly_db():
     return conn
 
 
+def open_writable_db():
+    """仅供经过 CSRF 与二次确认的节点删除操作使用。"""
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"找不到数据库：{DB_PATH}")
+
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
 # ============================================================
 # 仪表盘数据
 # ============================================================
@@ -896,6 +907,146 @@ def get_country_detail(group_id):
 
     finally:
         conn.close()
+# ============================================================
+# 删除单条节点 / 批量清理检测失败节点
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/delete/<int:node_id>",
+    methods=["POST"],
+)
+def delete_country_node(group_id, node_id):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+
+    node = next(
+        (item for item in data["nodes"] if item["id"] == node_id),
+        None,
+    )
+    if node is None:
+        flash("该节点不属于当前国家分类，未执行删除。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    conn = open_writable_db()
+    try:
+        selected = conn.execute(
+            "SELECT 1 FROM country_selections WHERE node_id=? LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        if selected:
+            flash(
+                f"节点 #{node_id} 仍是某个国家当前使用的出口。请先到对应国家详情页取消选择，再删除。",
+                "error",
+            )
+            return redirect(url_for("country_detail", group_id=group_id))
+
+        cursor = conn.execute("DELETE FROM nodes WHERE id=?", (node_id,))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            flash(f"节点 #{node_id} 不存在，未删除。", "error")
+            return redirect(url_for("country_detail", group_id=group_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        app.logger.exception("删除单条节点失败：node=%s group=%s", node_id, group_id)
+        flash(f"删除节点 #{node_id} 失败，请查看管理后台日志。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+    finally:
+        conn.close()
+
+    app.logger.warning("Web 从 nodes.db 永久删除节点：node=%s group=%s", node_id, group_id)
+    flash(f"节点 #{node_id} 已从 nodes.db 永久删除。", "success")
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+@app.route("/nodes/failed", methods=["GET", "POST"])
+def failed_nodes_page():
+    if request.method == "POST":
+        if request.form.get("confirm_delete") != "yes":
+            flash("未确认批量删除，数据库没有变化。", "error")
+            return redirect(url_for("failed_nodes_page"))
+
+        conn = open_writable_db()
+        try:
+            total_failed = conn.execute(
+                "SELECT COUNT(*) FROM nodes WHERE status='failed'"
+            ).fetchone()[0]
+            protected = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM nodes n
+                WHERE n.status='failed'
+                  AND EXISTS (
+                      SELECT 1 FROM country_selections cs
+                      WHERE cs.node_id=n.id
+                  )
+                """
+            ).fetchone()[0]
+            cursor = conn.execute(
+                """
+                DELETE FROM nodes
+                WHERE status='failed'
+                  AND id NOT IN (
+                      SELECT node_id FROM country_selections
+                  )
+                """
+            )
+            deleted = cursor.rowcount
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            app.logger.exception("批量清理检测失败节点时发生错误")
+            flash("批量删除失败，数据库事务已回滚。", "error")
+            return redirect(url_for("failed_nodes_page"))
+        finally:
+            conn.close()
+
+        app.logger.warning(
+            "Web 批量清理检测失败节点：deleted=%s protected=%s total=%s",
+            deleted, protected, total_failed,
+        )
+        message = f"已从 nodes.db 永久删除 {deleted} 条检测失败节点。"
+        if protected:
+            message += f"另有 {protected} 条仍被国家选择记录引用，已保留；请先取消选择再处理。"
+        flash(message, "success" if deleted or not protected else "error")
+        return redirect(url_for("failed_nodes_page"))
+
+    conn = open_readonly_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT n.id, n.name, n.protocol, n.server, n.server_port,
+                   n.exit_ip, n.country_code, n.country_name, n.checked_at,
+                   g.name AS group_name, g.country_code AS group_code
+            FROM nodes n
+            LEFT JOIN country_groups g ON g.id=n.group_id
+            WHERE n.status='failed'
+            ORDER BY n.checked_at DESC, n.id DESC
+            """
+        ).fetchall()
+        selected_count = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM nodes n
+            WHERE n.status='failed'
+              AND EXISTS (
+                  SELECT 1 FROM country_selections cs
+                  WHERE cs.node_id=n.id
+              )
+            """
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+    return render_template_string(
+        FAILED_NODES_HTML,
+        nodes=[dict(row) for row in rows],
+        selected_count=selected_count,
+        csrf_token=get_csrf_token(),
+    )
+
+
 # ============================================================
 # 选择当前节点
 # ============================================================
@@ -2074,6 +2225,7 @@ a {
 
             <div class="actions">
                 <button type="submit">导入并检测节点</button>
+                <a href="{{ url_for('failed_nodes_page') }}">管理检测失败节点</a>
                 <a href="{{ url_for('dashboard') }}">取消</a>
             </div>
         </form>
@@ -2233,9 +2385,10 @@ DASHBOARD_HTML = """
             <p style="margin:0 0 14px;color:var(--muted);">
                 添加新的代理节点，系统会自动检测出口 IP，并根据实际出口国家分配分类。
             </p>
-            <a href="{{ url_for('add_nodes_page') }}" class="btn">
-                + 添加节点
-            </a>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <a href="{{ url_for('add_nodes_page') }}" class="btn">+ 添加节点</a>
+                <a href="{{ url_for('failed_nodes_page') }}" class="btn">管理检测失败节点</a>
+            </div>
         </div>
     </section>
 
@@ -2861,6 +3014,89 @@ DASHBOARD_HTML = """
 
 
 # ============================================================
+# 检测失败节点管理 HTML
+# ============================================================
+
+FAILED_NODES_HTML = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>检测失败节点管理</title>
+""" + STYLE + """
+</head>
+<body>
+<header>
+    <h1>检测失败节点管理</h1>
+    <p>集中查看并清理检测状态为 failed 的节点</p>
+</header>
+<main>
+    <p><a class="back-link" href="{{ url_for('dashboard') }}">← 返回仪表盘</a></p>
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+        <div class="panel" style="padding:14px 18px;margin-bottom:12px">
+            {% if category == 'success' %}
+                <span class="status good">{{ message }}</span>
+            {% else %}
+                <span class="status warn">{{ message }}</span>
+            {% endif %}
+        </div>
+        {% endfor %}
+    {% endwith %}
+    <section class="section">
+        <div class="panel">
+            <h2>清理说明</h2>
+            <p>当前检测失败节点：<strong>{{ nodes|length }}</strong> 条。</p>
+            <p>批量删除只处理检测状态为 <code>failed</code> 的节点，不会删除 pending 或 active 节点，也不会删除国家分类、代理入口或检测日志。</p>
+            <p>仍被国家当前选择记录引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
+            {% if nodes %}
+            <form method="POST" action="{{ url_for('failed_nodes_page') }}"
+                  onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前选择引用的检测失败节点吗？此操作无法撤销。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="confirm_delete" value="yes">
+                <button type="submit" class="danger">一键删除全部检测失败节点</button>
+            </form>
+            {% endif %}
+        </div>
+    </section>
+    <section class="section">
+        <h2>失败节点列表</h2>
+        <div class="panel table-wrap">
+            {% if nodes %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>节点 ID</th><th>名称</th><th>协议</th>
+                        <th>服务器</th><th>出口 IP</th><th>分类</th><th>最近检测</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for item in nodes %}
+                    <tr>
+                        <td>#{{ item.id }}</td>
+                        <td>{{ item.name or '-' }}</td>
+                        <td>{{ item.protocol or '-' }}</td>
+                        <td>{{ item.server or '-' }}:{{ item.server_port or '-' }}</td>
+                        <td>{{ item.exit_ip or '-' }}</td>
+                        <td>{{ item.group_name or '未分类' }}{% if item.group_code %} ({{ item.group_code }}){% endif %}</td>
+                        <td>{{ item.checked_at or '-' }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">目前没有检测失败节点。</div>
+            {% endif %}
+        </div>
+    </section>
+</main>
+</body>
+</html>
+"""
+
+
+# ============================================================
 # 国家详情 HTML
 # ============================================================
 
@@ -3072,6 +3308,15 @@ COUNTRY_HTML = """
                                     {% endif %}
 
                                 {% endif %}
+
+                                <form
+                                    method="POST"
+                                    action="{{ url_for('delete_country_node', group_id=data.country.id, node_id=item.id) }}"
+                                    onsubmit="return confirm('确定永久删除节点 #{{ item.id }} 吗？此操作会从 nodes.db 删除该节点记录，无法撤销。');"
+                                >
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="danger">永久删除</button>
+                                </form>
 
                             </div>
                         </td>
