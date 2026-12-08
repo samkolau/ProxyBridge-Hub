@@ -241,7 +241,7 @@ def get_dashboard_data():
         enabled_nodes = conn.execute("""
             SELECT COUNT(*)
             FROM nodes
-            WHERE enabled = 1
+            WHERE enabled = 1 AND status = 'active'
         """).fetchone()[0]
 
         status_rows = conn.execute("""
@@ -303,6 +303,7 @@ def get_dashboard_data():
                 ON g.id = cs.group_id
             JOIN nodes n
                 ON n.id = cs.node_id
+            WHERE n.status = 'active' AND n.enabled = 1
             ORDER BY g.country_code
         """).fetchall()
 
