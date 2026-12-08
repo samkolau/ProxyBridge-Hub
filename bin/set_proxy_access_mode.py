@@ -75,7 +75,9 @@ def apply(mode: str) -> None:
         if mode == "internal":
             conn.execute("""
                 UPDATE proxy_endpoints
-                SET internal_enabled=1, external_enabled=0, enabled=1,
+                SET internal_enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
+                    external_enabled=0,
+                    enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
                     listen_host='172.17.0.1'
             """)
         else:
@@ -87,7 +89,8 @@ def apply(mode: str) -> None:
                 raise RuntimeError("部分国家尚未分配外部端口，请先执行入口初始化")
             conn.execute("""
                 UPDATE proxy_endpoints
-                SET internal_enabled=0, external_enabled=1, enabled=0
+                SET external_enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
+                    internal_enabled=0, enabled=0
             """)
         conn.commit()
 

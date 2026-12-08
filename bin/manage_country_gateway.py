@@ -253,6 +253,34 @@ def activate_country(country: str) -> None:
 
     migrate_legacy_gateway()
     print(checked_app("endpoint", "init"))
+    service = f"{SERVICE_PREFIX}{code}.service"
+    service_was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    if not service_was_enabled:
+        settings_path = CONFIG_DIR / "endpoint-port-settings.json"
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            initial_mode = settings.get("initial_mode", "internal")
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            initial_mode = "internal"
+        if initial_mode not in ("internal", "public"):
+            initial_mode = "internal"
+        with sqlite3.connect(DB_PATH, timeout=15) as init_conn:
+            init_conn.execute("BEGIN IMMEDIATE")
+            if initial_mode == "internal":
+                init_conn.execute("""
+                    UPDATE proxy_endpoints
+                    SET internal_enabled=1, enabled=1, listen_host='172.17.0.1'
+                    WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                      AND internal_enabled=0 AND external_enabled=0
+                """, (code,))
+            else:
+                init_conn.execute("""
+                    UPDATE proxy_endpoints
+                    SET external_enabled=1, enabled=0
+                    WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                      AND internal_enabled=0 AND external_enabled=0
+                """, (code,))
+            init_conn.commit()
     with sqlite3.connect(DB_PATH, timeout=15) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")

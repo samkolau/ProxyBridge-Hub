@@ -1688,8 +1688,8 @@ def init_proxy_endpoints(args):
                     external_port = allocate_port(
                         preferred_external[index] if preferred_external else None, "external"
                     )
-                    internal_enabled = 1 if initial_mode == "internal" else 0
-                    external_enabled = 1 if initial_mode == "public" else 0
+                    internal_enabled = 0
+                    external_enabled = 0
                     conn.execute("""
                         INSERT INTO proxy_endpoints
                             (group_id, protocol, enabled, listen_host, listen_port,
@@ -1732,7 +1732,7 @@ def init_proxy_endpoints(args):
         conn.commit()
         print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned} 个。")
         print(f"内部端口段起始：{internal_start}；外部端口段起始：{external_start}。")
-        print("内部与外部入口使用独立端口；两组开关互不影响。")
+        print(f"内部与外部入口使用独立端口；首次一键启动国家代理时默认启用 {initial_mode} 入口。")
     except Exception:
         conn.rollback()
         raise
