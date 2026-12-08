@@ -54,7 +54,7 @@ def valid_host(value, want_ip):
         if want_ip:
             return None
     value = value.rstrip(".").lower()
-    if len(value) > 253 or not value or any(
+    if len(value) > 253 or not value or len(value.split(".")) < 2 or any(
         not part or len(part) > 63 or part.startswith("-") or part.endswith("-")
         or not all(ch.isalnum() or ch == "-" for ch in part)
         for part in value.split(".")
@@ -447,8 +447,12 @@ def caddy_setup(host, port, email, cert_pair):
     main = Path("/etc/caddy/Caddyfile")
     include_dir = Path("/etc/caddy/sites-enabled")
     conf = include_dir / "multicountry-proxy-admin.caddy"
+    if main.is_symlink():
+        raise RuntimeError("Caddyfile 是符号链接，拒绝直接修改其目标文件。")
     if not main.is_file():
         raise RuntimeError("没有找到现有 /etc/caddy/Caddyfile；拒绝猜测 Caddy 主配置。")
+    if include_dir.is_symlink():
+        raise RuntimeError("Caddy sites-enabled 是符号链接，拒绝写入。")
     existing = main.read_text(encoding="utf-8")
     import_line = "import sites-enabled/*.caddy"
     if import_line not in existing:
@@ -661,6 +665,8 @@ def main():
             raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
         if server not in active:
             raise RuntimeError("所选 {} 服务当前未运行。为避免擅自启动现有 Web 服务，请先启动它后重新运行安装器，或选择正在运行的反向代理。".format(server))
+        if not shutil.which("openssl"):
+            raise RuntimeError("缺少 openssl，无法安全检查现有证书及私钥。")
         pair = find_existing_certificate(host, is_ip, server)
         if existing_vhost_uses(server, host, port):
             raise RuntimeError("所选 Web 服务已经有 {}:{} 的虚拟主机。为避免覆盖或抢占现有网站，请选择另一个 HTTPS 端口。".format(host, port))
