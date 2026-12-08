@@ -97,6 +97,18 @@ def main():
         run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "1"], env)
         run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "2"], env)
         run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "3"], env)
+        # Two independent upstream profiles may intentionally select the same source node.
+        with sqlite3.connect(db) as conn:
+            jp_group = conn.execute(
+                "SELECT id FROM country_groups WHERE country_code='JP'"
+            ).fetchone()[0]
+            conn.execute("""
+                INSERT INTO upstream_profiles
+                    (profile_key,group_id,name,node_id,enabled,created_at,updated_at)
+                VALUES ('jp-upstream-2',?,'上游2',3,1,datetime('now'),datetime('now'))
+            """, (jp_group,))
+            conn.commit()
+
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "init"], env)
         for country in ("JP", "TW"):
             for protocol in ("socks5", "http"):
@@ -127,7 +139,11 @@ def main():
         assert sb["inbounds"][0]["listen"] == "127.0.0.1"
         assert len(gwc["endpoints"]) == 2
         assert set(gwc["upstreams"]) == {"TH", "TW", "JP"}
-        assert len(sb["inbounds"]) == 3
+        assert len(sb["inbounds"]) == 4
+        jp_profiles = gwc["upstreams"]["JP"]["profiles"]
+        assert len(jp_profiles) == 2, jp_profiles
+        assert {item["node_id"] for item in jp_profiles.values()} == {3}
+        assert len({item["port"] for item in jp_profiles.values()}) == 2
         first_internal_ports = {
             item["tag"]: item["listen_port"] for item in sb["inbounds"]
         }
@@ -146,7 +162,19 @@ def main():
         spec.loader.exec_module(gateway_module)
         gateway_module.init_db(account_db)
         gateway_module.add_account(account_db, "TH", "socks5", "smoke-user", "fake-password-123", "synthetic test")
+        gateway_module.add_account(
+            account_db, "JP", "socks5", "jp-profile-user", "fake-password-456",
+            "synthetic profile test", upstream_profile_key="jp-upstream-2",
+        )
         assert gateway_module.verify_account(account_db, "TH", "socks5", "smoke-user", "fake-password-123")
+        jp_account = gateway_module.verify_account(account_db, "JP", "socks5", "jp-profile-user", "fake-password-456")
+        assert jp_account and jp_account["upstream_profile_key"] == "jp-upstream-2"
+        resolver = gateway_module.Gateway(SimpleNamespace(
+            country="JP", db=str(account_db), config=str(gateway_config)
+        ))
+        selected_upstream = resolver.upstream_for(jp_account)
+        assert selected_upstream["profile_name"] == "上游2"
+        assert selected_upstream["node_id"] == 3
         assert not gateway_module.verify_account(account_db, "TH", "socks5", "smoke-user", "wrong-password")
 
         # Run the actual gateway listener using a second temporary config with loopback binds.
@@ -190,6 +218,8 @@ def main():
         print("PASS: synthetic country classification and manual node selection")
         print("PASS: SOCKS5/HTTP endpoint initialization, installer-configured port allocation and enable")
         print("PASS: sing-box and gateway config generation; private sing-box bind")
+        print("PASS: multiple upstream profiles can share one original node while receiving distinct private inbounds")
+        print("PASS: account-level upstream binding selects the requested profile")
         print("PASS: account DB, password hash verification and wrong-password rejection")
         print("PASS: gateway process starts and binds both local test ports")
 
