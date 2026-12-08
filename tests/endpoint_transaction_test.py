@@ -53,6 +53,10 @@ class EndpointTransactionTests(unittest.TestCase):
                     enabled INTEGER NOT NULL,
                     listen_host TEXT NOT NULL,
                     listen_port INTEGER,
+                    internal_enabled INTEGER NOT NULL DEFAULT 0,
+                    internal_port INTEGER,
+                    external_enabled INTEGER NOT NULL DEFAULT 0,
+                    external_port INTEGER,
                     updated_at TEXT
                 );
                 INSERT INTO country_groups(id,country_code) VALUES
@@ -60,12 +64,13 @@ class EndpointTransactionTests(unittest.TestCase):
             """)
             conn.executemany("""
                 INSERT INTO proxy_endpoints
-                    (id,group_id,protocol,enabled,listen_host,listen_port,updated_at)
-                VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)
+                    (id,group_id,protocol,enabled,listen_host,listen_port,
+                     internal_enabled,internal_port,external_enabled,external_port,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
             """, [
-                (1, 1, "socks5", 1, "0.0.0.0", self.old_port),
-                (2, 1, "http", 0, "0.0.0.0", self.free_port()),
-                (3, 2, "socks5", 0, "0.0.0.0", self.free_port()),
+                (1, 1, "socks5", 1, "172.17.0.1", self.old_port, 1, self.old_port, 0, self.free_port()),
+                (2, 1, "http", 0, "172.17.0.1", self.free_port(), 0, self.free_port(), 0, self.free_port()),
+                (3, 2, "socks5", 0, "172.17.0.1", self.free_port(), 0, self.free_port(), 0, self.free_port()),
             ])
 
         self.aggregate = {
@@ -214,8 +219,8 @@ class EndpointTransactionTests(unittest.TestCase):
     def test_wildcard_port_conflict_is_rejected_before_database_commit(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute(
-                "UPDATE proxy_endpoints SET enabled=1,listen_port=? WHERE id=3",
-                (self.new_port,),
+                "UPDATE proxy_endpoints SET enabled=1,internal_enabled=1,internal_port=?,listen_port=? WHERE id=3",
+                (self.new_port, self.new_port),
             )
         with self.assertRaisesRegex(ValueError, "端口冲突"):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
