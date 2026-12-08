@@ -90,7 +90,7 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("sudo systemctl enable --now multicountry-proxy-admin.service", readme)
         # First-install policy intentionally does not enable or signal any service.
         self.assertIsNone(re.search(
-            r"(?m)^\\s*(?:sudo\\s+)?systemctl\\s+(?:enable|start|stop|restart|disable)\\b",
+            r"(?m)^\s*(?:sudo\s+)?systemctl\s+(?:enable|start|stop|restart|disable)\b",
             self.source,
         ))
 
