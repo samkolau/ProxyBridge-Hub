@@ -205,7 +205,7 @@ def main():
         ], env)
         with sqlite3.connect(db) as conn:
             restored_mode_rows = conn.execute("""
-                SELECT id, enabled, internal_enabled, external_enabled
+                SELECT id, enabled, internal_enabled, external_enabled, listen_host
                 FROM proxy_endpoints ORDER BY id
             """).fetchall()
         assert restored_mode_rows == original_mode_rows
