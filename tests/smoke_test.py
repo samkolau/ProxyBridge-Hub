@@ -180,6 +180,36 @@ def main():
         assert all(int(external) - int(internal) == 6000 for internal, external in us_ranges), us_ranges
         assert th_listener_state == (1, 1), th_listener_state
 
+        country_codes = json.loads(run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db", "list-countries"
+        ], env))
+        assert {"TH", "US", "TW", "JP"}.issubset(set(country_codes))
+        with sqlite3.connect(db) as conn:
+            original_mode_rows = conn.execute("""
+                SELECT id, enabled, internal_enabled, external_enabled
+                FROM proxy_endpoints ORDER BY id
+            """).fetchall()
+        mode_snapshot = json.loads(run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db",
+            "access-mode-apply", "public"
+        ], env))
+        with sqlite3.connect(db) as conn:
+            public_rows = conn.execute("""
+                SELECT id, enabled, internal_enabled, external_enabled
+                FROM proxy_endpoints ORDER BY id
+            """).fetchall()
+        assert all(row[2] == 0 for row in public_rows)
+        run([
+            sys.executable, str(parser), "--db", str(db), "gateway-db",
+            "access-mode-rollback", json.dumps(mode_snapshot, separators=(",", ":"))
+        ], env)
+        with sqlite3.connect(db) as conn:
+            restored_mode_rows = conn.execute("""
+                SELECT id, enabled, internal_enabled, external_enabled
+                FROM proxy_endpoints ORDER BY id
+            """).fetchall()
+        assert restored_mode_rows == original_mode_rows
+
         singbox_config = config / "sing-box-country-entrypoints.json"
         gateway_config = config / "gateway-endpoints.json"
         run([sys.executable, str(parser), "--db", str(db), "entrypoints",
@@ -288,9 +318,11 @@ def main():
         # Pure-function tests for the new per-country gateway controller.
         manager_path = ROOT / "bin" / "manage_country_gateway.py"
         manager_source = manager_path.read_text(encoding="utf-8")
+        access_helper_source = (ROOT / "bin" / "set_proxy_access_mode.py").read_text(encoding="utf-8")
         gateway_unit_source = (ROOT / "systemd" / "multicountry-gateway@.service").read_text(encoding="utf-8")
         installer_source = (ROOT / "install.sh").read_text(encoding="utf-8")
         assert "sqlite3" not in manager_source, "root helper must not import or access SQLite"
+        assert "sqlite3" not in access_helper_source, "access-mode helper must not import or access SQLite"
         assert 'GATEWAY_DIR = Path("/var/lib/multicountry-proxy/gateways")' in manager_source
         assert "ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/logs" in gateway_unit_source
         assert "ReadOnlyPaths=/var/lib/multicountry-proxy/gateways" in gateway_unit_source
