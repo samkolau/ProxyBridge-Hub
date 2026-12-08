@@ -586,12 +586,12 @@ def detect_ids(args, ids=None):
 
                 if status != "active" or not ip_text or not code:
                     conn.execute(
-                        "DELETE FROM nodes WHERE id=?",
-                        (node["id"],),
+                        "UPDATE nodes SET status='failed', checked_at=? WHERE id=?",
+                        (utc_now(), node["id"]),
                     )
                     conn.commit()
                     print(
-                        f"    检测未通过，已丢弃节点 #{node['id']}："
+                        f"    检测未通过，已保留节点 #{node['id']}："
                         f"status={status}, IP={ip_text or '无'}, country={code or '未知'}"
                     )
                     continue
@@ -609,11 +609,11 @@ def detect_ids(args, ids=None):
                 print(f"    成功：出口 {ip_text} | {label}")
             except Exception as exc:
                 conn.execute(
-                    "DELETE FROM nodes WHERE id=?",
-                    (node["id"],),
+                    "UPDATE nodes SET status='failed', checked_at=? WHERE id=?",
+                    (utc_now(), node["id"]),
                 )
                 conn.commit()
-                print(f"    检测失败，已丢弃节点 #{node['id']}：{exc}")
+                print(f"    检测失败，已保留节点 #{node['id']}：{exc}")
     finally:
         reader.close()
         conn.close()
@@ -854,6 +854,49 @@ def check_one_node(args):
     finally:
         reader.close()
         conn.close()
+
+
+def check_pending_nodes(args):
+    """顺序重新检测数据库中所有未成功识别的节点，失败时保留节点记录。"""
+    conn = connect_db(args.db)
+    try:
+        rows = conn.execute("""
+            SELECT id, name
+            FROM nodes
+            WHERE status != 'active'
+               OR exit_ip IS NULL OR exit_ip = ''
+               OR country_code IS NULL OR country_code = ''
+            ORDER BY id
+        """).fetchall()
+        node_ids = [row["id"] for row in rows]
+    finally:
+        conn.close()
+
+    if not node_ids:
+        print("没有需要重新检测的节点。")
+        return 0
+
+    print(f"准备重新检测 {len(node_ids)} 条节点；逐条执行，不会并发启动 sing-box。")
+    success_count = 0
+    failed_count = 0
+    for index, node_id in enumerate(node_ids, 1):
+        print(f"\\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
+        result = check_one_node(argparse.Namespace(
+            db=args.db,
+            geoip=args.geoip,
+            singbox=args.singbox,
+            id=node_id,
+            timeout=args.timeout,
+        ))
+        if result == 0:
+            success_count += 1
+        else:
+            failed_count += 1
+
+    print("\\n批量重新检测完成：")
+    print(f"成功：{success_count} 条")
+    print(f"未成功：{failed_count} 条（记录保留，可再次检测）")
+    return 0
 
 def move_node(args):
     conn = connect_db(args.db)
@@ -2021,6 +2064,16 @@ def main():
         help="出口 IP 查询超时时间（秒）",
     )
     p_node_check.set_defaults(func=check_one_node)
+
+    p_node_check_pending = node_sub.add_parser(
+        "check-pending",
+        help="顺序重新检测所有未成功识别的节点，失败记录也会保留",
+    )
+    p_node_check_pending.add_argument(
+        "--timeout", type=int, default=20,
+        help="每条节点的出口 IP 查询超时时间（秒）",
+    )
+    p_node_check_pending.set_defaults(func=check_pending_nodes)
 
 
     p_node_ungroup = node_sub.add_parser("ungroup", help="将节点移出分类")
