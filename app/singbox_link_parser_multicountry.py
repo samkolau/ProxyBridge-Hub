@@ -2002,7 +2002,7 @@ def build_country_entrypoints(args):
     schema_conn.close()
     countries, status_counts, invalid_count = read_active_country_profiles(args.db)
     if not countries:
-        raise RuntimeError("没有可用的手动选择节点，未生成入口配置。")
+        raise RuntimeError("没有可用的上游方案，未生成入口配置。")
 
     # Profile schema and legacy-profile migration are initialized before this read-only export.
     db_path = Path(args.db).resolve()
@@ -2012,10 +2012,12 @@ def build_country_entrypoints(args):
     try:
         endpoint_rows = conn.execute("""
             SELECT g.country_code, e.protocol, e.enabled,
-                   e.listen_host, e.listen_port
+                   e.listen_host, e.listen_port,
+                   e.internal_enabled, e.internal_port,
+                   e.external_enabled, e.external_port
             FROM proxy_endpoints e
             JOIN country_groups g ON g.id = e.group_id
-            WHERE e.enabled = 1
+            WHERE e.internal_enabled=1 OR e.external_enabled=1
             ORDER BY g.country_code, e.protocol
         """).fetchall()
     finally:
