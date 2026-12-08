@@ -85,7 +85,9 @@ class CountryActivationTests(unittest.TestCase):
     def test_missing_selected_node_does_not_start_or_migrate_services(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute("DELETE FROM country_selections")
-        with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
+        with patch.multiple(MODULE, DB_PATH=self.db), patch.object(
+            MODULE, "migrate_legacy_gateway"
+        ) as migrate:
             with self.assertRaisesRegex(RuntimeError, "尚未选择"):
                 MODULE.activate_country("AA")
             migrate.assert_not_called()
