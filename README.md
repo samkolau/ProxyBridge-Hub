@@ -156,7 +156,7 @@ Gunicorn listens only on `127.0.0.1:<ADMIN_PORT>`. No public dashboard listener 
 
 ### Reverse proxy and port safety
 
-- Apache/Nginx/Caddy are detected; the installer does not overwrite existing site files. It creates a dedicated project-named configuration, validates it, then gracefully reloads only the selected proxy.
+- Apache/Nginx/Caddy are detected; choose an installed, already-running service. The installer does not install or start an existing Web server and does not overwrite existing site files. It creates a dedicated project-named configuration, validates it, then gracefully reloads only the selected proxy.
 - The public HTTPS port is configurable; it does not have to be 443. Browsers need the explicit port in the URL when it is nonstandard.
 - The backend Gunicorn port remains private in reverse-proxy modes. Do not open it in UFW, cloud security groups, or routers.
 - The installer does not modify UFW or cloud security groups. Open the chosen public HTTPS port and, for HTTP-01 certificate issuance/renewal, TCP 80.
