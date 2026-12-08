@@ -550,7 +550,9 @@ def main():
                 raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
-            run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+            timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+            if timer_result.returncode:
+                raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         else:
             config = caddy_setup(host, port, email, pair)
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
