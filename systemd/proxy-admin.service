@@ -17,7 +17,8 @@ ExecStart=/opt/multicountry-proxy/venv/bin/gunicorn --workers 1 --threads 4 --bi
 ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent --max-time 2 http://127.0.0.1:__ADMIN_PORT__/healthz >/dev/null && exit 0; /bin/sleep 1; done; echo "Web admin did not become ready on 127.0.0.1:__ADMIN_PORT__" >&2; exit 1'
 Restart=on-failure
 RestartSec=3
-NoNewPrivileges=true
+# The admin remains an unprivileged user; sudoers permits only fixed, root-owned control helpers.
+NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
