@@ -696,7 +696,7 @@ def sync_country_gateway(country_code):
     if not re.fullmatch(r"[A-Z]{2}", code):
         return False, "国家/地区代码无效"
     if not GATEWAY_HELPER.exists():
-        return False, "国家网关控制程序不存在，请重新运行升级程序"
+        return False, "国家/地区网关控制程序不存在，请重新运行升级程序"
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "sync-country", code],
@@ -705,9 +705,9 @@ def sync_country_gateway(country_code):
         detail = "\n".join(
             part.strip() for part in (result.stdout, result.stderr) if part.strip()
         )
-        return result.returncode == 0, detail or ("同步成功" if result.returncode == 0 else "国家网关同步失败")
+        return result.returncode == 0, detail or ("同步成功" if result.returncode == 0 else "国家/地区网关同步失败")
     except Exception as exc:
-        app.logger.exception("同步国家网关失败：%s", code)
+        app.logger.exception("同步国家/地区网关失败：%s", code)
         return False, str(exc)
 
 def activate_country_gateway(country_code):
@@ -715,7 +715,7 @@ def activate_country_gateway(country_code):
     if not re.fullmatch(r"[A-Z]{2}", code):
         return False, "国家/地区代码无效"
     if not GATEWAY_HELPER.exists():
-        return False, "国家网关控制程序不存在，请重新部署项目文件"
+        return False, "国家/地区网关控制程序不存在，请重新部署项目文件"
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "activate-country", code],
@@ -725,16 +725,16 @@ def activate_country_gateway(country_code):
             part.strip() for part in (result.stdout, result.stderr) if part.strip()
         )
         return result.returncode == 0, detail or (
-            "国家代理已启动" if result.returncode == 0 else "国家代理启动失败"
+            "国家/地区代理已启动" if result.returncode == 0 else "国家/地区代理启动失败"
         )
     except Exception as exc:
-        app.logger.exception("一键启动国家代理失败：%s", code)
+        app.logger.exception("一键启动国家/地区代理失败：%s", code)
         return False, str(exc)
 
 
 def refresh_all_country_gateways():
     if not GATEWAY_HELPER.exists():
-        return False, "国家网关控制程序不存在，请重新部署项目文件"
+        return False, "国家/地区网关控制程序不存在，请重新部署项目文件"
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
@@ -762,7 +762,7 @@ def run_endpoint_transaction(command, country_code, protocol, value=None):
     if command not in ("endpoint-set", "endpoint-state"):
         return False, "入口操作无效"
     if not GATEWAY_HELPER.exists():
-        return False, "国家网关控制程序不存在，请重新安装项目文件"
+        return False, "国家/地区网关控制程序不存在，请重新安装项目文件"
     args = ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), command, code, protocol]
     if value is not None:
         args.append(str(value))
@@ -777,12 +777,12 @@ def run_endpoint_transaction(command, country_code, protocol, value=None):
             "入口事务完成" if result.returncode == 0 else "入口事务失败"
         )
     except Exception as exc:
-        app.logger.exception("国家入口事务执行失败：%s/%s", code, protocol)
+        app.logger.exception("国家/地区入口事务执行失败：%s/%s", code, protocol)
         return False, str(exc)
 
 
 # ============================================================
-# 国家详情数据
+# 国家/地区详情数据
 # ============================================================
 
 def get_country_detail(group_id):
@@ -936,7 +936,7 @@ def delete_country_node(group_id, node_id):
         ).fetchone()
         if selected:
             flash(
-                f"节点 #{node_id} 仍是某个国家当前使用的出口。请先到对应国家/地区详情页取消选择，再删除。",
+                f"节点 #{node_id} 仍是某个国家/地区当前使用的出口。请先到对应国家/地区详情页取消选择，再删除。",
                 "error",
             )
             return redirect(url_for("country_detail", group_id=group_id))
@@ -1018,7 +1018,7 @@ def failed_nodes_page(status):
         )
         message = f"已从 nodes.db 永久删除 {deleted} 条{status_label}。"
         if protected:
-            message += f"另有 {protected} 条仍被国家当前出口选择引用，已保留；请先取消选择再处理。"
+            message += f"另有 {protected} 条仍被国家/地区当前出口选择引用，已保留；请先取消选择再处理。"
         flash(message, "success" if deleted or not protected else "error")
         return redirect(url_for("failed_nodes_page", status=status))
 
@@ -1087,7 +1087,7 @@ def delete_status_node(status, node_id):
         ).fetchone()
         if selected:
             flash(
-                f"节点 #{node_id} 仍被国家当前出口选择引用，请先取消选择再删除。",
+                f"节点 #{node_id} 仍被国家/地区当前出口选择引用，请先取消选择再删除。",
                 "error",
             )
             return redirect(url_for("failed_nodes_page", status=status))
@@ -1327,7 +1327,7 @@ def unselect_country_node(group_id):
     selected_node_id = data["selected_node_id"]
 
     if selected_node_id is None:
-        flash("该国家目前没有选择节点。", "error")
+        flash("该国家/地区目前没有选择节点。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     success, message = run_node_command(
@@ -1523,7 +1523,7 @@ def create_group_from_unclassified(node_id):
 
     endpoint_ok, endpoint_message = run_node_command("endpoint", "init")
     if not endpoint_ok:
-        app.logger.error("初始化国家代理入口失败：%s", endpoint_message)
+        app.logger.error("初始化国家/地区代理入口失败：%s", endpoint_message)
 
     # 创建成功后重新查询分类 ID。
     conn = open_readonly_db()
@@ -1657,11 +1657,11 @@ def activate_country_proxy(group_id):
     code = data["country"]["country_code"]
     success, message = activate_country_gateway(code)
     if success:
-        flash(f"{code} 国家代理已启动。{message}", "success")
-        app.logger.info("一键启动国家代理：group=%s country=%s", group_id, code)
+        flash(f"{code} 国家/地区代理已启动。{message}", "success")
+        app.logger.info("一键启动国家/地区代理：group=%s country=%s", group_id, code)
     else:
-        flash(f"{code} 国家代理启动失败：{message}", "error")
-        app.logger.error("一键启动国家代理失败：%s", message)
+        flash(f"{code} 国家/地区代理启动失败：{message}", "error")
+        app.logger.error("一键启动国家/地区代理失败：%s", message)
     return redirect(url_for("country_detail", group_id=group_id) + "#country-proxy-activation")
 
 
@@ -1672,7 +1672,7 @@ def web_init_country_endpoints(group_id):
         abort(404)
     success, message = run_node_command("endpoint", "init")
     if success:
-        flash("各国家 SOCKS5/HTTP 入口记录已初始化；缺失端口会自动分配。", "success")
+        flash("各国家/地区 SOCKS5/HTTP 入口记录已初始化；缺失端口会自动分配。", "success")
     else:
         flash(f"入口初始化失败：{message}", "error")
     return redirect(url_for("country_detail", group_id=group_id))
@@ -1734,7 +1734,7 @@ def web_generate_proxy_configs():
             "然后执行：sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all。"
         )
         if enabled_count == 0:
-            next_steps = "配置已保存；目前没有已启用的 SOCKS5/HTTP 入口，因此没有尝试刷新或启动国家网关。"
+            next_steps = "配置已保存；目前没有已启用的 SOCKS5/HTTP 入口，因此没有尝试刷新或启动国家/地区网关。"
         flash("代理配置生成成功。" + next_steps, "success")
         app.logger.info("Web 生成代理配置：%s enabled_endpoints=%s", output, enabled_count)
     else:
@@ -2364,13 +2364,13 @@ DASHBOARD_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>多国家代理控制中心 | Multi-Country Proxy Control Center</title>
+<title>多国家/地区代理控制中心 | Multi-Country Proxy Control Center</title>
 """ + STYLE + """
 </head>
 <body>
 
 <header>
-    <h1>多国家代理控制中心</h1>
+    <h1>多国家/地区代理控制中心</h1>
     <p class="brand-subtitle">Multi-Country Proxy Control Center</p>
     <p>节点管理 · 国家/地区出口 · 代理入口与实时监控</p>
 </header>
@@ -2394,9 +2394,9 @@ DASHBOARD_HTML = """
             <ol style="padding-left:22px;margin:0;">
                 <li><strong>导入节点：</strong>进入“添加节点”，粘贴分享链接并提交。相同节点不会重复写入数据库；失败的旧节点会重新进入检测。</li>
                 <li><strong>检测节点：</strong>等待检测任务完成。检测结果和过程记录在“添加节点”页；可重测失败节点或全部节点。</li>
-                <li><strong>建立国家/地区分类：</strong>按检测到的出口国家批量创建分类并归类；无法识别国家的节点保留待处理，可稍后重测或手动归类。</li>
+                <li><strong>建立国家/地区分类：</strong>按检测到的出口国家/地区批量创建分类并归类；无法识别出口国家/地区的节点保留待处理，可稍后重测或手动归类。</li>
                 <li><strong>选择国家/地区出口：</strong>进入国家/地区详情页，为每个国家/地区选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
-                <li><strong>启动国家代理：</strong>进入国家/地区详情页点击“一键启动此国家/地区代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
+                <li><strong>启动国家/地区代理：</strong>进入国家/地区详情页点击“一键启动此国家/地区代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
             </ol>
             <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
@@ -2576,7 +2576,7 @@ DASHBOARD_HTML = """
 
                             {% else %}
                                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    <span class="status warn">出口国家未识别</span>
+                                    <span class="status warn">出口国家/地区未识别</span>
                                     <form method="POST" action="{{ url_for('manually_assign_unclassified_node', node_id=item.id) }}" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <select name="group_id" required>
@@ -2653,7 +2653,7 @@ DASHBOARD_HTML = """
     <section class="section">
         <h2>国家/地区分类管理与节点分布</h2>
         <div style="margin:0 0 12px;">
-            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家/地区，将所有检测成功且尚未归类的节点批量归入对应国家/地区分类？不存在的国家/地区分类会自动创建。');">
+            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家/地区/地区，将所有检测成功且尚未归类的节点批量归入对应国家/地区分类？不存在的国家/地区分类会自动创建。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit">批量创建国家/地区分类并归类成功节点</button>
             </form>
@@ -2714,7 +2714,7 @@ DASHBOARD_HTML = """
                             class="management-note"
                             style="margin-top:6px"
                         >
-                            尚未选择国家
+                            尚未选择国家/地区
                         </div>
 
                         <datalist id="country-options">
@@ -2776,7 +2776,7 @@ DASHBOARD_HTML = """
                     const keyword = input.value.trim().toLowerCase();
 
                     codeInput.value = "";
-                    selected.textContent = "尚未选择国家";
+                    selected.textContent = "尚未选择国家/地区";
 
                     suggestions.innerHTML = "";
 
@@ -2795,7 +2795,7 @@ DASHBOARD_HTML = """
 
                     if (matched.length === 0) {
                         const empty = document.createElement("div");
-                        empty.textContent = "没有找到匹配的国家";
+                        empty.textContent = "没有找到匹配的国家/地区";
                         empty.style.padding = "10px";
                         suggestions.appendChild(empty);
                         suggestions.style.display = "block";
@@ -2869,7 +2869,7 @@ DASHBOARD_HTML = """
                     if (!codeInput.value) {
                         event.preventDefault();
 
-                        selected.textContent = "⚠ 请先从下拉列表中选择一个有效国家，再创建分类。";
+                        selected.textContent = "⚠ 请先从下拉列表中选择一个有效国家/地区，再创建分类。";
                         selected.style.color = "#dc2626";
                         selected.style.fontWeight = "bold";
 
@@ -3029,7 +3029,7 @@ DASHBOARD_HTML = """
                     <button class="danger" type="submit">允许外部设备连接</button>
                 {% endif %}
             </form>
-            <p class="muted" style="margin-top:12px">切换时只会更新已启用国家网关的监听范围，不会重启共享 sing-box。此开关不会自动修改云厂商安全组或 UFW。</p>
+            <p class="muted" style="margin-top:12px">切换时只会更新已启用国家/地区网关的监听范围，不会重启共享 sing-box。此开关不会自动修改云厂商安全组或 UFW。</p>
             <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
@@ -3128,7 +3128,7 @@ FAILED_NODES_HTML = """
             <h2>清理说明</h2>
             <p>当前{{ status_label }}：<strong>{{ nodes|length }}</strong> 条。</p>
             <p>批量删除只处理状态为 <code>{{ status }}</code> 的节点，不会删除其他状态节点、国家/地区分类、代理入口或检测日志。</p>
-            <p>仍被国家当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
+            <p>仍被国家/地区当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
             {% if nodes|length > selected_count %}
             <form method="POST" action="{{ url_for('failed_nodes_page', status=status) }}"
                   onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前出口选择引用的{{ status_label }}吗？此操作无法撤销。');">
@@ -3188,7 +3188,7 @@ FAILED_NODES_HTML = """
 
 
 # ============================================================
-# 国家详情 HTML
+# 国家/地区详情 HTML
 # ============================================================
 
 COUNTRY_HTML = """
@@ -3423,7 +3423,7 @@ COUNTRY_HTML = """
 
     
     <section class="section" id="country-proxy-activation">
-        <h2>国家代理服务</h2>
+        <h2>国家/地区代理服务</h2>
         <div class="form-panel">
             {% if data.selected_node_id %}
                 <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家/地区代理。</p>
@@ -3519,7 +3519,7 @@ COUNTRY_HTML = """
                 </div>
 
                 <p class="management-note">
-                    修改端口或启停状态会自动同步本国家网关；切换出口节点会自动重建全局配置。
+                    修改端口或启停状态会自动同步本国家/地区网关；切换出口节点会自动重建全局配置。
                 </p>
             </div>
             {% endfor %}
@@ -3593,7 +3593,7 @@ COUNTRY_HTML = """
     </section>
 
     <footer>
-        本页面可以管理节点分类、代理入口和本国账号 · 国家代理由一键启动与自动同步维护
+        本页面可以管理节点分类、代理入口和本国账号 · 国家/地区代理由一键启动与自动同步维护
     </footer>
 
 </main>
@@ -4016,7 +4016,7 @@ def country_detail(group_id):
         )
 
     except Exception:
-        app.logger.exception("读取国家详情失败")
+        app.logger.exception("读取国家/地区详情失败")
         abort(500)
 
 
