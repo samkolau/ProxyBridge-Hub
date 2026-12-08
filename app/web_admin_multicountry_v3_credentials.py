@@ -518,7 +518,7 @@ def check_pending_nodes_web():
         conn.close()
     if not count:
         flash("目前没有需要重新检测的节点。", "success")
-        return redirect(url_for("dashboard"))
+        return redirect(url_for("add_nodes_page"))
     success, message = start_pending_node_check_job()
     flash(message, "success" if success else "error")
     app.logger.info("批量节点重新检测请求：count=%s success=%s", count, success)
