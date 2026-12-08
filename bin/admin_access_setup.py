@@ -339,6 +339,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
     SSLEngine on
     SSLCertificateFile "{cert}"
     SSLCertificateKeyFile "{key}"
+    ProxyRequests Off
     ProxyPreserveHost On
     RequestHeader set X-Forwarded-Proto "https"
     RequestHeader set X-Forwarded-Host "{host}"
@@ -473,7 +474,7 @@ def ensure_certbot(is_ip):
     return binary
 
 
-def request_cert(host, email, is_ip, webroot):
+def request_cert(host, email, is_ip, webroot, server):
     binary = ensure_certbot(is_ip)
     version_text = run([binary, "--version"], check=False).stdout
     version = version_text
@@ -483,11 +484,11 @@ def request_cert(host, email, is_ip, webroot):
         if not found or tuple(map(int, found.groups())) < (5, 4, 0):
             raise RuntimeError("IP 证书需要 Certbot 5.4.0 或更新版本（支持 webroot + --ip-address）。当前版本：{}".format(version.strip()))
         args = [binary, "certonly", "--non-interactive", "--agree-tos",
-                "--email", email, "--webroot", "-w", str(webroot),
+                "--email", email, "--no-eff-email", "--webroot", "-w", str(webroot),
                 "--preferred-profile", "shortlived", "--ip-address", host]
     else:
         args = [binary, "certonly", "--non-interactive", "--agree-tos",
-                "--email", email, "--webroot", "-w", str(webroot), "-d", host]
+                "--email", email, "--no-eff-email", "--webroot", "-w", str(webroot), "-d", host]
     result = run(args, check=False)
     if result.returncode:
         raise RuntimeError("证书自动申请失败：\n{}\n请确认域名/IP 指向本机，公网 TCP 80 可访问，且云安全组已放行。".format(result.stdout))
@@ -662,7 +663,7 @@ def main():
                 RELOAD_SERVICES.add("nginx")
                 run(["systemctl", "reload", "nginx"])
             if not pair:
-                pair = request_cert(host, email, is_ip, webroot)
+                pair = request_cert(host, email, is_ip, webroot, server)
             cert, key = map(str, pair)
             # Certbot-managed certificates get an explicit graceful-reload deploy hook.
             if str(cert).startswith("/etc/letsencrypt/"):
