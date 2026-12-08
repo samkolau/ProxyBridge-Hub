@@ -157,7 +157,7 @@ def listener_process(port):
         if f":{port} " in line or line.rstrip().endswith(f":{port}"):
             if "users:((" in line:
                 matches.append(line)
-    return "\\n".join(matches) if matches else None
+    return "\n".join(matches) if matches else None
 
 
 def port_available_for_server(port, server):
@@ -545,7 +545,9 @@ def main():
             config = apache_setup(host, port, cert, key, ACME_ROOT)
             if "apache2" in RELOAD_SERVICES:
                 run(["systemctl", "reload", "apache2"])
-            run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+            timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
+            if timer_result.returncode:
+                raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
             run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
@@ -558,7 +560,7 @@ def main():
     payload = {key: result[key] for key in RESULT_KEYS}
     payload.update({
         "created_paths": [str(path) for path in CREATED_PATHS],
-        "backups": BACKUPS,
+        "backups": {str(path): snapshot for path, snapshot in BACKUPS.items()},
         "enabled_modules": ENABLED_MODULES,
         "enabled_confs": ENABLED_CONFS,
         "reload_services": sorted(RELOAD_SERVICES),
