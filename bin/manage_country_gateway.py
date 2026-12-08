@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import grp
 import ipaddress
 import json
 import os
@@ -635,11 +636,11 @@ def sync_country(country: str) -> None:
 
 
 def sync_all() -> None:
-    uri = DB_PATH.resolve().as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as conn:
-        codes = [str(row[0]).upper() for row in conn.execute(
-            "SELECT country_code FROM country_groups ORDER BY country_code"
-        )]
+    codes = sorted({
+        str(row.get("country_code", "")).upper()
+        for row in load_endpoint_rows()
+        if row.get("country_code")
+    })
     errors = []
     for code in codes:
         try:
