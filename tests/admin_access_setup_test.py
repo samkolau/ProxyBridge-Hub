@@ -43,13 +43,15 @@ class AdminAccessSetupTests(unittest.TestCase):
     def test_certificate_renewal_reload_hook_and_timer_are_configured(self):
         self.assertIn('"/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin"', self.source)
         self.assertIn('systemctl reload {}', self.source)
-        self.assertIn('systemctl", "enable", "--now", "certbot.timer"', self.source)
+        self.assertIn('systemctl", "enable", "--now", CERTBOT_TIMER', self.source)
+        self.assertIn('CERTBOT_TIMER = "certbot.timer"', self.source)
         self.assertIn("Caddy's native ACME client renews certificates automatically", self.source)
 
     def test_existing_web_server_configuration_is_not_overwritten(self):
         self.assertIn("拒绝覆盖已有配置文件", self.source)
         self.assertIn("multicountry-proxy-admin.conf", self.source)
-        self.assertIn("sites-enabled/multicountry-proxy-admin.caddy", self.source)
+        self.assertIn('include_dir / "multicountry-proxy-admin.caddy"', self.source)
+        self.assertIn('Path("/etc/caddy/sites-enabled")', self.source)
         self.assertIn("apache2ctl", self.source)
         self.assertIn('["nginx", "-t"]', self.source)
         self.assertIn('["caddy", "validate"', self.source)
