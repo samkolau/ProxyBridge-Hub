@@ -58,7 +58,7 @@ rollback() {
     elif [[ -d "$PREFIX" ]]; then
       rm -rf "$PREFIX"
     fi
-    for file in /etc/systemd/system/proxy-admin.service /etc/systemd/system/multicountry-singbox.service /etc/systemd/system/multicountry-account-gateway.service "$SUDOERS_FILE" "$APACHE_SITE" "$HELPER" "$MODE_FILE" "$TLS_CERT" "$TLS_KEY"; do
+    for file in /etc/systemd/system/proxy-admin.service /etc/systemd/system/multicountry-singbox.service /etc/systemd/system/multicountry-account-gateway.service /etc/systemd/system/multicountry-gateway@.service /etc/systemd/system/multicountry-gateway.target "$SUDOERS_FILE" "$APACHE_SITE" "$HELPER" "$GATEWAY_HELPER" "$MODE_FILE" "$TLS_CERT" "$TLS_KEY"; do
       saved="$BACKUP_DIR$file"
       if [[ -f "$saved" ]]; then
         mkdir -p "$(dirname "$file")"
