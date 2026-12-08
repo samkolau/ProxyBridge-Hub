@@ -873,6 +873,16 @@ def get_country_detail(group_id):
 
             nodes.append(item)
 
+        profile_rows = conn.execute("""
+            SELECT p.profile_key, p.name, p.node_id, p.enabled,
+                   n.name AS node_name, n.protocol AS node_protocol,
+                   n.exit_ip, n.status AS node_status, n.enabled AS node_enabled
+            FROM upstream_profiles p
+            JOIN nodes n ON n.id=p.node_id
+            WHERE p.group_id=?
+            ORDER BY p.id
+        """, (group_id,)).fetchall()
+
         endpoint_rows = conn.execute("""
             SELECT
                 protocol,
@@ -899,6 +909,8 @@ def get_country_detail(group_id):
             "country_groups": country_groups,
             "nodes": nodes,
             "selected_node_id": selected_node_id,
+            "upstream_profiles": [dict(row) for row in profile_rows],
+            "profile_nodes": [node for node in nodes if node["selectable"]],
             "endpoints": endpoints,
             "node_count": len(nodes),
             "matched_count": matched_count,
@@ -907,6 +919,169 @@ def get_country_detail(group_id):
 
     finally:
         conn.close()
+# ============================================================
+# 国家多上游方案管理
+# ============================================================
+
+def _profile_node_is_selectable(group_id, node_id):
+    conn = open_readonly_db()
+    try:
+        row = conn.execute("""
+            SELECT n.id
+            FROM nodes n
+            JOIN country_groups g ON g.id=?
+            WHERE n.id=? AND n.group_id=g.id
+              AND n.status='active' AND n.enabled=1
+              AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
+              AND n.country_code IS NOT NULL
+              AND UPPER(n.country_code)=UPPER(g.country_code)
+        """, (group_id, node_id)).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def _refresh_after_profile_change(group_id):
+    ok, message = refresh_all_country_gateways()
+    if ok:
+        return True, message
+    return False, message or "上游配置刷新失败"
+
+
+@app.route("/country/<int:group_id>/upstreams/add", methods=["POST"])
+def country_upstream_add(group_id):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+    try:
+        node_id = int(request.form.get("node_id", "0"))
+        name = request.form.get("name", "").strip()
+        if not _profile_node_is_selectable(group_id, node_id):
+            raise ValueError("只能选择检测成功、出口国家与当前国家一致的节点")
+        conn = open_writable_db()
+        try:
+            if not name:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM upstream_profiles WHERE group_id=?",
+                    (group_id,),
+                ).fetchone()[0]
+                name = f"上游{count + 1}"
+            if len(name) > 64:
+                raise ValueError("上游名称不能超过 64 个字符")
+            profile_key = "up-" + secrets.token_hex(12)
+            now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            conn.execute("""
+                INSERT INTO upstream_profiles
+                    (profile_key, group_id, name, node_id, enabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+            """, (profile_key, group_id, name, node_id, now, now))
+            conn.commit()
+        finally:
+            conn.close()
+        ok, message = _refresh_after_profile_change(group_id)
+        if not ok:
+            with open_writable_db() as rollback:
+                rollback.execute("DELETE FROM upstream_profiles WHERE profile_key=?", (profile_key,))
+                rollback.commit()
+            _refresh_after_profile_change(group_id)
+            raise RuntimeError(f"上游已回滚；刷新失败：{message}")
+        flash(f"已添加 {name}，并生成独立 sing-box 出口。{message}", "success")
+    except Exception as exc:
+        flash(f"添加上游失败：{exc}", "error")
+    return redirect(url_for("country_detail", group_id=group_id) + "#country-upstreams")
+
+
+@app.route("/country/<int:group_id>/upstreams/<profile_key>/update", methods=["POST"])
+def country_upstream_update(group_id, profile_key):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+    try:
+        node_id = int(request.form.get("node_id", "0"))
+        name = request.form.get("name", "").strip()
+        if not name or len(name) > 64:
+            raise ValueError("上游名称不能为空，且不能超过 64 个字符")
+        if not _profile_node_is_selectable(group_id, node_id):
+            raise ValueError("只能选择检测成功、出口国家与当前国家一致的节点")
+        conn = open_writable_db()
+        try:
+            old = conn.execute(
+                "SELECT name, node_id FROM upstream_profiles WHERE profile_key=? AND group_id=?",
+                (profile_key, group_id),
+            ).fetchone()
+            if old is None:
+                abort(404)
+            conn.execute("""
+                UPDATE upstream_profiles
+                SET name=?, node_id=?, updated_at=?
+                WHERE profile_key=? AND group_id=?
+            """, (name, node_id, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), profile_key, group_id))
+            conn.commit()
+        finally:
+            conn.close()
+        ok, message = _refresh_after_profile_change(group_id)
+        if not ok:
+            with open_writable_db() as rollback:
+                rollback.execute("""
+                    UPDATE upstream_profiles SET name=?, node_id=?
+                    WHERE profile_key=? AND group_id=?
+                """, (old["name"], old["node_id"], profile_key, group_id))
+                rollback.commit()
+            _refresh_after_profile_change(group_id)
+            raise RuntimeError(f"原上游配置已恢复；刷新失败：{message}")
+        flash(f"上游方案已更新。{message}", "success")
+    except Exception as exc:
+        flash(f"修改上游失败：{exc}", "error")
+    return redirect(url_for("country_detail", group_id=group_id) + "#country-upstreams")
+
+
+@app.route("/country/<int:group_id>/upstreams/<profile_key>/delete", methods=["POST"])
+def country_upstream_delete(group_id, profile_key):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+    try:
+        if profile_key == f"default-{group_id}":
+            raise ValueError("默认上游1不能删除；可以修改它使用的原始节点")
+        conn = open_writable_db()
+        try:
+            old = conn.execute("""
+                SELECT profile_key, group_id, name, node_id, enabled, created_at, updated_at
+                FROM upstream_profiles WHERE profile_key=? AND group_id=?
+            """, (profile_key, group_id)).fetchone()
+            if old is None:
+                abort(404)
+            if ACCOUNT_DB_PATH.exists():
+                gw = _load_gateway_module()
+                gw.init_db(ACCOUNT_DB_PATH)
+                with sqlite3.connect(str(ACCOUNT_DB_PATH)) as account_conn:
+                    bound = account_conn.execute("""
+                        SELECT COUNT(*) FROM accounts
+                        WHERE country_code=? AND upstream_profile_key=?
+                    """, (data["country"]["country_code"], profile_key)).fetchone()[0]
+                if bound:
+                    raise ValueError(f"该上游仍绑定 {bound} 个账号，请先为这些账号更换上游")
+            conn.execute("DELETE FROM upstream_profiles WHERE profile_key=? AND group_id=?", (profile_key, group_id))
+            conn.commit()
+        finally:
+            conn.close()
+        ok, message = _refresh_after_profile_change(group_id)
+        if not ok:
+            with open_writable_db() as rollback:
+                rollback.execute("""
+                    INSERT INTO upstream_profiles
+                        (profile_key, group_id, name, node_id, enabled, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, tuple(old))
+                rollback.commit()
+            _refresh_after_profile_change(group_id)
+            raise RuntimeError(f"原上游配置已恢复；刷新失败：{message}")
+        flash(f"上游方案已删除。{message}", "success")
+    except Exception as exc:
+        flash(f"删除上游失败：{exc}", "error")
+    return redirect(url_for("country_detail", group_id=group_id) + "#country-upstreams")
+
+
 # ============================================================
 # 删除单条节点 / 批量清理检测失败节点
 # ============================================================
@@ -3430,6 +3605,53 @@ COUNTRY_HTML = """
     </section>
 
     
+    <section class="section" id="country-upstreams">
+        <h2>上游线路管理</h2>
+        <p class="management-note">首页仍只显示一个国家。这里的每个上游方案独立选择一条已检测成功且出口国家匹配的原始节点；不同上游可以选择同一条原始节点。</p>
+        <div class="form-panel">
+            <h3>添加上游方案</h3>
+            <form method="POST" action="{{ url_for('country_upstream_add', group_id=data.country.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input name="name" placeholder="上游名称，例如上游4" maxlength="64">
+                <select name="node_id" required>
+                    <option value="">选择检测成功的节点</option>
+                    {% for node in data.profile_nodes %}
+                    <option value="{{ node.id }}">#{{ node.id }} {{ node.name }} · {{ node.protocol|upper }} · {{ node.exit_ip }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" {% if not data.profile_nodes %}disabled{% endif %}>添加上游</button>
+            </form>
+            {% if not data.profile_nodes %}<p class="management-note">当前没有符合条件的可用节点，请先检测节点并归入本国家。</p>{% endif %}
+        </div>
+        {% if data.upstream_profiles %}
+            {% for profile in data.upstream_profiles %}
+            <div class="form-panel" style="margin-top:12px;">
+                <form method="POST" action="{{ url_for('country_upstream_update', group_id=data.country.id, profile_key=profile.profile_key) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input name="name" value="{{ profile.name }}" maxlength="64" required>
+                    <select name="node_id" required>
+                        {% for node in data.profile_nodes %}
+                        <option value="{{ node.id }}" {% if node.id == profile.node_id %}selected{% endif %}>#{{ node.id }} {{ node.name }} · {{ node.protocol|upper }} · {{ node.exit_ip }}</option>
+                        {% endfor %}
+                    </select>
+                    <span class="status {{ 'good' if profile.node_status == 'active' and profile.node_enabled else 'off' }}">{{ profile.node_name }} · {{ profile.node_status }}</span>
+                    <button type="submit">保存上游</button>
+                </form>
+                {% if not profile.profile_key.startswith('default-') %}
+                <form method="POST" action="{{ url_for('country_upstream_delete', group_id=data.country.id, profile_key=profile.profile_key) }}" style="margin-top:8px;" onsubmit="return confirm('确定删除 {{ profile.name }}？绑定账号必须先迁移到其他上游。');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="danger" type="submit">删除此上游</button>
+                </form>
+                {% else %}
+                <p class="management-note">这是默认上游1，旧账号会自动使用它，因此不能删除；可以修改它的节点。</p>
+                {% endif %}
+            </div>
+            {% endfor %}
+        {% else %}
+            <div class="panel empty">尚未配置上游方案。请先选择一个检测成功的节点添加上游。</div>
+        {% endif %}
+    </section>
+
     <section class="section" id="country-proxy-activation">
         <h2>国家/地区代理服务</h2>
         <div class="form-panel">
@@ -3554,7 +3776,12 @@ COUNTRY_HTML = """
                 <input name="username" placeholder="用户名" maxlength="255" required>
                 <input name="password" type="password" placeholder="密码" maxlength="255" required autocomplete="new-password">
                 <input name="note" placeholder="备注" maxlength="500">
-                <button type="submit">创建账号</button>
+                <select name="upstream_profile_key" required>
+                    {% for profile in data.upstream_profiles if profile.enabled %}
+                    <option value="{{ profile.profile_key }}">{{ profile.name }} · {{ profile.node_name }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" {% if not data.upstream_profiles %}disabled{% endif %}>创建账号</button>
             </form>
         </div>
         <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
@@ -3580,9 +3807,20 @@ COUNTRY_HTML = """
             <h3>账号列表</h3>
             {% if data.account_rows %}
             <table style="width:100%;border-collapse:collapse;min-width:1100px;">
-                <thead><tr><th>ID</th><th>协议</th><th>用户名</th><th>状态</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>备注</th><th>操作</th></tr></thead>
+                <thead><tr><th>ID</th><th>协议</th><th>用户名</th><th>上游方案</th><th>状态</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>备注</th><th>操作</th></tr></thead>
                 <tbody>{% for a in data.account_rows %}<tr>
                     <td>{{ a.id }}</td><td>{{ a.protocol|upper }}</td><td>{{ a.username }}</td>
+                    <td>
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='upstream') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <select name="upstream_profile_key">
+                                {% for profile in data.upstream_profiles if profile.enabled %}
+                                <option value="{{ profile.profile_key }}" {% if profile.profile_key == (a.upstream_profile_key or 'default-' ~ data.country.id|string) %}selected{% endif %}>{{ profile.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit">切换</button>
+                        </form>
+                    </td>
                     <td>{{ '启用' if a.enabled else '停用' }}</td><td>{{ a.active_connections }}</td>
                     <td>{{ a.upload_rate|filesizeformat }}/s</td><td>{{ a.download_rate|filesizeformat }}/s</td>
                     <td>{{ a.bytes_up|filesizeformat }}</td><td>{{ a.bytes_down|filesizeformat }}</td><td>{{ a.note }}</td>
@@ -4002,14 +4240,20 @@ def country_detail(group_id):
             if endpoint.get("listen_port"):
                 endpoint["listen_host"] = actual_bind
 
+        profile_names = {p["profile_key"]: p["name"] for p in data["upstream_profiles"]}
+        default_profile_key = f"default-{data['country']['id']}"
+        default_profile_name = profile_names.get(default_profile_key, "未分配")
         data["account_rows"] = []
         if ACCOUNT_DB_PATH.exists():
             gw = _load_gateway_module()
             gw.init_db(ACCOUNT_DB_PATH)
             data["account_rows"] = [
-                row for row in gw.list_accounts(ACCOUNT_DB_PATH)
+                dict(row) for row in gw.list_accounts(ACCOUNT_DB_PATH)
                 if row["country_code"] == data["country"]["country_code"]
             ]
+            for account in data["account_rows"]:
+                key = account.get("upstream_profile_key") or default_profile_key
+                account["upstream_profile_name"] = profile_names.get(key, default_profile_name)
 
         access_mode = _read_access_mode()
         proxy_examples = _get_country_proxy_examples(data["country"]["country_code"], data.get("endpoints", []), access_mode)
@@ -4189,7 +4433,23 @@ def country_account_add(group_id):
     try:
         gw = _load_gateway_module()
         gw.init_db(ACCOUNT_DB_PATH)
-        gw.add_account(ACCOUNT_DB_PATH, country["country_code"], protocol, username, password, note)
+        profile_key = request.form.get("upstream_profile_key", "").strip()
+        if not profile_key:
+            profile_key = f"default-{country['id']}"
+        profile_conn = open_readonly_db()
+        try:
+            profile_ok = profile_conn.execute("""
+                SELECT 1 FROM upstream_profiles
+                WHERE profile_key=? AND group_id=? AND enabled=1
+            """, (profile_key, country["id"])).fetchone()
+        finally:
+            profile_conn.close()
+        if profile_ok is None:
+            raise ValueError("请选择本国家已启用的上游方案")
+        gw.add_account(
+            ACCOUNT_DB_PATH, country["country_code"], protocol, username, password, note,
+            upstream_profile_key=profile_key,
+        )
         token = _store_one_time_credentials({
             "country_name": country["name"], "country_code": country["country_code"],
             "protocol": protocol, "username": username, "password": password,
@@ -4252,6 +4512,19 @@ def country_account_action(group_id, account_id, action):
             ok = gw.update_account_password(ACCOUNT_DB_PATH, account_id, generated_password)
         elif action == "note":
             ok = gw.update_account_note(ACCOUNT_DB_PATH, account_id, request.form.get("note", ""))
+        elif action == "upstream":
+            profile_key = request.form.get("upstream_profile_key", "").strip()
+            profile_conn = open_readonly_db()
+            try:
+                valid_profile = profile_conn.execute("""
+                    SELECT 1 FROM upstream_profiles
+                    WHERE profile_key=? AND group_id=? AND enabled=1
+                """, (profile_key, country["id"])).fetchone()
+            finally:
+                profile_conn.close()
+            if valid_profile is None:
+                raise ValueError("请选择本国家已启用的上游方案")
+            ok = gw.set_account_upstream_profile(ACCOUNT_DB_PATH, account_id, profile_key)
         elif action == "delete":
             ok = gw.delete_account(ACCOUNT_DB_PATH, account_id)
         else:

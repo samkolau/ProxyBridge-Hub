@@ -1926,6 +1926,8 @@ def read_active_country_profiles(db_path):
 
 def build_country_entrypoints(args):
     """Generate private sing-box SOCKS inbounds plus per-country profile mapping."""
+    schema_conn = connect_db(args.db)
+    schema_conn.close()
     countries, status_counts, invalid_count = read_active_country_profiles(args.db)
     if not countries:
         raise RuntimeError("没有可用的手动选择节点，未生成入口配置。")
