@@ -142,19 +142,19 @@ def enable_apache_conf(name):
 
 
 def rollback():
+    if "apache2" in RELOAD_SERVICES:
+        for name in reversed(ENABLED_CONFS):
+            run(["a2disconf", name], check=False)
+        for module in reversed(ENABLED_MODULES):
+            run(["a2dismod", module], check=False)
+    for path, snapshot in BACKUPS.items():
+        path.write_text(snapshot, encoding="utf-8")
+    for path in reversed(CREATED_PATHS):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
     for service in sorted(RELOAD_SERVICES):
-        if service == "apache2":
-            for name in reversed(ENABLED_CONFS):
-                run(["a2disconf", name], check=False)
-            for module in reversed(ENABLED_MODULES):
-                run(["a2dismod", module], check=False)
-        for path, snapshot in BACKUPS.items():
-            path.write_text(snapshot, encoding="utf-8")
-        for path in reversed(CREATED_PATHS):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
         run(["systemctl", "reload", service], check=False)
 
 
@@ -171,7 +171,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 </Directory>
 """.format(webroot=webroot)
     if port != 443:
-        content += "Listen {}\\n".format(port)
+        content += "Listen {}\n".format(port)
     content += """
 <VirtualHost *:{port}>
     ServerName {host}
@@ -185,6 +185,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 </VirtualHost>
 """.format(port=port, host=host, cert=cert, key=key, backend=ADMIN_PORT)
     write_new(conf, content)
+    RELOAD_SERVICES.add("apache2")
     for module in ("ssl", "proxy", "proxy_http", "headers"):
         enable_apache_module(module)
     enable_apache_conf("multicountry-proxy-admin")
@@ -309,14 +310,13 @@ def rollback_from_result(path):
         except FileNotFoundError:
             pass
     if data.get("certbot_timer_was_enabled") is False:
-        run(["systemctl", "disable", "certbot.timer"], check=False)
+        run(["systemctl", "disable", "--now", "certbot.timer"], check=False)
     for service in data.get("reload_services", []):
         run(["systemctl", "reload", service], check=False)
 
 
 def main():
     global TIMER_WAS_ENABLED
-    parser = argparse.ArgumentParser()
     parser = argparse.ArgumentParser()
     parser.add_argument("--admin-port", type=int)
     parser.add_argument("--result-file")
