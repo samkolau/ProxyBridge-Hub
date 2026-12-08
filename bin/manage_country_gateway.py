@@ -733,8 +733,13 @@ def sync_all() -> None:
 
 
 def refresh_all() -> None:
-    migrate_legacy_gateway()
     generate_global_config()
+    legacy_active = run_systemctl(
+        "is-active", "--quiet", "multicountry-account-gateway.service"
+    ).returncode == 0
+    if legacy_active:
+        print("全局配置已自动更新；旧版统一网关仍在运行，未擅自中断它。点击国家详情页“一键启动”时才执行迁移。")
+        return
     active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
     if active:
         result = run_systemctl("restart", "multicountry-singbox.service")

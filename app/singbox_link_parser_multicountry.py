@@ -1605,18 +1605,15 @@ def init_proxy_endpoints(args):
 
         def allocate_port(preferred=None):
             nonlocal next_port
-            candidates = []
             if preferred:
-                candidates.append(int(preferred))
+                candidate = int(preferred)
+                if candidate not in used and 1024 <= candidate <= 65535 and port_is_free(candidate):
+                    used.add(candidate)
+                    return candidate
             while next_port <= 65535:
-                candidates.append(next_port)
+                candidate = next_port
                 next_port += 1
-                if len(candidates) > 65536:
-                    break
-            for candidate in candidates:
-                if candidate in used or not 1024 <= candidate <= 65535:
-                    continue
-                if not port_is_free(candidate):
+                if candidate in used or not port_is_free(candidate):
                     continue
                 used.add(candidate)
                 return candidate
