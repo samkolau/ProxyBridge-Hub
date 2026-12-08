@@ -10,7 +10,8 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - The dashboard's country detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all countries to one mode; individual countries can subsequently run both modes simultaneously.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
-- The Web admin service listens only on `127.0.0.1` at the management port selected during installation (default `50100`). The installer checks that port before making system changes. It does not configure, reload, or otherwise modify Apache; use an SSH tunnel to access the dashboard, or configure a reverse proxy separately after reviewing your existing web-server configuration.
+- The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
+- HTTPS setup detects reusable certificates, verifies their hostname/IP SAN, expiry and matching private key, and otherwise requests a certificate. Apache/Nginx use Certbot HTTP-01 webroot validation; Caddy uses its native ACME client. Renewal is automated and only the selected proxy is gracefully reloaded after a Certbot renewal.
 - The installer does not enable UFW or change cloud firewall rules.
 
 ## Requirements
@@ -32,19 +33,16 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 
 1. Extract the release archive on the Ubuntu server.
 2. Run `sudo bash install.sh`.
-3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite any of them.
-4. Choose the initial access mode (`1` for internal or `2` for public; Enter defaults to internal), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin loopback port (default `50100`). Both proxy ranges are checked for availability and overlap with the admin port.
-5. On first installation, set the Web administrator password when prompted (at least 12 characters).
-6. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
-7. After reviewing the installed unit files, start the Web admin service explicitly:
-   `sudo systemctl enable --now multicountry-proxy-admin.service`
-8. Access the dashboard through an SSH tunnel. From your local computer, run:
-   `ssh -L <admin-port>:127.0.0.1:<admin-port> <VPS-user>@<VPS-address>`
-   Replace `<admin-port>` with the port selected during installation, then open `http://127.0.0.1:<admin-port>/` in your browser. The installer prints this root dashboard URL (not `/admin/`). The systemd unit waits for the unauthenticated local `/healthz` readiness check before `systemctl start` reports success. The legacy `/admin/` path is also accepted and redirects to the dashboard.
+3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite them.
+4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin backend port (default `50100`).
+5. Set the Web administrator password when prompted (at least 12 characters).
+6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multicountry-proxy-admin.service`.
+7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
+8. Open the exact dashboard URL printed at the end of installation. In loopback-only mode, use the printed SSH tunnel command.
 
-The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target system file already exists, it exits without overwriting it. It does not configure or reload Apache, does not change firewall rules, and does not enable, start, stop, or restart any service. It runs `systemctl daemon-reload` only to register the newly installed unit definitions. If installation fails, it removes only files and directories created during that run; it does not restore or modify pre-existing files, and it does not signal running services.
+The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target application/system file already exists, it exits without overwriting it. It does not change UFW or cloud security-group rules. It may add one dedicated, uniquely named reverse-proxy configuration and gracefully reload only the selected existing Apache/Nginx/Caddy service after validating the configuration. It enables/starts only the new Web admin service; it does not start sing-box or any country gateway. If installation fails, it rolls back its own new proxy files, restores any Caddyfile import line it added, disables only Apache modules/configs it enabled itself, and removes the new admin service. Existing websites and unrelated services are not intentionally modified.
 
-The Web admin service is bound to loopback. Do not expose the selected admin port directly to the Internet. If you want to use Apache or another reverse proxy, configure that separately after checking for conflicts with your existing sites and listeners.
+The Web admin backend port must not be opened publicly. In HTTPS reverse-proxy modes, only the selected public HTTPS listener is exposed; Gunicorn remains on loopback. In public HTTP mode Gunicorn binds to all IPv4 interfaces and the selected port must be opened by the operator. The installer never changes host or cloud firewall rules.
 
 ## Existing installation: startup and privilege verification
 
@@ -130,212 +128,38 @@ bash -n install.sh
 The smoke and transaction tests use temporary databases, local test sockets, `example.invalid`, and documentation-only IP addresses. They do not contact real proxy nodes or invoke systemd. The installer syntax check does not execute the installer.
 
 
-## Web dashboard access: choose the deployment mode that fits your server
+## Web dashboard access: four installation modes
 
-The Web dashboard is a separate management interface. It is **not** the SOCKS5 / HTTP proxy endpoint. The dashboard is served by Gunicorn directly; it does not require a Flask development server on port 5000.
+The dashboard is separate from the SOCKS5/HTTP proxy endpoints. It is served by Gunicorn; port `5000` is not used. The default backend port is `50100`, and it can be changed during installation.
 
-### Fixed security and port model
+### Mode 1 — Public HTTP direct
 
-- Gunicorn binds to `127.0.0.1:<ADMIN_PORT>` only. The default installation port is `50100`; an installer-selected port is saved in the installed systemd unit.
-- The admin port is an internal backend port. It should not be opened to the public Internet in UFW, a cloud security group, or a router.
-- Apache (or another reverse proxy) is optional. When used, it accepts browser traffic on ports 80/443 and forwards it to the loopback Gunicorn listener. This is one application process behind one optional web front end, **not** a second Flask/Gunicorn instance.
-- Port `5000` is not part of this deployment and does not need to be opened or started.
-- The proxy gateway ports (default starting range `21001+`) are separate from the dashboard port. Do not confuse proxy-client ports with the admin web port.
+Gunicorn listens on `0.0.0.0:<ADMIN_PORT>`. The installer requires the operator to type `YES` after displaying a warning. HTTP does **not** encrypt the administrator password, session cookie, or dashboard traffic. Use this only temporarily or on a network you fully trust. Open only the selected admin port in the firewall.
 
-Choose one of the following access methods.
+### Mode 2 — Domain HTTPS reverse proxy
 
-### Option A — IP address only: SSH tunnel (recommended)
+Enter a domain or subdomain that resolves to this VPS, such as `admin.example.com`, and a contact email. The email is for certificate expiry, renewal-failure, and certificate-security notices; it is **not** the dashboard login name. It may be any valid mailbox that can reach the domain owner/operator.
 
-Use this when the VPS has no domain name, when you do not control DNS, or when you want the dashboard private by default. No Apache, public HTTPS certificate, or extra public admin port is required.
+The installer detects installed Apache, Nginx, and Caddy services and lets the operator choose the front end. It searches existing Let's Encrypt certificates and certificates referenced by installed proxy configurations, then verifies the requested hostname, expiry, and matching private key. If a reusable certificate is not found, Apache/Nginx use Certbot HTTP-01 webroot validation; Caddy uses its native ACME client and manages its own renewal.
 
-1. Install the project and choose the admin port during installation (default `50100`).
-2. Make sure the admin service is running:
-   `sudo systemctl enable --now multicountry-proxy-admin.service`
-3. On your own computer, open an SSH tunnel. Replace the placeholders with the port selected during installation and your VPS login details:
+For Apache/Nginx, HTTP-01 validation requires inbound TCP port 80 to reach the VPS, even when the public HTTPS listener uses a custom port such as 8443. For Caddy, automatic certificate validation likewise needs the relevant ACME challenge path reachable (normally port 80 and/or 443). If port 80 cannot be made reachable, this installer version does not silently downgrade to HTTP or claim DNS-01 support; certificate setup fails and its own new configuration is rolled back.
 
-   ```bash
-   ssh -N -L 50100:127.0.0.1:50100 <VPS_USER>@<VPS_IP>
-   ```
+### Mode 3 — Public IP HTTPS reverse proxy
 
-   If you selected another admin port, replace both occurrences of `50100` with that port. Keep this SSH session open while using the dashboard.
-4. Open `http://127.0.0.1:50100/` in your local browser. The browser connects to your own computer; SSH carries the connection securely to the VPS loopback listener.
-5. Close the SSH session when you finish. The dashboard is then no longer reachable through that tunnel.
+Enter a globally routable public IP address and contact email. Private/reserved IP addresses cannot receive publicly trusted certificates. Let's Encrypt IP certificates require the `shortlived` profile and are valid for 160 hours (about 6 days). This mode uses Certbot 5.4+ with HTTP-01 webroot validation and the `--ip-address` option. It requires public TCP port 80 for initial issuance and every renewal. The renewal timer runs automatically and a deploy hook gracefully reloads the selected Apache/Nginx service after renewal.
 
-If local port 50100 is already occupied on your computer, choose another local-side port. For example, `ssh -N -L 18843:127.0.0.1:50100 <VPS_USER>@<VPS_IP>` and browse to `http://127.0.0.1:18843/`. The remote port remains the actual admin port.
+Caddy is not selected for automatic IP-certificate issuance unless a matching valid certificate is already available; the installer does not assume its ACME client supports Let's Encrypt's IP short-lived profile.
 
-**Do not** browse to `http://<VPS_IP>:50100/` from the Internet or open the admin port in a firewall. The service is intentionally bound to loopback.
+### Mode 4 — Loopback only (SSH tunnel)
 
-### Option B — Domain name + HTTPS with Apache (recommended for convenient browser access)
+Gunicorn listens only on `127.0.0.1:<ADMIN_PORT>`. No public dashboard listener or certificate is created. Use the printed SSH command from your local computer, then open the local URL printed by the installer. This is the private default.
 
-Use this when you own a domain or subdomain and want to open the dashboard directly as `https://admin.example.com/`. Apache terminates HTTPS on port 443 and reverse-proxies requests to the existing Gunicorn listener on `127.0.0.1:<ADMIN_PORT>`.
+### Reverse proxy and port safety
 
-#### Before configuring Apache
+- Apache/Nginx/Caddy are detected; the installer does not overwrite existing site files. It creates a dedicated project-named configuration, validates it, then gracefully reloads only the selected proxy.
+- The public HTTPS port is configurable; it does not have to be 443. Browsers need the explicit port in the URL when it is nonstandard.
+- The backend Gunicorn port remains private in reverse-proxy modes. Do not open it in UFW, cloud security groups, or routers.
+- The installer does not modify UFW or cloud security groups. Open the chosen public HTTPS port and, for HTTP-01 certificate issuance/renewal, TCP 80.
+- Existing manually managed certificates retain their original renewal mechanism. The installer enables Certbot renewal for Certbot-managed certificates and uses Caddy's native renewal for automatically managed Caddy certificates.
+- If the installer cannot verify or configure a valid certificate, it stops rather than silently exposing the dashboard over HTTP.
 
-1. Create a DNS `A` record for the chosen hostname pointing to the VPS public IPv4 address. If using IPv6, ensure the `AAAA` record also points to a working IPv6 service; remove stale records.
-2. Wait for DNS propagation and verify that the hostname resolves to this VPS.
-3. Confirm that inbound TCP 80 and 443 are allowed by the provider firewall/security group and the host firewall, if one is active. Do not open the admin backend port.
-4. Check existing Apache sites and listeners before changing anything:
-
-   ```bash
-   sudo ss -lntp | grep -E ':(80|443)\b' || true
-   sudo apachectl -S
-   sudo ls -l /etc/apache2/sites-enabled/
-   sudo grep -RInE 'ServerName|ServerAlias|ProxyPass|<VirtualHost' /etc/apache2/sites-enabled/ /etc/apache2/conf-enabled/ 2>/dev/null
-   ```
-
-5. If Apache is already serving other websites, **do not replace or disable their virtual-host files**. Add a new hostname-specific site file. If ports 80/443 are already owned by another web server, do not start a second listener; configure the existing front end instead.
-
-#### Ubuntu / Debian: enable the required Apache modules
-
-If Apache is already installed, enable the proxy, HTTP proxy, headers, and TLS modules:
-
-```bash
-sudo a2enmod proxy proxy_http headers ssl
-sudo apachectl configtest
-```
-
-If Apache is not installed and this VPS is intended to use Apache, install it first:
-
-```bash
-sudo apt update
-sudo apt install apache2
-sudo a2enmod proxy proxy_http headers ssl
-```
-
-Do not install Apache just to use the project. SSH tunneling (Option A) works without it.
-
-#### Create a dedicated HTTP virtual host
-
-Replace `admin.example.com` with your hostname and `50100` with the admin port selected at installation. Create a new file; do not overwrite `000-default.conf` or another site's configuration:
-
-```bash
-sudo nano /etc/apache2/sites-available/multicountry-proxy-admin.conf
-```
-
-Use this configuration:
-
-```apache
-<VirtualHost *:80>
-    ServerName admin.example.com
-
-    ProxyRequests Off
-    ProxyPreserveHost On
-    ProxyPass        / http://127.0.0.1:50100/
-    ProxyPassReverse / http://127.0.0.1:50100/
-
-    ErrorLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-error.log
-    CustomLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-access.log combined
-</VirtualHost>
-```
-
-Enable only the new site and validate the complete Apache configuration:
-
-```bash
-sudo a2ensite multicountry-proxy-admin.conf
-sudo apachectl configtest
-```
-
-Only if the syntax check reports `Syntax OK`, reload Apache gracefully:
-
-```bash
-sudo systemctl reload apache2
-```
-
-At this point, the HTTP hostname should route to the dashboard. Do not leave the dashboard exposed over plain HTTP for normal use; continue with certificate setup below.
-
-#### Obtain and enable a Let's Encrypt certificate
-
-Install the Apache Certbot integration if it is not already installed:
-
-```bash
-sudo apt install certbot python3-certbot-apache
-```
-
-Request and install a certificate for the hostname:
-
-```bash
-sudo certbot --apache -d admin.example.com
-```
-
-Follow Certbot's prompts and select the HTTPS redirect option when offered. Certbot may create or adjust the SSL virtual-host configuration for this hostname. Review the resulting files; do not replace unrelated sites.
-
-Validate and reload:
-
-```bash
-sudo apachectl configtest
-sudo systemctl reload apache2
-sudo ss -lntp | grep -E ':(80|443)\b' || true
-```
-
-Then visit `https://admin.example.com/`. Confirm that the browser shows a valid certificate and that login works.
-
-Check automatic renewal:
-
-```bash
-sudo certbot renew --dry-run
-sudo systemctl list-timers | grep -i certbot || true
-```
-
-The certificate must renew before expiry. Keep ports 80/443 reachable as required by the selected ACME challenge method.
-
-#### Apache reverse-proxy notes
-
-- Apache listens publicly on 80/443; Gunicorn remains on `127.0.0.1:<ADMIN_PORT>`. Do not change Gunicorn to `0.0.0.0`.
-- Do not add `Listen 18443` or expose 18443 just because another deployment uses that number. Use the actual admin port shown by `systemctl cat multicountry-proxy-admin.service` and `ss -lntp`.
-- Do not create a second Gunicorn process or a second Flask server on port 5000.
-- `ProxyRequests Off` is intentional: this is a reverse proxy for one fixed backend, not an open forward proxy. Apache's `ProxyPass` / `ProxyPassReverse` directives provide the reverse-proxy mapping. See the [Apache mod_proxy documentation](https://httpd.apache.org/docs/2.4/mod/mod_proxy.html).
-- If the dashboard is behind a URL prefix instead of its own hostname, do not assume that changing `ProxyPass` alone is sufficient. The application must also support that URL prefix. A dedicated hostname mapped at `/` is the recommended configuration.
-- If Apache already has a default site or serves other domains, keep those sites intact. Add a separate `ServerName` virtual host and test with `apachectl configtest` before every reload.
-- If port 443 is already used by another web server or load balancer, configure that existing TLS endpoint to proxy to `127.0.0.1:<ADMIN_PORT>`; do not make Apache compete for the same port.
-
-### Option C — Domain name, but no Apache
-
-A domain name alone does not provide HTTPS. You can still use the SSH tunnel method (Option A) and use the domain name instead of the IP in the SSH command:
-
-```bash
-ssh -N -L 50100:127.0.0.1:50100 <VPS_USER>@admin.example.com
-```
-
-Then browse to `http://127.0.0.1:50100/`.
-
-If you want direct browser access without SSH, deploy a maintained HTTPS reverse proxy or load balancer (for example, an existing Caddy, HAProxy, or provider-managed TLS endpoint) and forward only to `127.0.0.1:<ADMIN_PORT>`. Follow that product's TLS, access-control, and upgrade guidance. Do not expose the plain HTTP Gunicorn port.
-
-### Option D — Public access by IP address only
-
-A public IP address does not automatically provide a trusted HTTPS certificate. The recommended method remains SSH tunneling (Option A).
-
-If you operate a private CA or have a publicly trusted certificate valid for the IP address, you may terminate TLS at a properly configured reverse proxy and forward to the loopback admin port. Otherwise, a self-signed certificate will trigger browser trust warnings and requires deliberate client-side trust configuration. Do not solve this by exposing the admin backend over plain HTTP.
-
-### Troubleshooting and verification
-
-Run these checks on the VPS. Substitute the actual admin port:
-
-```bash
-sudo systemctl status multicountry-proxy-admin.service --no-pager
-sudo ss -lntp | grep -E ':(50100)\b' || true
-curl -I http://127.0.0.1:50100/healthz
-sudo apachectl -S
-sudo apachectl configtest
-```
-
-Expected architecture:
-
-```text
-Browser
-  |
-  | HTTPS :443 (domain + Apache mode)
-  v
-Apache TLS virtual host
-  |
-  | HTTP over loopback
-  v
-Gunicorn / Web dashboard
-127.0.0.1:<ADMIN_PORT>
-
-SSH tunnel mode:
-Local browser -> 127.0.0.1:<LOCAL_PORT>
-             -> encrypted SSH tunnel
-             -> VPS 127.0.0.1:<ADMIN_PORT>
-```
-
-The dashboard login still applies in every mode. HTTPS protects credentials and browser traffic in transit; it does not replace the dashboard's authentication. For an Internet-facing management page, also use a strong unique administrator password, keep the OS and Apache patched, and consider an IP allowlist or VPN restriction where practical.
