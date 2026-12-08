@@ -1894,6 +1894,14 @@ header p {
     font-size: 13px;
 }
 
+header p.brand-subtitle {
+    margin-top: 5px;
+    color: #e0e9f5;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1.1px;
+}
+
 main {
     max-width: 1450px;
     margin: 25px auto;
