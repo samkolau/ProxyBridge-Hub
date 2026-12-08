@@ -1250,7 +1250,13 @@ def web_set_endpoint_port(group_id, protocol):
                     "--country", data["country"]["country_code"],
                     "--protocol", protocol, "--port", old_port,
                 )
-                sync_country_gateway(data["country"]["country_code"])
+            else:
+                run_node_command(
+                    "endpoint", "clear",
+                    "--country", data["country"]["country_code"],
+                    "--protocol", protocol,
+                )
+            sync_country_gateway(data["country"]["country_code"])
             flash(f"入口端口更新未能生效，已尝试恢复原设置：{sync_message}", "error")
         else:
             flash(f"{protocol.upper()} 入口端口已设置为 {port}。{sync_message}", "success")
