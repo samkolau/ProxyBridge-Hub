@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 PREFIX = Path("/opt/multicountry-proxy")
 DB_PATH = PREFIX / "data" / "nodes.db"
@@ -282,6 +283,7 @@ def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
 
 
 def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
+    """Wait for newly started gateway sockets before declaring activation failed."""
     code = normalize_country(country)
     service = f"{SERVICE_PREFIX}{code}.service"
     active = run_systemctl("is-active", "--quiet", service).returncode == 0
@@ -291,17 +293,30 @@ def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
         return
     if not active:
         raise RuntimeError(f"{code} 配置有启用入口，但国家网关未处于 active 状态")
+
+    # systemctl start for Type=simple returns once the process is spawned,
+    # not necessarily after its TCP listeners have finished binding.
+    # Retry briefly to avoid rolling back a healthy gateway during startup.
     for endpoint in endpoints:
         host = str(endpoint["listen_host"])
         port = int(endpoint["listen_port"])
         connect_host = "127.0.0.1" if host == "0.0.0.0" else host
-        try:
-            with socket.create_connection((connect_host, port), timeout=2):
-                pass
-        except OSError as exc:
+        deadline = time.monotonic() + 8.0
+        last_error: OSError | None = None
+        while time.monotonic() < deadline:
+            if run_systemctl("is-active", "--quiet", service).returncode != 0:
+                raise RuntimeError(f"{code} 网关在监听检查期间退出")
+            try:
+                with socket.create_connection((connect_host, port), timeout=1):
+                    last_error = None
+                    break
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.1)
+        if last_error is not None:
             raise RuntimeError(
-                f"{code} 网关虽已 active，但 {host}:{port} 未能建立 TCP 连接：{exc}"
-            ) from exc
+                f"{code} 网关虽已 active，但 {host}:{port} 等待 8 秒后仍未能建立 TCP 连接：{last_error}"
+            ) from last_error
 
 
 def restore_country_service_state(
