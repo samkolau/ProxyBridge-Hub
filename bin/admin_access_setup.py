@@ -146,6 +146,8 @@ def certbot_lineage_renewable(cert):
     content = certbot_renewal_config(cert)
     if "authenticator = manual" in content and "manual_auth_hook" not in content:
         return False
+    if "authenticator = standalone" in content and ("pre_hook" not in content or "post_hook" not in content):
+        return False
     return "authenticator =" in content
 
 
