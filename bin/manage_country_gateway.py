@@ -119,14 +119,14 @@ def run_systemctl(*args: str) -> subprocess.CompletedProcess:
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
-    old = {
-        (str(item.get("listen_host", "")), int(item.get("listen_port", 0)))
+    old_ports = {
+        int(item.get("listen_port", 0))
         for item in (previous or {}).get("endpoints", [])
     }
     for item in endpoints:
         host = str(item["listen_host"])
         port = int(item["listen_port"])
-        if (host, port) in old:
+        if port in old_ports:
             continue
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
