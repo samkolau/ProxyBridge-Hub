@@ -27,7 +27,7 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 1
 fi
 
-for command_name in python3 systemctl visudo runuser install cp mktemp rm sed; do
+for command_name in python3 systemctl visudo runuser install cp mktemp rm sed curl; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "缺少必要命令：$command_name" >&2
     exit 1
@@ -266,6 +266,57 @@ install -o multicountry -g multicountry -m 0600 "$ROOT/data/nodes.txt.example" "
 
 python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install --disable-pip-version-check -r "$PREFIX/requirements.txt"
+
+# Prefer the latest P3TERX GeoLite2 Country release. If GitHub is unavailable
+# or the downloaded MMDB is invalid, use the copy bundled in data/.
+GEOIP_TARGET="$PREFIX/data/GeoLite2-Country.mmdb"
+GEOIP_BUNDLED="$ROOT/data/GeoLite2-Country.mmdb"
+GEOIP_STAGE="$(mktemp -d)"
+GEOIP_STAGE_FILE="$GEOIP_STAGE/GeoLite2-Country.mmdb"
+GEOIP_SOURCE=""
+
+validate_geoip_mmdb() {
+  local candidate="$1"
+  [[ -s "$candidate" ]] || return 1
+  runuser -u multicountry -- "$PREFIX/venv/bin/python" - "$candidate" <<'PY'
+import sys
+import maxminddb
+reader = maxminddb.open_database(sys.argv[1])
+reader.get("8.8.8.8")
+reader.close()
+PY
+}
+
+echo
+echo "正在准备 GeoLite2 Country 数据库……"
+if curl --fail --location --silent --show-error --connect-timeout 10 --max-time 120 --retry 2 \
+  "https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-Country.mmdb" \
+  -o "$GEOIP_STAGE_FILE" && validate_geoip_mmdb "$GEOIP_STAGE_FILE"; then
+  GEOIP_SOURCE="P3TERX 最新 Release"
+else
+  rm -f "$GEOIP_STAGE_FILE"
+  if curl --fail --location --silent --show-error --connect-timeout 10 --max-time 120 --retry 1 \
+    "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb" \
+    -o "$GEOIP_STAGE_FILE" && validate_geoip_mmdb "$GEOIP_STAGE_FILE"; then
+    GEOIP_SOURCE="P3TERX download 分支"
+  fi
+fi
+
+if [[ -z "$GEOIP_SOURCE" ]]; then
+  if [[ -s "$GEOIP_BUNDLED" ]] && validate_geoip_mmdb "$GEOIP_BUNDLED"; then
+    install -m 0640 "$GEOIP_BUNDLED" "$GEOIP_STAGE_FILE"
+    GEOIP_SOURCE="项目内置备用数据库"
+  else
+    rm -rf -- "$GEOIP_STAGE"
+    echo "错误：P3TERX 最新数据库不可用，项目内置备用数据库也不存在或无效。" >&2
+    echo "请检查安装包是否包含 data/GeoLite2-Country.mmdb。" >&2
+    exit 1
+  fi
+fi
+
+install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"
+rm -rf -- "$GEOIP_STAGE"
+echo "GeoIP 数据库已安装：$GEOIP_TARGET（来源：$GEOIP_SOURCE）"
 
 printf '{"start_port": %s}\n' "$PROXY_START_PORT" > "$PREFIX/config/endpoint-port-settings.json"
 chown multicountry:multicountry "$PREFIX/config/endpoint-port-settings.json"
