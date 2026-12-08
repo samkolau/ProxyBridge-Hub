@@ -2459,25 +2459,27 @@ DASHBOARD_HTML = """
                     <tr>
                         <th>检测状态</th>
                         <th>节点数量</th>
+                        <th>操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for item in data.status_counts %}
                     <tr>
                         <td>
-                            {% if item.status in ('active', 'failed') %}
-                                <a href="{{ url_for('failed_nodes_page', status=item.status) }}">
-                                    {{ '有效节点' if item.status == 'active' else '检测失败节点' }}
-                                </a>
+                            {% if item.status == 'active' %}
+                                有效节点
+                            {% elif item.status == 'failed' %}
+                                检测失败节点
                             {% else %}
                                 {{ item.status }}
                             {% endif %}
                         </td>
+                        <td>{{ item.count }}</td>
                         <td>
                             {% if item.status in ('active', 'failed') %}
-                                <a href="{{ url_for('failed_nodes_page', status=item.status) }}">{{ item.count }}</a>
+                                <a class="btn" href="{{ url_for('failed_nodes_page', status=item.status) }}">详情</a>
                             {% else %}
-                                {{ item.count }}
+                                -
                             {% endif %}
                         </td>
                     </tr>
