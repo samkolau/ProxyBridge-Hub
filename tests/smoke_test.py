@@ -154,6 +154,7 @@ def main():
         sb = json.loads(singbox_config.read_text(encoding="utf-8"))
         gwc = json.loads(gateway_config.read_text(encoding="utf-8"))
         assert sb["inbounds"][0]["listen"] == "127.0.0.1"
+        print("DEBUG gateway endpoints:", json.dumps(gwc["endpoints"], ensure_ascii=False))
         assert len(gwc["endpoints"]) == 3
         th_socks_modes = {
             ep["access_mode"]: ep for ep in gwc["endpoints"]
