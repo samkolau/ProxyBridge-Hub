@@ -130,6 +130,20 @@ def find_existing_certificate(host, is_ip, server):
     return None
 
 
+def certbot_lineage_renewable(cert):
+    lineage = cert.parent.name
+    renewal = Path("/etc/letsencrypt/renewal") / (lineage + ".conf")
+    if not renewal.is_file():
+        return False
+    try:
+        content = renewal.read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        return False
+    if "authenticator = manual" in content and "manual_auth_hook" not in content:
+        return False
+    return "authenticator =" in content
+
+
 def ensure_acme_webroot():
     challenge = ACME_ROOT / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True, exist_ok=True)
@@ -575,6 +589,8 @@ def main():
             if pair:
                 cert, key = pair
                 if str(cert).startswith("/etc/letsencrypt/"):
+                    if not certbot_lineage_renewable(cert):
+                        raise RuntimeError("找到的 Let's Encrypt 证书没有可确认的自动续期配置；请先为原证书配置自动续期，或选择其他证书。")
                     ensure_certbot(False)
                     TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
                     hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
@@ -620,6 +636,8 @@ def main():
             cert, key = map(str, pair)
             # Certbot-managed certificates get an explicit graceful-reload deploy hook.
             if str(cert).startswith("/etc/letsencrypt/"):
+                if not certbot_lineage_renewable(cert):
+                    raise RuntimeError("Let's Encrypt 证书缺少可确认的自动续期配置，拒绝将其标记为自动续期。")
                 hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
                 if hook.exists():
                     raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
