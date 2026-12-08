@@ -1,0 +1,3375 @@
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+sing-box 节点管理后台 - 只读版
+
+功能：
+1. 节点仪表盘
+2. 国家分类详情页
+3. 节点出口国家与分类匹配情况
+4. 当前选择节点
+5. SOCKS5 / HTTP 入口状态
+
+只读 SQLite，不修改数据库，不启动 sing-box。
+"""
+
+import sqlite3
+import subprocess
+import sys
+import secrets
+import hmac
+import os
+import re
+import tempfile
+import json
+import hashlib
+import getpass
+import time
+from urllib.parse import quote
+import pycountry
+from babel import Locale
+
+from pathlib import Path
+
+from flask import (
+    Flask,
+    render_template_string,
+    abort,
+    url_for,
+    redirect,
+    request,
+    flash,
+    session,
+    jsonify,
+)
+
+
+# ============================================================
+# 基础配置
+# ============================================================
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("MULTICOUNTRY_DATA_DIR", SCRIPT_DIR.parent / "data")).resolve()
+CONFIG_DIR = Path(os.environ.get("MULTICOUNTRY_CONFIG_DIR", SCRIPT_DIR.parent / "config")).resolve()
+SECRETS_DIR = Path(os.environ.get("MULTICOUNTRY_SECRETS_DIR", SCRIPT_DIR.parent / "secrets")).resolve()
+for _directory in (DATA_DIR, CONFIG_DIR, SECRETS_DIR):
+    _directory.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "nodes.db"
+ACCOUNT_DB_PATH = DATA_DIR / "account-gateway.db"
+ADMIN_AUTH_PATH = SECRETS_DIR / "admin-auth.json"
+GATEWAY_MODULE_PATH = SCRIPT_DIR / "account_gateway_multicountry.py"
+ADMIN_HASH_ROUNDS = 310_000
+PUBLIC_PROXY_HOST_PATH = CONFIG_DIR / "proxy-public-host.txt"
+ACCESS_MODE_PATH = Path("/var/lib/multicountry-proxy/access-mode.json")
+ACCESS_MODE_HELPER = Path(os.environ.get("MULTICOUNTRY_ACCESS_MODE_HELPER", "/usr/local/sbin/multicountry-set-proxy-access"))
+_pending_credentials = {}
+
+HOST = "127.0.0.1"
+PORT = 5000
+
+app = Flask(__name__)
+
+# Apache 将 /admin/ 映射到 Flask 根路由，并通过可信的 X-Forwarded-Prefix
+# 告诉 Flask 外部挂载路径。仅信任本机 Apache 反代传入的头部。
+from werkzeug.middleware.proxy_fix import ProxyFix
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1, x_prefix=1)
+
+# 首次启动时建立空白数据库；不会导入任何节点或创建默认账号。
+from initialize_database import initialize_nodes_db, initialize_account_db
+initialize_nodes_db(DB_PATH)
+initialize_account_db(ACCOUNT_DB_PATH)
+
+# ============================================================
+# Web 会话与 CSRF 安全设置
+# ============================================================
+
+SESSION_KEY_PATH = SECRETS_DIR / "flask-session.key"
+if SESSION_KEY_PATH.exists():
+    app.secret_key = SESSION_KEY_PATH.read_text(encoding="utf-8").strip()
+else:
+    _session_key = secrets.token_urlsafe(48)
+    SESSION_KEY_PATH.write_text(_session_key, encoding="utf-8")
+    try:
+        os.chmod(SESSION_KEY_PATH, 0o600)
+    except OSError:
+        pass
+    app.secret_key = _session_key
+
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_PATH="/admin/",
+    PERMANENT_SESSION_LIFETIME=8 * 60 * 60,
+)
+
+_login_failures = {}
+
+def _load_gateway_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("account_gateway_multicountry", GATEWAY_MODULE_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("找不到 account_gateway_multicountry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def _admin_auth_record():
+    if not ADMIN_AUTH_PATH.exists():
+        return None
+    return json.loads(ADMIN_AUTH_PATH.read_text(encoding="utf-8"))
+
+def initialize_admin_password():
+    if ADMIN_AUTH_PATH.exists():
+        raise SystemExit(f"管理员密码文件已存在：{ADMIN_AUTH_PATH}")
+    first = getpass.getpass("设置 Web 管理员密码（至少 12 位）: ")
+    second = getpass.getpass("再次输入管理员密码: ")
+    if first != second or len(first) < 12:
+        raise SystemExit("两次密码必须一致，且至少 12 位")
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", first.encode("utf-8"), salt, ADMIN_HASH_ROUNDS)
+    ADMIN_AUTH_PATH.write_text(json.dumps({
+        "version": 1, "salt": salt.hex(), "password_hash": digest.hex(),
+        "rounds": ADMIN_HASH_ROUNDS,
+    }, indent=2), encoding="utf-8")
+    try:
+        os.chmod(ADMIN_AUTH_PATH, 0o600)
+    except OSError:
+        pass
+    print(f"管理员凭据已保存：{ADMIN_AUTH_PATH}")
+
+def _check_admin_password(password):
+    record = _admin_auth_record()
+    if not record:
+        return False
+    candidate = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(record["salt"]),
+        int(record.get("rounds", ADMIN_HASH_ROUNDS)),
+    )
+    return hmac.compare_digest(candidate, bytes.fromhex(record["password_hash"]))
+
+def get_csrf_token():
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+
+    return session["csrf_token"]
+
+@app.before_request
+def check_csrf_token():
+    if request.method == "POST":
+        submitted = request.form.get("csrf_token", "")
+        expected = session.get("csrf_token", "")
+
+        if (
+            not submitted
+            or not expected
+            or not hmac.compare_digest(submitted, expected)
+        ):
+            abort(400)
+
+@app.before_request
+def require_admin_login():
+    if request.endpoint in ("admin_login", "favicon") or request.endpoint is None:
+        return None
+    if not session.get("admin_authenticated"):
+        return redirect(url_for("admin_login", next=request.path))
+
+# ============================================================
+# ISO 国家数据：中文名称、英文名称、国家代码
+# ============================================================
+
+COUNTRY_LOCALE = Locale.parse("zh_Hans_CN")
+
+COUNTRY_NAMES_ZH = {
+    country.alpha_2: (
+        COUNTRY_LOCALE.territories.get(country.alpha_2)
+        or country.name
+    )
+    for country in pycountry.countries
+}
+
+COUNTRY_OPTIONS = [
+    {
+        "code": country.alpha_2,
+        "zh": COUNTRY_NAMES_ZH[country.alpha_2],
+        "en": country.name,
+    }
+    for country in pycountry.countries
+]
+
+COUNTRY_OPTIONS.sort(key=lambda item: item["zh"])
+
+@app.context_processor
+def inject_country_options():
+    return {
+        "country_options": COUNTRY_OPTIONS,
+    }
+
+# ============================================================
+# 数据库只读连接
+# ============================================================
+
+def open_readonly_db():
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"找不到数据库：{DB_PATH}")
+
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only = ON")
+
+    return conn
+
+
+# ============================================================
+# 仪表盘数据
+# ============================================================
+
+def get_dashboard_data():
+    conn = open_readonly_db()
+
+    try:
+        total_nodes = conn.execute("""
+            SELECT COUNT(*) FROM nodes
+        """).fetchone()[0]
+
+        enabled_nodes = conn.execute("""
+            SELECT COUNT(*)
+            FROM nodes
+            WHERE enabled = 1
+        """).fetchone()[0]
+
+        status_rows = conn.execute("""
+            SELECT status, COUNT(*) AS total
+            FROM nodes
+            GROUP BY status
+            ORDER BY status
+        """).fetchall()
+
+        status_counts = [
+            {
+                "status": row["status"] or "未知",
+                "count": row["total"],
+            }
+            for row in status_rows
+        ]
+
+        country_rows = conn.execute("""
+            SELECT
+                g.id,
+                g.name,
+                g.country_code,
+                COUNT(n.id) AS node_count,
+                SUM(
+                    CASE
+                        WHEN n.status = 'active'
+                         AND n.enabled = 1
+                        THEN 1 ELSE 0
+                    END
+                ) AS active_count,
+                cs.node_id AS selected_node_id
+            FROM country_groups g
+            LEFT JOIN nodes n
+                ON n.group_id = g.id
+            LEFT JOIN country_selections cs
+                ON cs.group_id = g.id
+            GROUP BY
+                g.id,
+                g.name,
+                g.country_code,
+                cs.node_id
+            ORDER BY g.country_code
+        """).fetchall()
+
+        countries = [dict(row) for row in country_rows]
+
+        selected_rows = conn.execute("""
+            SELECT
+                g.name AS country_name,
+                g.country_code,
+                n.id AS node_id,
+                n.name AS node_name,
+                n.protocol,
+                n.exit_ip,
+                n.status,
+                n.enabled
+            FROM country_selections cs
+            JOIN country_groups g
+                ON g.id = cs.group_id
+            JOIN nodes n
+                ON n.id = cs.node_id
+            ORDER BY g.country_code
+        """).fetchall()
+
+        selected_nodes = [dict(row) for row in selected_rows]
+
+        endpoint_stats = conn.execute("""
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled,
+                SUM(CASE WHEN enabled = 0 THEN 1 ELSE 0 END) AS disabled
+            FROM proxy_endpoints
+        """).fetchone()
+
+        endpoint_rows = conn.execute("""
+            SELECT
+                g.country_code,
+                g.name AS country_name,
+                e.protocol,
+                e.enabled,
+                e.listen_host,
+                e.listen_port
+            FROM proxy_endpoints e
+            JOIN country_groups g
+                ON g.id = e.group_id
+            ORDER BY
+                g.country_code,
+                CASE e.protocol
+                    WHEN 'socks5' THEN 1
+                    ELSE 2
+                END
+        """).fetchall()
+
+        # 未分类节点：只显示尚未归入任何国家分类的节点
+        unclassified_nodes = conn.execute(
+            """
+            SELECT
+                n.id,
+                n.name,
+                n.protocol,
+                n.exit_ip,
+                n.country_code,
+                n.country_name,
+                n.status,
+                n.enabled,
+                n.checked_at,
+                (
+                    SELECT g.id
+                    FROM country_groups g
+                    WHERE UPPER(g.country_code) = UPPER(n.country_code)
+                    LIMIT 1
+                ) AS matching_group_id,
+                (
+                    SELECT g.name
+                    FROM country_groups g
+                    WHERE UPPER(g.country_code) = UPPER(n.country_code)
+                    LIMIT 1
+                ) AS matching_group_name
+            FROM nodes n
+            WHERE n.group_id IS NULL
+            ORDER BY n.id DESC
+            """
+        ).fetchall()
+
+        return {
+            "total_nodes": total_nodes,
+            "enabled_nodes": enabled_nodes,
+            "status_counts": status_counts,
+            "countries": countries,
+            "unclassified_nodes": unclassified_nodes,
+            "unclassified_total": len(unclassified_nodes),
+            "selected_nodes": selected_nodes,
+            "endpoint_total": endpoint_stats["total"] or 0,
+            "endpoint_enabled": endpoint_stats["enabled"] or 0,
+            "endpoint_disabled": endpoint_stats["disabled"] or 0,
+            "endpoints": [dict(row) for row in endpoint_rows],
+        }
+
+    finally:
+        conn.close()
+
+# ============================================================
+# 调用现有节点管理 CLI
+# ============================================================
+
+MAIN_SCRIPT = SCRIPT_DIR / "singbox_link_parser_multicountry.py"
+
+
+def run_node_command(*args, timeout=30):
+    """
+    调用主脚本现有管理命令。
+    不在 Web 中重复实现节点选择和数据库更新逻辑。
+    """
+
+    if not MAIN_SCRIPT.exists():
+        return False, "找不到 singbox_link_parser.py"
+
+    command = [
+        sys.executable,
+        str(MAIN_SCRIPT),
+        "--db", str(DB_PATH),
+        *[str(arg) for arg in args],
+    ]
+
+    try:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        result = subprocess.run(
+            command,
+            cwd=str(SCRIPT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+
+        output = "\n".join(
+            part.strip()
+            for part in (result.stdout, result.stderr)
+            if part.strip()
+        )
+
+        if result.returncode == 0:
+            return True, output or "操作成功"
+
+        return False, output or f"命令执行失败，退出代码：{result.returncode}"
+
+    except subprocess.TimeoutExpired:
+        return False, "执行超时，请检查主脚本运行情况"
+
+    except Exception as exc:
+        app.logger.exception("调用节点管理命令失败")
+        return False, str(exc)
+
+# ============================================================
+# 国家详情数据
+# ============================================================
+
+def get_country_detail(group_id):
+    conn = open_readonly_db()
+
+    try:
+        country_row = conn.execute("""
+            SELECT id, name, country_code
+            FROM country_groups
+            WHERE id = ?
+        """, (group_id,)).fetchone()
+
+        if country_row is None:
+            return None
+
+        country = dict(country_row)
+
+        country_groups = conn.execute("""
+            SELECT id, name, country_code
+            FROM country_groups
+            ORDER BY country_code, id
+        """).fetchall()
+
+        country_groups = [dict(row) for row in country_groups]
+
+        selected_row = conn.execute("""
+            SELECT node_id
+            FROM country_selections
+            WHERE group_id = ?
+        """, (group_id,)).fetchone()
+
+        selected_node_id = (
+            selected_row["node_id"] if selected_row else None
+        )
+
+        node_rows = conn.execute("""
+            SELECT
+                id,
+                name,
+                protocol,
+                exit_ip,
+                country_code,
+                country_name,
+                status,
+                enabled,
+                checked_at,
+                last_success_at
+            FROM nodes
+            WHERE group_id = ?
+            ORDER BY
+                CASE WHEN id = ? THEN 0 ELSE 1 END,
+                CASE WHEN status = 'active' THEN 0 ELSE 1 END,
+                CASE WHEN enabled = 1 THEN 0 ELSE 1 END,
+                id
+        """, (group_id, selected_node_id or -1)).fetchall()
+
+        nodes = []
+
+        for row in node_rows:
+            item = dict(row)
+
+            # country_code 是节点检测出口 IP 后得到的 GeoIP 国家代码
+            actual_code = (item.get("country_code") or "").upper()
+            expected_code = (country.get("country_code") or "").upper()
+
+            item["move_targets"] = [
+                group for group in country_groups
+                if (group.get("country_code") or "").upper() == actual_code
+                and group["id"] != group_id
+            ]
+
+            item["country_matched"] = (
+                bool(actual_code)
+                and actual_code == expected_code
+            )
+
+            item["selected"] = (
+                item["id"] == selected_node_id
+            )
+
+            item["selectable"] = (
+                item["status"] == "active"
+                and item["enabled"] == 1
+                and bool(item["exit_ip"])
+                and bool(actual_code)
+                and actual_code == expected_code
+            )
+
+            nodes.append(item)
+
+        endpoint_rows = conn.execute("""
+            SELECT
+                protocol,
+                enabled,
+                listen_host,
+                listen_port
+            FROM proxy_endpoints
+            WHERE group_id = ?
+            ORDER BY
+                CASE protocol
+                    WHEN 'socks5' THEN 1
+                    ELSE 2
+                END
+        """, (group_id,)).fetchall()
+
+        endpoints = [dict(row) for row in endpoint_rows]
+
+        matched_count = sum(
+            1 for node in nodes if node["country_matched"]
+        )
+
+        return {
+            "country": country,
+            "country_groups": country_groups,
+            "nodes": nodes,
+            "selected_node_id": selected_node_id,
+            "endpoints": endpoints,
+            "node_count": len(nodes),
+            "matched_count": matched_count,
+            "mismatched_count": len(nodes) - matched_count,
+        }
+
+    finally:
+        conn.close()
+# ============================================================
+# 选择当前节点
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/select/<int:node_id>",
+    methods=["POST"],
+)
+def select_country_node(group_id, node_id):
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    node = next(
+        (item for item in data["nodes"] if item["id"] == node_id),
+        None,
+    )
+
+    if node is None:
+        flash("该节点不属于当前国家分类。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    if not node["selectable"]:
+        flash(
+            "该节点不符合选择条件：必须可用、已启用、具有出口 IP，且出口国家匹配。",
+            "error",
+        )
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "node",
+        "select",
+        "--id",
+        node_id,
+    )
+
+    if success:
+        flash(f"节点 #{node_id} 已设为当前使用节点。", "success")
+        app.logger.info("Web 选择节点：group=%s node=%s", group_id, node_id)
+    else:
+        flash(f"选择失败：{message}", "error")
+        app.logger.error("Web 选择节点失败：%s", message)
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+# ============================================================
+# 手动检测单个节点
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/check/<int:node_id>",
+    methods=["POST"],
+)
+def check_country_node(group_id, node_id):
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    node = next(
+        (item for item in data["nodes"] if item["id"] == node_id),
+        None,
+    )
+
+    if node is None:
+        flash("该节点不属于当前国家分类。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "node",
+        "check",
+        "--id",
+        node_id,
+        "--timeout",
+        30,
+        timeout=90,
+    )
+
+    if success:
+        flash(
+            f"节点 #{node_id} 手动检测完成。{message}",
+            "success",
+        )
+        app.logger.info(
+            "Web 手动检测节点：group=%s node=%s",
+            group_id,
+            node_id,
+        )
+    else:
+        flash(
+            f"节点 #{node_id} 检测未成功。{message}",
+            "error",
+        )
+        app.logger.warning(
+            "Web 手动检测节点未成功：group=%s node=%s message=%s",
+            group_id,
+            node_id,
+            message,
+        )
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+# ============================================================
+# 移动节点到实际出口国家分类
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/move/<int:node_id>",
+    methods=["POST"],
+)
+def move_country_node(group_id, node_id):
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    node = next(
+        (item for item in data["nodes"] if item["id"] == node_id),
+        None,
+    )
+
+    if node is None:
+        flash("该节点不属于当前国家分类。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    if node["status"] != "active":
+        flash("节点尚未成功检测，不能移动分类。请先手动检测。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    actual_code = (node.get("country_code") or "").upper()
+
+    if not actual_code:
+        flash("节点没有可识别的实际出口国家，不能移动。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    try:
+        target_group_id = int(request.form.get("target_group_id", ""))
+    except (TypeError, ValueError):
+        flash("目标国家分类无效。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    target = next(
+        (
+            item for item in data["country_groups"]
+            if item["id"] == target_group_id
+        ),
+        None,
+    )
+
+    if target is None:
+        flash("找不到指定的目标国家分类。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    if target["id"] == group_id:
+        flash("目标分类就是当前分类，无需移动。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    if (target["country_code"] or "").upper() != actual_code:
+        flash("目标分类国家代码与节点实际出口国家不一致，拒绝移动。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "node",
+        "move",
+        "--id",
+        node_id,
+        "--group-id",
+        target_group_id,
+    )
+
+    if success:
+        flash(
+            f"节点 #{node_id} 已移动到 {target['name']} ({actual_code})。"
+            "不会自动选择该节点。",
+            "success",
+        )
+        app.logger.info(
+            "Web 移动节点：node=%s old_group=%s new_group=%s",
+            node_id,
+            group_id,
+            target_group_id,
+        )
+    else:
+        flash(f"移动节点失败：{message}", "error")
+        app.logger.error(
+            "Web 移动节点失败：node=%s message=%s",
+            node_id,
+            message,
+        )
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+# ============================================================
+# 取消当前节点
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/unselect",
+    methods=["POST"],
+)
+def unselect_country_node(group_id):
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    selected_node_id = data["selected_node_id"]
+
+    if selected_node_id is None:
+        flash("该国家目前没有选择节点。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "node",
+        "unselect",
+        "--group-id",
+        group_id,
+    )
+
+    if success:
+        flash(f"已取消节点 #{selected_node_id} 的当前选择。", "success")
+        app.logger.info("Web 取消选择节点：group=%s", group_id)
+    else:
+        flash(f"取消选择失败：{message}", "error")
+        app.logger.error("Web 取消选择失败：%s", message)
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+# ============================================================
+# 国家分类管理
+# ============================================================
+
+@app.route("/group/add", methods=["POST"])
+def web_add_country_group():
+    code = request.form.get("code", "").strip().upper()
+
+    # 必须是 ISO 国家库中真实存在的两位代码。
+    country = pycountry.countries.get(alpha_2=code)
+
+    if not country:
+        flash("请选择有效的国家，不能手动输入无效国家代码。", "error")
+        return redirect(url_for("dashboard"))
+
+    # 名称由国家代码自动生成，不接受前端提交的国家名称。
+    name = COUNTRY_NAMES_ZH.get(code) or country.name
+
+    # 检查是否已经存在相同国家代码的分类。
+    conn = open_readonly_db()
+
+    try:
+        existing = conn.execute(
+            """
+            SELECT id, name
+            FROM country_groups
+            WHERE UPPER(country_code) = ?
+            LIMIT 1
+            """,
+            (code,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if existing:
+        flash(
+            f"{name} ({code}) 分类已经存在，无需重复创建。",
+            "error",
+        )
+        return redirect(url_for("dashboard"))
+
+    success, message = run_node_command(
+        "group",
+        "add",
+        "--name",
+        name,
+        "--code",
+        code,
+    )
+
+    if success:
+        endpoint_ok, endpoint_message = run_node_command("endpoint", "init")
+        if endpoint_ok:
+            flash(f"国家分类 {name} ({code}) 创建成功，SOCKS5/HTTP 入口记录也已初始化。", "success")
+        else:
+            flash(f"国家分类已创建，但入口初始化失败：{endpoint_message}", "error")
+        app.logger.info(
+            "Web 新增国家分类：%s (%s)",
+            name,
+            code,
+        )
+    else:
+        flash(f"创建国家分类失败：{message}", "error")
+
+    return redirect(url_for("dashboard"))
+
+# ============================================================
+# 从未分类节点创建国家分类并归入
+# ============================================================
+
+@app.route(
+    "/unclassified/<int:node_id>/create-group",
+    methods=["POST"],
+)
+def create_group_from_unclassified(node_id):
+
+    conn = open_readonly_db()
+
+    try:
+        node = conn.execute(
+            """
+            SELECT
+                id,
+                name,
+                exit_ip,
+                country_code,
+                country_name,
+                status,
+                group_id
+            FROM nodes
+            WHERE id = ?
+            """,
+            (node_id,),
+        ).fetchone()
+
+        if node is None:
+            abort(404)
+
+        if node["group_id"] is not None:
+            flash("该节点已经属于某个国家分类。", "error")
+            return redirect(url_for("dashboard"))
+
+        if node["status"] != "active":
+            flash("节点尚未成功检测，不能创建国家分类。", "error")
+            return redirect(url_for("dashboard"))
+
+        code = (node["country_code"] or "").strip().upper()
+
+        if not re.fullmatch(r"[A-Z]{2}", code):
+            flash("节点没有有效的实际出口国家代码，不能创建分类。", "error")
+            return redirect(url_for("dashboard"))
+
+        if not node["exit_ip"]:
+            flash("节点没有实际出口 IP，不能创建分类。", "error")
+            return redirect(url_for("dashboard"))
+
+        country_name = (
+            node["country_name"] or code
+        ).strip()
+
+        # 优先查找已有的同国家分类，避免重复创建。
+        existing_group = conn.execute(
+            """
+            SELECT id, name, country_code
+            FROM country_groups
+            WHERE UPPER(country_code) = ?
+            LIMIT 1
+            """,
+            (code,),
+        ).fetchone()
+
+    finally:
+        conn.close()
+
+    # 已有分类：直接归入，不创建重复分类。
+    if existing_group:
+        target_group_id = existing_group["id"]
+        run_node_command("endpoint", "init")
+
+        success, message = run_node_command(
+            "node",
+            "move",
+            "--id",
+            node_id,
+            "--group-id",
+            target_group_id,
+        )
+
+        if success:
+            flash(
+                f"节点 #{node_id} 已归入现有分类 "
+                f"{existing_group['name']} ({code})。"
+                "节点尚未设为当前使用节点。",
+                "success",
+            )
+        else:
+            flash(f"移动节点失败：{message}", "error")
+
+        return redirect(url_for("dashboard"))
+
+    # 不存在分类：先创建国家分类。
+    success, message = run_node_command(
+        "group",
+        "add",
+        "--name",
+        country_name,
+        "--code",
+        code,
+    )
+
+    if not success:
+        flash(f"创建国家分类失败：{message}", "error")
+        return redirect(url_for("dashboard"))
+
+    endpoint_ok, endpoint_message = run_node_command("endpoint", "init")
+    if not endpoint_ok:
+        app.logger.error("初始化国家代理入口失败：%s", endpoint_message)
+
+    # 创建成功后重新查询分类 ID。
+    conn = open_readonly_db()
+
+    try:
+        new_group = conn.execute(
+            """
+            SELECT id, name, country_code
+            FROM country_groups
+            WHERE UPPER(country_code) = ?
+            LIMIT 1
+            """,
+            (code,),
+        ).fetchone()
+
+    finally:
+        conn.close()
+
+    if new_group is None:
+        flash(
+            f"{country_name} ({code}) 分类创建成功，"
+            "但没有查到分类 ID，节点暂时仍未归类。",
+            "error",
+        )
+        return redirect(url_for("dashboard"))
+
+    # 将节点移动到刚创建的分类。
+    success, message = run_node_command(
+        "node",
+        "move",
+        "--id",
+        node_id,
+        "--group-id",
+        new_group["id"],
+    )
+
+    if success:
+        flash(
+            f"已创建 {country_name} ({code}) 分类，"
+            f"并成功归入节点 #{node_id}。"
+            "节点尚未设为当前使用节点。",
+            "success",
+        )
+
+        app.logger.info(
+            "从未分类节点创建国家分类：node=%s country=%s group=%s",
+            node_id,
+            code,
+            new_group["id"],
+        )
+
+    else:
+        flash(
+            f"国家分类已创建，但节点移动失败：{message}",
+            "error",
+        )
+
+    return redirect(url_for("dashboard"))
+
+@app.route("/group/<int:group_id>/delete", methods=["POST"])
+def web_delete_country_group(group_id):
+    if request.form.get("confirm_delete") != "yes":
+        flash("未确认删除操作。", "error")
+        return redirect(url_for("dashboard"))
+
+    conn = open_readonly_db()
+
+    try:
+        group = conn.execute(
+            """
+            SELECT id, name, country_code
+            FROM country_groups
+            WHERE id = ?
+            """,
+            (group_id,),
+        ).fetchone()
+
+        if group is None:
+            abort(404)
+
+        node_count = conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE group_id = ?",
+            (group_id,),
+        ).fetchone()[0]
+
+        endpoint_count = conn.execute(
+            "SELECT COUNT(*) FROM proxy_endpoints WHERE group_id = ?",
+            (group_id,),
+        ).fetchone()[0]
+
+    finally:
+        conn.close()
+
+    success, message = run_node_command(
+        "group",
+        "delete",
+        "--id",
+        group_id,
+        "--yes",
+    )
+
+    if success:
+        flash(
+            f"分类 {group['name']} ({group['country_code']}) 已删除。"
+            f"原有 {node_count} 个节点已保留并恢复为未分类，"
+            f"{endpoint_count} 个代理入口记录已删除。",
+            "success",
+        )
+        app.logger.warning(
+            "Web 删除国家分类：id=%s code=%s nodes=%s endpoints=%s",
+            group_id,
+            group["country_code"],
+            node_count,
+            endpoint_count,
+        )
+    else:
+        flash(f"删除国家分类失败：{message}", "error")
+
+    return redirect(url_for("dashboard"))
+
+
+# ============================================================
+# 代理入口初始化与配置生成
+# ============================================================
+
+@app.route("/country/<int:group_id>/endpoint/init", methods=["POST"])
+def web_init_country_endpoints(group_id):
+    data = get_country_detail(group_id)
+    if data is None:
+        abort(404)
+    success, message = run_node_command("endpoint", "init")
+    if success:
+        flash("各国家 SOCKS5/HTTP 入口记录已初始化；尚未设置的端口需要在本页填写。", "success")
+    else:
+        flash(f"入口初始化失败：{message}", "error")
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+@app.route("/config/generate", methods=["POST"])
+def web_generate_proxy_configs():
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    output = CONFIG_DIR / "sing-box-country-entrypoints.json"
+    report = CONFIG_DIR / "entrypoints-report.json"
+    credentials = SECRETS_DIR / "singbox-internal-credentials.txt"
+    gateway_config = CONFIG_DIR / "gateway-endpoints.json"
+    access_mode = _read_access_mode()
+    gateway_listen = "0.0.0.0" if access_mode == "public" else "172.17.0.1"
+    success, message = run_node_command(
+        "entrypoints",
+        "--output", output,
+        "--report", report,
+        "--credentials", credentials,
+        "--gateway-config", gateway_config,
+        "--internal-port-start", "24000",
+        "--api-port", "29090",
+        "--listen", gateway_listen,
+    )
+    if success:
+        for protected_file in (credentials, gateway_config):
+            try:
+                os.chmod(protected_file, 0o600)
+            except OSError:
+                pass
+        flash("代理配置生成成功。当前只生成配置文件，不会自动启动或重启 sing-box / 网关服务。", "success")
+        app.logger.info("Web 生成代理配置：%s", output)
+    else:
+        flash(f"代理配置生成失败：{message}", "error")
+    return redirect(url_for("dashboard"))
+
+
+# ============================================================
+# 代理入口管理
+# ============================================================
+
+@app.route(
+    "/country/<int:group_id>/endpoint/<protocol>/port",
+    methods=["POST"],
+)
+def web_set_endpoint_port(group_id, protocol):
+    protocol = protocol.lower()
+
+    if protocol not in ("socks5", "http"):
+        abort(404)
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    try:
+        port = int(request.form.get("port", ""))
+    except (TypeError, ValueError):
+        flash("端口必须是整数。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    if not 1 <= port <= 65535:
+        flash("端口范围必须是 1–65535。", "error")
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    endpoint = next(
+        (item for item in data["endpoints"]
+         if item["protocol"] == protocol),
+        None,
+    )
+
+    if endpoint is None:
+        flash(
+            f"{data['country']['name']} 尚未初始化 {protocol} 入口。",
+            "error",
+        )
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "endpoint",
+        "set",
+        "--country",
+        data["country"]["country_code"],
+        "--protocol",
+        protocol,
+        "--port",
+        port,
+    )
+
+    if success:
+        flash(f"{protocol.upper()} 入口端口已设置为 {port}。{message}", "success")
+        app.logger.info(
+            "Web 修改代理入口端口：country=%s protocol=%s port=%s",
+            data["country"]["country_code"],
+            protocol,
+            port,
+        )
+    else:
+        flash(f"设置入口端口失败：{message}", "error")
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+
+@app.route(
+    "/country/<int:group_id>/endpoint/<protocol>/<action>",
+    methods=["POST"],
+)
+def web_change_endpoint_state(group_id, protocol, action):
+    protocol = protocol.lower()
+    action = action.lower()
+
+    if protocol not in ("socks5", "http"):
+        abort(404)
+
+    if action not in ("enable", "disable"):
+        abort(404)
+
+    data = get_country_detail(group_id)
+
+    if data is None:
+        abort(404)
+
+    endpoint = next(
+        (item for item in data["endpoints"]
+         if item["protocol"] == protocol),
+        None,
+    )
+
+    if endpoint is None:
+        flash(
+            f"{data['country']['name']} 尚未初始化 {protocol} 入口。",
+            "error",
+        )
+        return redirect(url_for("country_detail", group_id=group_id))
+
+    success, message = run_node_command(
+        "endpoint",
+        action,
+        "--country",
+        data["country"]["country_code"],
+        "--protocol",
+        protocol,
+    )
+
+    if success:
+        state_text = "启用" if action == "enable" else "停用"
+        flash(f"{protocol.upper()} 入口已{state_text}。{message}", "success")
+        app.logger.info(
+            "Web 修改代理入口状态：country=%s protocol=%s action=%s",
+            data["country"]["country_code"],
+            protocol,
+            action,
+        )
+    else:
+        flash(f"修改入口状态失败：{message}", "error")
+
+    return redirect(url_for("country_detail", group_id=group_id))
+
+# ============================================================
+# 页面公共样式
+# ============================================================
+
+STYLE = """
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #f4f6fa;
+    color: #202938;
+    font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+}
+
+header {
+    background: #182235;
+    color: white;
+    padding: 22px 30px;
+}
+
+header h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+}
+
+header p {
+    margin: 7px 0 0;
+    color: #b8c4d8;
+    font-size: 13px;
+}
+
+main {
+    max-width: 1450px;
+    margin: 25px auto;
+    padding: 0 22px 40px;
+}
+
+.section {
+    margin-top: 25px;
+}
+
+.section h2 {
+    font-size: 17px;
+    margin: 0 0 14px;
+}
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    gap: 15px;
+}
+
+.card {
+    background: white;
+    border: 1px solid #e6eaf0;
+    border-radius: 10px;
+    padding: 20px;
+    min-width: 0;
+}
+
+.card .label {
+    color: #748094;
+    font-size: 13px;
+}
+
+.card .number {
+    margin-top: 10px;
+    font-size: 30px;
+    font-weight: 650;
+}
+
+.panel {
+    background: white;
+    border: 1px solid #e6eaf0;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.table-wrap {
+    overflow-x: auto;
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+th, td {
+    padding: 13px 15px;
+    text-align: left;
+    border-bottom: 1px solid #edf0f4;
+    white-space: nowrap;
+}
+
+th {
+    color: #647187;
+    background: #fafbfd;
+    font-weight: 600;
+}
+
+tr:last-child td {
+    border-bottom: none;
+}
+
+.status {
+    display: inline-block;
+    padding: 4px 9px;
+    border-radius: 5px;
+    font-size: 12px;
+    background: #edf0f4;
+    color: #596579;
+}
+
+.status.good {
+    background: #e5f5eb;
+    color: #187744;
+}
+
+.status.off {
+    background: #f0f1f4;
+    color: #727b89;
+}
+
+.status.warn {
+    background: #fff3dc;
+    color: #946000;
+}
+
+.empty {
+    padding: 24px;
+    color: #8792a3;
+    text-align: center;
+}
+
+.two-columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+}
+
+a {
+    color: #2864c5;
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+.country-link {
+    font-weight: 600;
+}
+
+.back-link {
+    display: inline-block;
+    margin-bottom: 18px;
+    font-size: 14px;
+}
+
+.selected-row {
+    background: #f0f8f3;
+}
+
+footer {
+    margin-top: 28px;
+    color: #8792a3;
+    font-size: 12px;
+    text-align: center;
+}
+
+@media (max-width: 900px) {
+    .cards {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .two-columns {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 500px) {
+    header {
+        padding: 18px;
+    }
+
+    main {
+        padding: 0 12px 30px;
+    }
+
+    .cards {
+        gap: 9px;
+    }
+
+    .card {
+        padding: 14px;
+    }
+
+    .card .number {
+        font-size: 24px;
+    }
+
+    th, td {
+        padding: 11px 12px;
+    }
+}
+
+button {
+    border: 1px solid #d6deea;
+    background: #ffffff;
+    color: #2864c5;
+    padding: 6px 12px;
+    border-radius: 5px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+button:hover {
+    background: #edf4ff;
+}
+
+
+form {
+    margin: 0;
+}
+
+.form-panel {
+    background: white;
+    border: 1px solid #e6eaf0;
+    border-radius: 10px;
+    padding: 18px;
+}
+
+.form-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+}
+
+.form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 130px;
+}
+
+.form-field label {
+    color: #647187;
+    font-size: 12px;
+}
+
+input[type="text"],
+input[type="number"] {
+    width: 100%;
+    min-width: 100px;
+    padding: 8px 10px;
+    border: 1px solid #d6deea;
+    border-radius: 5px;
+    font-size: 13px;
+}
+
+.form-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+}
+
+button.danger {
+    color: #b42318;
+    border-color: #e5b9b5;
+}
+
+button.danger:hover {
+    background: #fff0ef;
+}
+
+.endpoint-management {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.endpoint-management form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+}
+
+.endpoint-management input[type="number"] {
+    width: 105px;
+}
+
+.management-note {
+    color: #748094;
+    font-size: 12px;
+    margin-top: 10px;
+}
+
+
+</style>
+"""
+
+
+# ============================================================
+# 仪表盘 HTML
+# ============================================================
+
+ADD_NODES_HTML = r"""
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>添加节点 - sing-box 节点管理后台</title>
+<style>
+body {
+    font-family: Arial, "Microsoft YaHei", sans-serif;
+    background: #f5f6f8;
+    color: #222;
+    margin: 0;
+}
+header {
+    background: #202938;
+    color: white;
+    padding: 22px 30px;
+}
+main {
+    max-width: 1000px;
+    margin: 25px auto;
+    padding: 0 20px;
+}
+.panel {
+    background: white;
+    border-radius: 10px;
+    padding: 24px;
+    margin-bottom: 20px;
+}
+textarea {
+    width: 100%;
+    min-height: 260px;
+    box-sizing: border-box;
+    padding: 12px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-family: Consolas, monospace;
+    font-size: 14px;
+    resize: vertical;
+}
+button {
+    background: #2563eb;
+    color: white;
+    border: 0;
+    padding: 11px 22px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+}
+button:hover {
+    background: #1d4ed8;
+}
+a {
+    color: #2563eb;
+    text-decoration: none;
+}
+.notice {
+    background: #f0f5ff;
+    padding: 14px;
+    border-radius: 6px;
+    line-height: 1.8;
+    margin-bottom: 18px;
+}
+.flash {
+    padding: 12px;
+    margin-bottom: 12px;
+    border-radius: 6px;
+    background: #fff4e5;
+    white-space: pre-wrap;
+}
+.actions {
+    margin-top: 16px;
+    display: flex;
+    gap: 18px;
+    align-items: center;
+}
+</style>
+</head>
+<body>
+<header>
+    <h2>添加节点</h2>
+    <div>粘贴分享链接，自动导入、检测出口并分配国家分类</div>
+</header>
+
+<main>
+    <div class="panel">
+        <p><a href="{{ url_for('dashboard') }}">← 返回仪表盘</a></p>
+
+        {% with messages = get_flashed_messages() %}
+            {% for message in messages %}
+                <div class="flash">{{ message }}</div>
+            {% endfor %}
+        {% endwith %}
+
+        <div class="notice">
+            支持协议：VLESS、VMess、Hysteria 2、Trojan、Shadowsocks。<br>
+            每行一条分享链接。<br>
+            SOCKS5 分享链接不支持导入。<br>
+            新节点会逐个检测出口 IP，并根据实际出口国家自动归类。<br>
+            重复节点不会重新检测，也不会改变原有分类。
+        </div>
+
+        <form method="post" onsubmit="return confirm('确认追加并导入这些节点？导入后会逐个检测新节点。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+            <textarea name="links" placeholder="在这里粘贴节点分享链接，每行一条……" required></textarea>
+
+            <div class="actions">
+                <button type="submit">导入并检测节点</button>
+                <a href="{{ url_for('dashboard') }}">取消</a>
+            </div>
+        </form>
+    </div>
+</main>
+</body>
+</html>
+"""
+
+DASHBOARD_HTML = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sing-box 节点管理后台</title>
+""" + STYLE + """
+</head>
+<body>
+
+<header>
+    <h1>sing-box 节点管理后台</h1>
+    <p>本地管理面板 · 节点与代理入口管理 · 数据库：nodes.db</p>
+    <p>本地管理面板 · 节点与代理入口管理 · 数据库：nodes.db</p>
+</header>
+
+<main>
+{% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+    <div class="panel" style="padding:14px 18px;margin-bottom:12px">
+        {% if category == 'success' %}
+            <span class="status good">{{ message }}</span>
+        {% else %}
+            <span class="status warn">{{ message }}</span>
+        {% endif %}
+    </div>
+    {% endfor %}
+{% endwith %}
+
+    <section class="cards">
+        <div class="card">
+            <div class="label">节点总数</div>
+            <div class="number">{{ data.total_nodes }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">已启用节点</div>
+            <div class="number">{{ data.enabled_nodes }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">国家分类</div>
+            <div class="number">{{ data.countries|length }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">当前选择节点</div>
+            <div class="number">{{ data.selected_nodes|length }}</div>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>实时连接监控</h2>
+        <div class="panel" id="gateway-monitor" style="padding:18px 20px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+                <div><strong>当前代理连接</strong> <span id="gateway-connection-count" class="muted">正在读取…</span></div>
+                <div class="muted">仅此窗口每 3 秒更新 · <span id="gateway-monitor-updated">--</span></div>
+            </div>
+            <div id="gateway-monitor-content" class="empty">正在读取网关连接数据…</div>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>节点管理</h2>
+        <div class="panel" style="padding:18px 20px;">
+            <p style="margin:0 0 14px;color:var(--muted);">
+                添加新的代理节点，系统会自动检测出口 IP，并根据实际出口国家分配分类。
+            </p>
+            <a href="{{ url_for('add_nodes_page') }}" class="btn">
+                + 添加节点
+            </a>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>节点检测状态</h2>
+        <div class="panel table-wrap">
+            {% if data.status_counts %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>检测状态</th>
+                        <th>节点数量</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in data.status_counts %}
+                    <tr>
+                        <td>{{ item.status }}</td>
+                        <td>{{ item.count }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">暂无节点数据</div>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>国家分类与节点分布</h2>
+        <div class="panel table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>国家代码</th>
+                        <th>国家名称</th>
+                        <th>节点总数</th>
+                        <th>可用节点</th>
+                        <th>当前选择节点</th>
+                        <th>详情</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in data.countries %}
+                    <tr>
+                        <td>{{ item.country_code }}</td>
+                        <td>
+                            <a class="country-link"
+                               href="{{ url_for('country_detail', group_id=item.id) }}">
+                                {{ item.name }}
+                            </a>
+                        </td>
+                        <td>{{ item.node_count }}</td>
+                        <td>{{ item.active_count or 0 }}</td>
+                        <td>
+                            {% if item.selected_node_id %}
+                                #{{ item.selected_node_id }}
+                            {% else %}
+                                <span class="status off">未选择</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <a href="{{ url_for('country_detail', group_id=item.id) }}">
+                                查看节点
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>未分类节点</h2>
+
+        <div class="panel table-wrap">
+            {% if data.unclassified_nodes %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>节点 ID</th>
+                        <th>节点名称</th>
+                        <th>协议</th>
+                        <th>实际出口国家</th>
+                        <th>出口 IP</th>
+                        <th>检测状态</th>
+                        <th>处理</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for item in data.unclassified_nodes %}
+                    <tr>
+                        <td>#{{ item.id }}</td>
+
+                        <td>{{ item.name }}</td>
+
+                        <td>{{ item.protocol }}</td>
+
+                        <td>
+                            {% if item.country_code %}
+                                {{ item.country_name or item.country_code }}
+                                ({{ item.country_code }})
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+
+                        <td>{{ item.exit_ip or '-' }}</td>
+
+                        <td>
+                            {% if item.status == 'active' and item.exit_ip and item.country_code %}
+                                <span class="status good">检测成功</span>
+                            {% else %}
+                                <span class="status warn">
+                                    {{ item.status or '未知' }}
+                                </span>
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if item.status == 'active'
+                                  and item.exit_ip
+                                  and item.country_code %}
+
+                                <form
+                                    method="POST"
+                                    action="{{ url_for(
+                                        'create_group_from_unclassified',
+                                        node_id=item.id
+                                    ) }}"
+                                    onsubmit="return confirm(
+                                        '确定将节点 #{{ item.id }} 归入 {{ item.country_name or item.country_code }} 分类吗？'
+                                    );"
+                                >
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="{{ csrf_token() }}"
+                                    >
+
+                                    {% if item.matching_group_id %}
+                                        <button type="submit">
+                                            归入现有分类
+                                        </button>
+                                    {% else %}
+                                        <button type="submit">
+                                            创建分类并归入
+                                        </button>
+                                    {% endif %}
+                                </form>
+
+                            {% else %}
+                                <span class="status off">
+                                    暂不可归类
+                                </span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+
+            {% else %}
+            <div class="empty">
+                暂无未分类节点
+            </div>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>当前使用节点</h2>
+        <div class="panel table-wrap">
+            {% if data.selected_nodes %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>国家</th>
+                        <th>节点 ID</th>
+                        <th>节点名称</th>
+                        <th>协议</th>
+                        <th>出口 IP</th>
+                        <th>状态</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in data.selected_nodes %}
+                    <tr>
+                        <td>{{ item.country_code }} / {{ item.country_name }}</td>
+                        <td>#{{ item.node_id }}</td>
+                        <td>{{ item.node_name }}</td>
+                        <td>{{ item.protocol }}</td>
+                        <td>{{ item.exit_ip or '-' }}</td>
+                        <td>
+                            {% if item.status == 'active' and item.enabled %}
+                                <span class="status good">可用</span>
+                            {% else %}
+                                <span class="status warn">{{ item.status or '未知' }}</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">当前没有选择节点</div>
+            {% endif %}
+        </div>
+    </section>
+
+
+    <section class="section">
+        <h2>国家分类管理</h2>
+
+        <div class="form-panel">
+            <h3 style="margin-top:0">新增国家分类</h3>
+
+            <form
+                method="POST"
+                action="{{ url_for('web_add_country_group') }}"
+                id="add-country-form"
+            >
+                <input
+                    type="hidden"
+                    name="csrf_token"
+                    value="{{ csrf_token() }}"
+                >
+
+                <div class="form-row">
+                    <div class="form-field" style="position:relative;flex:1;min-width:260px">
+                        <label for="country-search">搜索国家或 ISO 代码</label>
+
+                        <input
+                            type="text"
+                            id="country-search"
+                            placeholder="输入中文、英文或代码，例如：吉、Kyrgyzstan、KG"
+                            autocomplete="off"
+                            required
+                        >
+
+                        <input
+                            type="hidden"
+                            name="code"
+                            id="country-code"
+                        >
+
+                        <div
+                            id="country-suggestions"
+                            style="
+                                display:none;
+                                position:absolute;
+                                left:0;
+                                right:0;
+                                top:100%;
+                                z-index:1000;
+                                max-height:280px;
+                                overflow-y:auto;
+                                background:var(--panel-bg, #fff);
+                                border:1px solid var(--border, #ccc);
+                                border-radius:8px;
+                                box-shadow:0 4px 12px rgba(0,0,0,.12);
+                            "
+                        ></div>
+
+                        <div
+                            id="country-selected"
+                            class="management-note"
+                            style="margin-top:6px"
+                        >
+                            尚未选择国家
+                        </div>
+
+                        <datalist id="country-options">
+                            {% for item in country_options %}
+                            <option
+                                value="{{ item.zh }}"
+                                data-code="{{ item.code }}"
+                                data-en="{{ item.en }}"
+                            ></option>
+                            {% endfor %}
+                        </datalist>
+                    </div>
+
+                    <button type="submit">创建分类</button>
+                </div>
+            </form>
+
+            <script>
+            (function () {
+                const input = document.getElementById("country-search");
+                const codeInput = document.getElementById("country-code");
+                const suggestions = document.getElementById("country-suggestions");
+                const selected = document.getElementById("country-selected");
+                const form = document.getElementById("add-country-form");
+
+                if (!input || !codeInput || !suggestions || !form) {
+                    return;
+                }
+
+                const options = Array.from(
+                    document.querySelectorAll("#country-options option")
+                ).map(option => ({
+                    zh: option.value,
+                    code: option.dataset.code,
+                    en: option.dataset.en
+                }));
+
+                function hideSuggestions() {
+                    suggestions.style.display = "none";
+                    suggestions.innerHTML = "";
+                }
+
+                function selectCountry(country) {
+                    input.value = country.zh + " (" + country.code + ")";
+                    codeInput.value = country.code;
+
+                    selected.textContent =
+                        "已选择：" + country.zh +
+                        " · " + country.code +
+                        " · " + country.en;
+                        selected.style.color = "";
+                        selected.style.fontWeight = "";
+                        input.style.borderColor = "";
+
+                    hideSuggestions();
+                }
+
+                function showSuggestions() {
+                    const keyword = input.value.trim().toLowerCase();
+
+                    codeInput.value = "";
+                    selected.textContent = "尚未选择国家";
+
+                    suggestions.innerHTML = "";
+
+                    if (!keyword) {
+                        hideSuggestions();
+                        return;
+                    }
+
+                    const matched = options.filter(country => {
+                        return (
+                            country.zh.toLowerCase().includes(keyword) ||
+                            country.en.toLowerCase().includes(keyword) ||
+                            country.code.toLowerCase().includes(keyword)
+                        );
+                    }).slice(0, 15);
+
+                    if (matched.length === 0) {
+                        const empty = document.createElement("div");
+                        empty.textContent = "没有找到匹配的国家";
+                        empty.style.padding = "10px";
+                        suggestions.appendChild(empty);
+                        suggestions.style.display = "block";
+                        return;
+                    }
+
+                    matched.forEach(country => {
+                        const button = document.createElement("button");
+
+                        button.type = "button";
+                        button.textContent =
+                            country.zh + " (" + country.code + ") · " + country.en;
+
+                        button.dataset.code = country.code;
+
+                        button.style.cssText = [
+                            "display:block",
+                            "width:100%",
+                            "padding:10px 12px",
+                            "border:0",
+                            "border-bottom:1px solid var(--border, #eee)",
+                            "background:transparent",
+                            "color:inherit",
+                            "text-align:left",
+                            "cursor:pointer",
+                            "border-radius:0"
+                        ].join(";");
+
+                        suggestions.appendChild(button);
+                    });
+
+                    suggestions.style.display = "block";
+                }
+
+                input.addEventListener("input", showSuggestions);
+
+                suggestions.addEventListener("mousedown", function (event) {
+                    const button = event.target.closest("button[data-code]");
+
+                    if (!button) {
+                        return;
+                    }
+
+                    event.preventDefault();
+
+                    const country = options.find(
+                        item => item.code === button.dataset.code
+                    );
+
+                    if (country) {
+                        selectCountry(country);
+                    }
+                });
+
+                input.addEventListener("keydown", function (event) {
+                    if (event.key === "Escape") {
+                        hideSuggestions();
+                    }
+                });
+
+                document.addEventListener("click", function (event) {
+                    if (
+                        !input.contains(event.target) &&
+                        !suggestions.contains(event.target)
+                    ) {
+                        hideSuggestions();
+                    }
+                });
+
+                form.addEventListener("submit", function (event) {
+                    if (!codeInput.value) {
+                        event.preventDefault();
+
+                        selected.textContent = "⚠ 请先从下拉列表中选择一个有效国家，再创建分类。";
+                        selected.style.color = "#dc2626";
+                        selected.style.fontWeight = "bold";
+
+                        input.focus();
+                        input.style.borderColor = "#dc2626";
+
+                        return;
+                    }
+                });
+            })();
+            </script>
+
+            <p class="management-note">
+                国家代码使用两个英文字母，例如 TH、JP、US。
+                新建分类不会自动导入或移动节点。
+            </p>
+        </div>
+
+        <div class="panel table-wrap" style="margin-top:15px">
+            <table>
+                <thead>
+                    <tr>
+                        <th>国家</th>
+                        <th>节点数量</th>
+                        <th>当前选择</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for item in data.countries %}
+                    <tr>
+                        <td>
+                            <a
+                                class="country-link"
+                                href="{{ url_for('country_detail', group_id=item.id) }}"
+                            >
+                                {{ item.name }} ({{ item.country_code }})
+                            </a>
+                        </td>
+
+                        <td>{{ item.node_count or 0 }}</td>
+
+                        <td>
+                            {% if item.selected_node_id %}
+                                #{{ item.selected_node_id }}
+                            {% else %}
+                                未选择
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            <form
+                                method="POST"
+                                action="{{ url_for('web_delete_country_group', group_id=item.id) }}"
+                                onsubmit="return confirm('确定删除 {{ item.name }} ({{ item.country_code }})？分类下的节点会保留并恢复为未分类，但当前选择记录和代理入口记录会删除。');"
+                            >
+                                <input
+                                    type="hidden"
+                                    name="csrf_token"
+                                    value="{{ csrf_token() }}"
+                                >
+                                <input
+                                    type="hidden"
+                                    name="confirm_delete"
+                                    value="yes"
+                                >
+                                <button class="danger" type="submit">删除分类</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="4" class="empty">尚未创建国家分类</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>代理入口概况</h2>
+
+        <div class="cards">
+            <div class="card">
+                <div class="label">入口总数</div>
+                <div class="number">{{ data.endpoint_total }}</div>
+            </div>
+
+            <div class="card">
+                <div class="label">已启用入口</div>
+                <div class="number">{{ data.endpoint_enabled }}</div>
+            </div>
+
+            <div class="card">
+                <div class="label">已停用入口</div>
+                <div class="number">{{ data.endpoint_disabled }}</div>
+            </div>
+
+            <div class="card">
+                <div class="label">当前选择节点</div>
+                <div class="number">{{ data.selected_nodes|length }}</div>
+            </div>
+        </div>
+
+        <div class="panel table-wrap" style="margin-top:15px">
+            {% if data.endpoints %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>国家</th>
+                        <th>协议</th>
+                        <th>状态</th>
+                        <th>监听地址</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in data.endpoints %}
+                    <tr>
+                        <td>{{ item.country_code }} / {{ item.country_name }}</td>
+                        <td>{{ item.protocol }}</td>
+                        <td>
+                            {% if item.enabled %}
+                                <span class="status good">启用</span>
+                            {% else %}
+                                <span class="status off">停用</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if item.listen_port %}
+                                {{ item.listen_host }}:{{ item.listen_port }}
+                            {% else %}
+                                未分配端口
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">尚未配置代理入口</div>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>代理访问范围</h2>
+        <div class="panel" style="padding:18px">
+            {% if access_mode == "public" %}
+                <p><strong style="color:#b42318">当前：允许外部设备连接</strong></p>
+                <p>SOCKS5 / HTTP 入口监听在 0.0.0.0。所有连接仍必须通过账号密码认证。</p>
+            {% else %}
+                <p><strong>当前：仅 VPS 内部使用</strong></p>
+                <p>入口仅监听 Docker 网桥地址 172.17.0.1，供本机 MPD-HLS 等容器访问，不直接对公网开放。</p>
+            {% endif %}
+            <form method="POST" action="{{ url_for('set_proxy_access_mode') }}" onsubmit="return confirm(this.mode.value === 'public' ? '确定开放公网代理入口？SOCKS5/HTTP 用户名密码认证本身不加密，公网链路存在被监听风险。请确认云安全组仅开放必要端口，并为每个账号设置独立强密码。' : '确定关闭公网监听并恢复仅 VPS 内部访问？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% if access_mode == "public" %}
+                    <input type="hidden" name="mode" value="internal">
+                    <button class="secondary" type="submit">切换为仅内部使用</button>
+                {% else %}
+                    <input type="hidden" name="mode" value="public">
+                    <button class="danger" type="submit">允许外部设备连接</button>
+                {% endif %}
+            </form>
+            <p class="muted" style="margin-top:12px">切换时会重启账号网关；如端口冲突或服务无法启动，会恢复原配置。此开关不会自动修改云厂商安全组或 UFW。</p>
+        </div>
+    </section>
+
+    <footer>
+        本页面管理节点与入口 · 实时连接监控仅更新监控窗口，不刷新整个页面
+    </footer>
+
+</main>
+<script>
+(() => {
+  const box = document.getElementById('gateway-monitor-content');
+  const count = document.getElementById('gateway-connection-count');
+  const updated = document.getElementById('gateway-monitor-updated');
+  const fmt = (n) => {
+    n = Number(n || 0);
+    const units = ['B','KB','MB','GB','TB'];
+    let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + ' ' + units[i];
+  };
+  const esc = (v) => String(v ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));
+  async function refreshMonitor() {
+    try {
+      const r = await fetch('/api/gateway/sessions', {cache:'no-store', headers:{'Accept':'application/json'}});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      const rows = data.sessions || [];
+      count.textContent = '（' + rows.length + ' 条连接）';
+      if (!rows.length) {
+        box.innerHTML = '<div class="empty">当前没有活动连接</div>';
+      } else {
+        let html = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:850px"><thead><tr><th>国家</th><th>账号</th><th>协议</th><th>上传速度</th><th>下载速度</th><th>本连接上传</th><th>本连接下载</th><th>连接开始</th></tr></thead><tbody>';
+        for (const x of rows) {
+          html += '<tr><td>' + esc(x.country_code) + '</td><td>' + esc(x.username) + '</td><td>' + esc(x.protocol) + '</td><td>' + fmt(x.upload_rate) + '/s</td><td>' + fmt(x.download_rate) + '/s</td><td>' + fmt(x.bytes_up) + '</td><td>' + fmt(x.bytes_down) + '</td><td>' + esc(x.started_at || '-') + '</td></tr>';
+        }
+        box.innerHTML = html + '</tbody></table></div>';
+      }
+      updated.textContent = '更新于 ' + new Date().toLocaleTimeString();
+    } catch (e) {
+      if (!box.dataset.hasData) box.textContent = '暂时无法读取网关数据：' + e.message;
+    }
+    if (box.innerHTML && !box.innerHTML.includes('暂时无法读取')) box.dataset.hasData = '1';
+  }
+  refreshMonitor();
+  window.setInterval(refreshMonitor, 3000);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# ============================================================
+# 国家详情 HTML
+# ============================================================
+
+COUNTRY_HTML = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ data.country.name }} - 节点详情</title>
+""" + STYLE + """
+</head>
+<body>
+
+<header>
+    <h1>{{ data.country.name }} 节点详情</h1>
+    <p>国家代码：{{ data.country.country_code }} · 节点与入口管理</p>
+    <p>该页面的账号仅属于 {{ data.country.country_code }} 国家入口</p>
+</header>
+
+<main>
+
+    <a class="back-link" href="{{ url_for('dashboard') }}">
+        ← 返回仪表盘
+    </a>
+
+    <section class="cards">
+        <div class="card">
+            <div class="label">节点总数</div>
+            <div class="number">{{ data.node_count }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">出口国家匹配</div>
+            <div class="number">{{ data.matched_count }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">出口国家不匹配</div>
+            <div class="number">{{ data.mismatched_count }}</div>
+        </div>
+
+        <div class="card">
+            <div class="label">当前选择节点</div>
+            <div class="number">
+                {% if data.selected_node_id %}
+                    #{{ data.selected_node_id }}
+                {% else %}
+                    -
+                {% endif %}
+            </div>
+        </div>
+    </section>
+
+    <section class="section">
+        <h2>节点列表</h2>
+
+        <div class="panel table-wrap">
+            {% if data.nodes %}
+            <table>
+                <thead>
+                    <tr>
+                        <th>节点 ID</th>
+                        <th>节点名称</th>
+                        <th>协议</th>
+                        <th>出口 IP</th>
+                        <th>实际出口国家</th>
+                        <th>国家匹配</th>
+                        <th>检测状态</th>
+                        <th>最近检测</th>
+                        <th>启用状态</th>
+                        <th>当前选择</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for item in data.nodes %}
+                    <tr class="{% if item.selected %}selected-row{% endif %}">
+                        <td>#{{ item.id }}</td>
+                        <td>{{ item.name or '-' }}</td>
+                        <td>{{ item.protocol or '-' }}</td>
+                        <td>{{ item.exit_ip or '-' }}</td>
+                        <td>
+                            {% if item.country_code %}
+                                {{ item.country_code }}
+                                {% if item.country_name %}
+                                    / {{ item.country_name }}
+                                {% endif %}
+                            {% else %}
+                                未知
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if item.country_matched %}
+                                <span class="status good">匹配</span>
+                            {% else %}
+                                <span class="status warn">不匹配</span>
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if item.status == 'active' %}
+                                <span class="status good">可用</span>
+                            {% else %}
+                                <span class="status warn">{{ item.status or '未知' }}</span>
+                            {% endif %}
+                        </td>
+
+                        <td>{{ item.checked_at or '-' }}</td>
+
+                        <td>
+                            {% if item.enabled %}
+                                <span class="status good">启用</span>
+                            {% else %}
+                                <span class="status off">停用</span>
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            <div style="display:flex; flex-direction:column; gap:7px; min-width:140px;">
+
+                                <!-- 手动检测：始终允许对当前节点单独检测 -->
+                                <form
+                                    method="POST"
+                                    action="{{ url_for('check_country_node', group_id=data.country.id, node_id=item.id) }}"
+                                    onsubmit="return confirm('确定手动检测节点 #{{ item.id }} 吗？本次只检测这一条节点。');"
+                                >
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="{{ csrf_token() }}"
+                                    >
+                                    <button type="submit">手动检测</button>
+                                </form>
+
+                                <!-- 当前节点取消选择 -->
+                                {% if item.selected %}
+
+                                    <form
+                                        method="POST"
+                                        action="{{ url_for('unselect_country_node', group_id=data.country.id) }}"
+                                        onsubmit="return confirm('确定取消该国家的当前节点选择吗？');"
+                                    >
+                                        <input
+                                            type="hidden"
+                                            name="csrf_token"
+                                            value="{{ csrf_token() }}"
+                                        >
+                                        <button type="submit">取消选择</button>
+                                    </form>
+
+                                <!-- 可选节点设为当前 -->
+                                {% elif item.selectable %}
+
+                                    <form
+                                        method="POST"
+                                        action="{{ url_for('select_country_node', group_id=data.country.id, node_id=item.id) }}"
+                                        onsubmit="return confirm('确定将节点 #{{ item.id }} 设为当前使用节点吗？');"
+                                    >
+                                        <input
+                                            type="hidden"
+                                            name="csrf_token"
+                                            value="{{ csrf_token() }}"
+                                        >
+                                        <button type="submit">设为当前</button>
+                                    </form>
+
+                                {% else %}
+
+                                    <span class="status off">不可选择</span>
+
+                                {% endif %}
+
+                                <!-- 只有检测成功且出口国家不匹配时，才显示移动分类 -->
+                                {% if item.status == 'active'
+                                      and item.country_code
+                                      and item.country_code != data.country.country_code %}
+
+                                    {% if item.move_targets %}
+
+                                        <form
+                                            method="POST"
+                                            action="{{ url_for('move_country_node', group_id=data.country.id, node_id=item.id) }}"
+                                            onsubmit="return confirm('确定将节点 #{{ item.id }} 移动到所选国家分类吗？');"
+                                        >
+                                            <input
+                                                type="hidden"
+                                                name="csrf_token"
+                                                value="{{ csrf_token() }}"
+                                            >
+
+                                            <select name="target_group_id" required>
+                                                {% for target in item.move_targets %}
+                                                    <option value="{{ target.id }}">
+                                                        {{ target.name }} ({{ target.country_code }})
+                                                    </option>
+                                                {% endfor %}
+                                            </select>
+
+                                            <button type="submit">移动分类</button>
+                                        </form>
+
+                                    {% else %}
+
+                                        <span class="status off">尚无对应国家分类</span>
+
+                                    {% endif %}
+
+                                {% endif %}
+
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <div class="empty">该国家分类下暂无节点</div>
+            {% endif %}
+        </div>
+    </section>
+
+    
+    <section class="section">
+        <h2>代理入口管理</h2>
+
+        {% if data.endpoints %}
+            {% for item in data.endpoints %}
+            <div class="form-panel" style="margin-bottom:14px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                    <h3 style="margin:0">
+                        {{ item.protocol|upper }}
+                    </h3>
+
+                    {% if item.enabled %}
+                        <span class="status good">已启用</span>
+                    {% else %}
+                        <span class="status off">已停用</span>
+                    {% endif %}
+                </div>
+
+                <p style="color:#748094;font-size:13px;margin:12px 0">
+                    监听地址：
+                    {% if item.listen_port %}
+                        {{ item.listen_host }}:{{ item.listen_port }}
+                    {% else %}
+                        尚未设置端口
+                    {% endif %}
+                </p>
+
+                <div class="endpoint-management">
+                    <form
+                        method="POST"
+                        action="{{ url_for('web_set_endpoint_port', group_id=data.country.id, protocol=item.protocol) }}"
+                    >
+                        <input
+                            type="hidden"
+                            name="csrf_token"
+                            value="{{ csrf_token() }}"
+                        >
+
+                        <input
+                            type="number"
+                            name="port"
+                            min="1"
+                            max="65535"
+                            value="{{ item.listen_port or '' }}"
+                            placeholder="端口"
+                            required
+                        >
+
+                        <button type="submit">修改端口</button>
+                    </form>
+
+                    {% if item.enabled %}
+                        <form
+                            method="POST"
+                            action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, action='disable') }}"
+                            onsubmit="return confirm('确定停用 {{ item.protocol|upper }} 入口吗？');"
+                        >
+                            <input
+                                type="hidden"
+                                name="csrf_token"
+                                value="{{ csrf_token() }}"
+                            >
+                            <button class="danger" type="submit">停用入口</button>
+                        </form>
+                    {% else %}
+                        <form
+                            method="POST"
+                            action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, action='enable') }}"
+                            onsubmit="return confirm('确定启用 {{ item.protocol|upper }} 入口吗？');"
+                        >
+                            <input
+                                type="hidden"
+                                name="csrf_token"
+                                value="{{ csrf_token() }}"
+                            >
+                            <button type="submit">启用入口</button>
+                        </form>
+                    {% endif %}
+                </div>
+
+                <p class="management-note">
+                    修改端口或启停状态只更新数据库，不会自动重启 sing-box。
+                </p>
+            </div>
+            {% endfor %}
+        {% else %}
+            <div class="panel empty">
+                该国家尚未初始化代理入口。
+                <form method="POST" action="{{ url_for('web_init_country_endpoints', group_id=data.country.id) }}" style="margin-top:12px;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit">初始化 SOCKS5 / HTTP 入口</button>
+                </form>
+            </div>
+        {% endif %}
+        <div class="panel" style="margin-top:14px;padding:16px 18px;">
+            <h3>生成代理配置</h3>
+            <p style="color:var(--muted);font-size:13px;">使用各国家当前手动选择的节点，生成 sing-box 内部入口和账号网关配置。只有已设置端口且已启用的入口会被纳入配置。</p>
+            <form method="POST" action="{{ url_for('web_generate_proxy_configs') }}" onsubmit="return confirm('按当前手动选择的节点和已启用入口生成配置？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit">生成全部国家代理配置</button>
+            </form>
+        </div>
+    </section>
+
+
+    <section class="section" id="country-accounts">
+        <h2>{{ data.country.name }} 代理账号</h2>
+        <div class="panel" style="padding:18px 20px;">
+            <h3>代理公网地址</h3>
+            <p style="color:var(--muted);font-size:13px;">填写用户实际连接的公网 IP 或域名，不要填写 0.0.0.0、127.0.0.1，也不要带 http:// 或端口。</p>
+            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
+                <button type="submit">保存公网地址</button>
+            </form>
+        </div>
+        <div class="panel" style="padding:18px 20px;margin-top:12px;">
+            <h3>创建账号</h3>
+            <p style="color:var(--muted);font-size:13px;">国家已固定为 {{ data.country.country_code }}。创建成功后会一次性显示密码和代理复制地址。</p>
+            <form method="POST" action="{{ url_for('country_account_add', group_id=data.country.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <select name="protocol"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select>
+                <input name="username" placeholder="用户名" maxlength="255" required>
+                <input name="password" type="password" placeholder="密码" maxlength="255" required autocomplete="new-password">
+                <input name="note" placeholder="备注" maxlength="500">
+                <button type="submit">创建账号</button>
+            </form>
+        </div>
+        <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
+            <h3>账号列表</h3>
+            {% if data.account_rows %}
+            <table style="width:100%;border-collapse:collapse;min-width:1100px;">
+                <thead><tr><th>ID</th><th>协议</th><th>用户名</th><th>状态</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>备注</th><th>操作</th></tr></thead>
+                <tbody>{% for a in data.account_rows %}<tr>
+                    <td>{{ a.id }}</td><td>{{ a.protocol|upper }}</td><td>{{ a.username }}</td>
+                    <td>{{ '启用' if a.enabled else '停用' }}</td><td>{{ a.active_connections }}</td>
+                    <td>{{ a.upload_rate|filesizeformat }}/s</td><td>{{ a.download_rate|filesizeformat }}/s</td>
+                    <td>{{ a.bytes_up|filesizeformat }}</td><td>{{ a.bytes_down|filesizeformat }}</td><td>{{ a.note }}</td>
+                    <td style="white-space:nowrap;">
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='disable' if a.enabled else 'enable') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">{{ '停用' if a.enabled else '启用' }}</button></form>
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='note') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="note" placeholder="新备注" size="8" maxlength="500"><button type="submit">备注</button></form>
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='password') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="password" type="password" placeholder="设置新密码" size="10" required autocomplete="new-password"><button type="submit">改密并显示</button></form>
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='reset_password') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">随机重置并显示</button></form>
+                        <form class="inline" method="POST" action="{{ url_for('country_account_action', group_id=data.country.id, account_id=a.id, action='delete') }}" onsubmit="return confirm('确定删除账号 {{ a.id }}？');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="danger" type="submit">删除</button></form>
+                    </td>
+                </tr>{% endfor %}</tbody>
+            </table>
+            {% else %}<div class="empty">该国家暂时没有代理账号。</div>{% endif %}
+            <p class="management-note">已有账号的密码无法从哈希中恢复。如需查看，请使用“改密并显示”或“随机重置并显示”。密码只显示一次，不会保存在账号列表中。</p>
+        </div>
+    </section>
+
+    <footer>
+        本页面可以管理节点分类、代理入口和本国账号 · 不会自动重启长期运行的 sing-box
+    </footer>
+
+</main>
+</body>
+</html>
+"""
+
+
+# ============================================================
+# 路由
+# ============================================================
+@app.route("/nodes/add", methods=["GET", "POST"])
+def add_nodes_page():
+    if request.method == "GET":
+        return render_template_string(
+            ADD_NODES_HTML,
+            csrf_token=get_csrf_token(),
+        )
+
+    raw_text = request.form.get("links", "")
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+
+    if not lines:
+        flash("没有输入节点链接。")
+        return redirect(url_for("add_nodes_page"))
+
+    supported = {
+        "vless",
+        "vmess",
+        "hysteria2",
+        "hy2",
+        "trojan",
+        "ss",
+    }
+
+    valid_links = []
+    rejected = []
+
+    for line in lines:
+        if line.startswith("#"):
+            continue
+
+        scheme = line.partition("://")[0].lower()
+
+        if scheme in supported:
+            valid_links.append(line)
+        else:
+            rejected.append(scheme or "未知格式")
+
+    if not valid_links:
+        flash("没有找到支持的节点链接。SOCKS5 分享链接不支持导入。")
+        return redirect(url_for("add_nodes_page"))
+
+    nodes_file = DATA_DIR / "nodes.txt"
+    temp_path = None
+
+    try:
+        # 记录导入前的最大节点 ID。
+        with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM nodes"
+            ).fetchone()
+            previous_max_id = row[0]
+
+        # 追加保存到正式 nodes.txt，不覆盖原文件。
+        if nodes_file.exists() and nodes_file.stat().st_size > 0:
+            with nodes_file.open("rb") as f:
+                f.seek(-1, os.SEEK_END)
+                last_byte = f.read(1)
+
+            with nodes_file.open("a", encoding="utf-8", newline="\n") as f:
+                if last_byte not in (b"\n", b"\r"):
+                    f.write("\n")
+                f.write("\n".join(valid_links) + "\n")
+        else:
+            with nodes_file.open("a", encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(valid_links) + "\n")
+
+        # 临时文件只包含本次提交的链接。
+        # systemd ProtectSystem=strict 下 app/ 为只读；临时文件必须放在可写数据目录。
+        import_dir = DATA_DIR / "tmp"
+        import_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            suffix=".txt",
+            prefix="web-import-",
+            dir=str(import_dir),
+            delete=False,
+        ) as f:
+            f.write("\n".join(valid_links) + "\n")
+            temp_path = Path(f.name)
+
+        # 复用现有导入程序。
+        timeout = min(max(180, len(valid_links) * 60), 3600)
+
+        success, output = run_node_command(
+            "import",
+            "--input",
+            str(temp_path),
+            "--timeout",
+            "20",
+            timeout=timeout,
+        )
+
+        if not success:
+            flash(
+                "节点导入程序执行失败。分享链接已经追加保存到 nodes.txt，"
+                "请检查错误信息：\n" + output
+            )
+            return redirect(url_for("add_nodes_page"))
+
+        # 只读取本次新增的节点，不触碰旧节点。
+        with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
+            conn.row_factory = sqlite3.Row
+
+            new_nodes = conn.execute(
+                """
+                SELECT id, name, protocol, exit_ip, country_code,
+                       country_name, status, group_id
+                FROM nodes
+                WHERE id > ?
+                ORDER BY id
+                """,
+                (previous_max_id,),
+            ).fetchall()
+
+            groups = conn.execute(
+                """
+                SELECT id, country_code, name
+                FROM country_groups
+                """
+            ).fetchall()
+
+            group_map = {
+                row["country_code"].upper(): row["id"]
+                for row in groups
+            }
+
+            assigned = 0
+            unclassified = 0
+            failed = 0
+            duplicates_or_existing = len(valid_links) - len(new_nodes)
+
+            # 只给本次新增、检测成功且有 GeoIP 国家代码的节点分配分类。
+            for node in new_nodes:
+                if node["status"] != "active":
+                    if node["status"] == "failed":
+                        failed += 1
+                    else:
+                        unclassified += 1
+                    continue
+
+                code = (node["country_code"] or "").upper()
+                group_id = group_map.get(code)
+
+                if not group_id:
+                    unclassified += 1
+                    continue
+
+                conn.execute(
+                    "UPDATE nodes SET group_id=? WHERE id=?",
+                    (group_id, node["id"]),
+                )
+                assigned += 1
+
+            conn.commit()
+
+        message = (
+            f"本次提交：{len(valid_links)} 条链接\n"
+            f"新增节点：{len(new_nodes)} 条\n"
+            f"重复或已存在：{max(0, duplicates_or_existing)} 条\n"
+            f"自动分配国家分类：{assigned} 条\n"
+            f"检测失败：{failed} 条\n"
+            f"暂未归类：{unclassified} 条"
+        )
+
+        if rejected:
+            message += "\n不支持的格式已忽略：" + ", ".join(rejected)
+
+        message += "\n\n节点原始链接已追加保存到 nodes.txt。"
+
+        flash(message)
+
+    except Exception as exc:
+        flash(f"添加节点时发生错误：{exc}")
+
+    finally:
+        if temp_path and temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+    return redirect(url_for("add_nodes_page"))
+
+@app.route("/")
+def dashboard():
+    try:
+        data = get_dashboard_data()
+        access_mode = _read_access_mode()
+        actual_bind = "0.0.0.0" if access_mode == "public" else "172.17.0.1"
+        for endpoint in data.get("endpoints", []):
+            if endpoint.get("listen_port"):
+                endpoint["listen_host"] = actual_bind
+        return render_template_string(
+            DASHBOARD_HTML,
+            data=data,
+            csrf_token=get_csrf_token,
+            access_mode=access_mode,
+        )
+    except Exception:
+        app.logger.exception("读取仪表盘数据失败")
+        abort(500)
+
+
+def _read_access_mode():
+    """读取代理入口访问模式；缺省始终为仅 VPS/Docker 内部使用。"""
+    try:
+        value = json.loads(ACCESS_MODE_PATH.read_text(encoding="utf-8")).get("mode", "internal")
+    except (OSError, ValueError, AttributeError):
+        value = "internal"
+    return value if value in ("internal", "public") else "internal"
+
+
+@app.route("/proxy-access-mode", methods=["POST"])
+def set_proxy_access_mode():
+    mode = request.form.get("mode", "").strip().lower()
+    if mode not in ("internal", "public"):
+        flash("访问模式无效。", "error")
+        return redirect(url_for("dashboard"))
+    if not ACCESS_MODE_HELPER.exists():
+        flash("访问模式控制程序不存在；请重新运行安装/升级程序修复组件。", "error")
+        return redirect(url_for("dashboard"))
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", str(ACCESS_MODE_HELPER), mode],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        if result.returncode == 0:
+            detail = (result.stdout or "").strip()
+            flash(detail or ("代理入口已切换为公网访问。" if mode == "public" else "代理入口已切换为仅内部访问。"), "success")
+        else:
+            detail = (result.stderr or result.stdout or "未知错误").strip()
+            flash(f"访问模式切换失败：{detail}", "error")
+    except Exception as exc:
+        flash(f"访问模式切换失败：{exc}", "error")
+    return redirect(url_for("dashboard"))
+
+
+def _public_proxy_host():
+    """读取管理员配置的对外 IP/域名；不把 0.0.0.0/127.0.0.1 当作公网地址。"""
+    value = os.environ.get("PROXY_PUBLIC_HOST", "").strip()
+    if not value and PUBLIC_PROXY_HOST_PATH.exists():
+        value = PUBLIC_PROXY_HOST_PATH.read_text(encoding="utf-8").strip()
+    value = value.removeprefix("http://").removeprefix("https://").strip().strip("/")
+    if value in ("0.0.0.0", "127.0.0.1", "localhost", "::", ""):
+        return ""
+    return value
+
+
+def _store_one_time_credentials(payload):
+    now = time.time()
+    for key in list(_pending_credentials):
+        if _pending_credentials[key]["expires"] < now:
+            _pending_credentials.pop(key, None)
+    token = secrets.token_urlsafe(32)
+    _pending_credentials[token] = {"payload": payload, "expires": now + 300}
+    return token
+
+
+CREDENTIAL_RESULT_HTML = r"""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>代理凭据</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;background:#f4f6f8;margin:0;padding:24px;color:#17202a}
+.wrap{max-width:760px;margin:30px auto;background:#fff;padding:24px;border-radius:12px;box-shadow:0 4px 24px #0001}
+.warn{background:#fff4d6;padding:12px;border-radius:8px;color:#754c00}
+.row{margin:14px 0}.value{display:flex;gap:8px;flex-wrap:wrap}.value input{flex:1;min-width:220px;padding:10px;border:1px solid #ccd2d8;border-radius:7px}
+button,a.btn{padding:10px 14px;border:0;border-radius:7px;background:#2457a7;color:white;text-decoration:none;cursor:pointer}
+small{color:#667085}.uri{font-family:ui-monospace,monospace;font-size:13px}
+</style><div class="wrap">
+<h2>代理凭据已生成</h2>
+<p class="warn">请立即复制并妥善保存。出于安全考虑，密码只在本页面显示一次；离开或刷新后无法再次查看，只能重置密码。</p>
+<div class="row"><b>国家：</b>{{ country_name }} ({{ country_code }})</div>
+<div class="row"><b>协议：</b>{{ protocol|upper }}</div>
+<div class="row"><b>用户名：</b><div class="value"><input id="username" readonly value="{{ username }}"><button onclick="copyValue('username')">复制用户名</button></div></div>
+<div class="row"><b>密码：</b><div class="value"><input id="password" readonly value="{{ password }}"><button onclick="copyValue('password')">复制密码</button></div></div>
+{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">尚未设置公网 IP/域名，暂时无法生成完整代理地址。请返回国家详情页设置“代理公网地址”，之后可以再次重置密码生成地址。</p>{% endif %}
+<p><a class="btn" href="{{ back_url }}">返回国家详情</a></p>
+</div><script>async function copyValue(id){const e=document.getElementById(id);try{await navigator.clipboard.writeText(e.value);alert('已复制');}catch(err){e.focus();e.select();e.setSelectionRange(0,99999);const ok=document.execCommand('copy');alert(ok?'已复制':'复制失败，请手动复制');}}</script></html>"""
+
+
+@app.route("/credentials/<token>")
+def credential_result(token):
+    item = _pending_credentials.pop(token, None)
+    if item is None or item["expires"] < time.time():
+        return "凭据显示链接已失效。为安全起见，请重新重置密码。", 410
+    payload = item["payload"]
+    response = app.make_response(render_template_string(CREDENTIAL_RESULT_HTML, **payload))
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route("/proxy-public-host", methods=["POST"])
+def set_proxy_public_host():
+    value = request.form.get("public_host", "").strip()
+    value = value.removeprefix("http://").removeprefix("https://").strip().strip("/")
+    if len(value) > 253 or any(ch.isspace() for ch in value) or "/" in value:
+        flash("公网地址格式不正确，请填写 IP 或域名，不要带协议和路径。", "error")
+    else:
+        PUBLIC_PROXY_HOST_PATH.write_text(value, encoding="utf-8")
+        try:
+            os.chmod(PUBLIC_PROXY_HOST_PATH, 0o600)
+        except OSError:
+            pass
+        flash("代理公网地址已保存。", "success")
+    return redirect(request.referrer or url_for("dashboard"))
+
+
+@app.route("/country/<int:group_id>")
+def country_detail(group_id):
+    try:
+        data = get_country_detail(group_id)
+
+        if data is None:
+            abort(404)
+
+        actual_bind = "0.0.0.0" if _read_access_mode() == "public" else "172.17.0.1"
+        for endpoint in data.get("endpoints", []):
+            if endpoint.get("listen_port"):
+                endpoint["listen_host"] = actual_bind
+
+        data["account_rows"] = []
+        if ACCOUNT_DB_PATH.exists():
+            gw = _load_gateway_module()
+            gw.init_db(ACCOUNT_DB_PATH)
+            data["account_rows"] = [
+                row for row in gw.list_accounts(ACCOUNT_DB_PATH)
+                if row["country_code"] == data["country"]["country_code"]
+            ]
+
+        return render_template_string(
+            COUNTRY_HTML,
+            data=data,
+            csrf_token=get_csrf_token,
+            public_proxy_host=_public_proxy_host(),
+        )
+
+    except Exception:
+        app.logger.exception("读取国家详情失败")
+        abort(500)
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return "", 204
+
+
+@app.errorhandler(404)
+def not_found(error):
+    return (
+        "<h2>页面不存在</h2>"
+        '<p><a href="/">返回仪表盘</a></p>',
+        404,
+    )
+
+
+@app.errorhandler(500)
+def internal_error(error):
+    return (
+        "<h2>读取数据失败</h2>"
+        "<p>请检查终端中的错误信息和数据库结构。</p>"
+        '<p><a href="/">返回仪表盘</a></p>',
+        500,
+    )
+
+
+# ============================================================
+# 管理员登录与国家账号管理
+# ============================================================
+
+ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录</title><style>body{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:white;padding:28px;border-radius:12px;width:min(360px,calc(100% - 48px));box-shadow:0 4px 24px #0001}input{box-sizing:border-box;width:100%;padding:11px;margin:10px 0;border:1px solid #ccd2d8;border-radius:7px}button{padding:10px 18px;border:0;border-radius:7px;background:#2457a7;color:white;width:100%}.err{color:#b42318}</style><div class="box"><h2>管理后台登录</h2>{% if error %}<p class="err">{{ error }}</p>{% endif %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="password" name="password" placeholder="管理员密码" required autofocus><button>登录</button></form></div></html>"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def admin_login():
+    if not ADMIN_AUTH_PATH.exists():
+        return "管理员密码尚未初始化。请在本机命令行运行：python web_admin_multicountry.py --init-admin", 503
+    error = None
+    if request.method == "POST":
+        now = time.time()
+        key = request.remote_addr or "local"
+        failures, until = _login_failures.get(key, (0, 0))
+        if now < until:
+            error = "尝试次数过多，请稍后再试。"
+        elif _check_admin_password(request.form.get("password", "")):
+            _login_failures.pop(key, None)
+            session.clear()
+            session["admin_authenticated"] = True
+            session.permanent = True
+            next_path = request.args.get("next", "")
+            if not next_path.startswith("/") or next_path.startswith("//"):
+                next_path = url_for("dashboard")
+            return redirect(next_path)
+        else:
+            failures += 1
+            _login_failures[key] = (0, now + 300) if failures >= 5 else (failures, 0)
+            error = "管理员密码错误。"
+    return render_template_string(ADMIN_LOGIN_HTML, error=error, csrf_token=get_csrf_token)
+
+@app.route("/logout", methods=["POST"])
+def admin_logout():
+    session.clear()
+    return redirect(url_for("admin_login"))
+
+@app.route("/accounts")
+def accounts_page():
+    # 旧入口保留兼容，但账号管理统一放在国家详情页。
+    return redirect(url_for("dashboard"))
+
+@app.route("/api/gateway/sessions")
+def gateway_sessions_api():
+    sessions = []
+    if ACCOUNT_DB_PATH.exists():
+        import sqlite3 as _sqlite3
+        conn = _sqlite3.connect(str(ACCOUNT_DB_PATH))
+        conn.row_factory = _sqlite3.Row
+        try:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"accounts", "gateway_sessions"}.issubset(tables):
+                rows = conn.execute("""
+                    SELECT s.session_id, s.protocol, s.started_at,
+                           s.bytes_up, s.bytes_down, s.upload_rate, s.download_rate,
+                           a.country_code, a.username
+                    FROM gateway_sessions s
+                    JOIN accounts a ON a.id=s.account_id
+                    WHERE a.enabled=1
+                    ORDER BY s.started_at DESC
+                """).fetchall()
+                sessions = [dict(row) for row in rows]
+        finally:
+            conn.close()
+    response = jsonify({"sessions": sessions, "count": len(sessions), "updated_at": time.time()})
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+@app.route("/country/<int:group_id>/accounts/add", methods=["POST"])
+def country_account_add(group_id):
+    conn = open_readonly_db()
+    try:
+        country = conn.execute("SELECT id, name, country_code FROM country_groups WHERE id=?", (group_id,)).fetchone()
+    finally:
+        conn.close()
+    if country is None: abort(404)
+    protocol = request.form.get("protocol", "").lower()
+    username = request.form.get("username", "")
+    password = request.form.get("password", "")
+    note = request.form.get("note", "")
+    try:
+        gw = _load_gateway_module()
+        gw.init_db(ACCOUNT_DB_PATH)
+        gw.add_account(ACCOUNT_DB_PATH, country["country_code"], protocol, username, password, note)
+        token = _store_one_time_credentials({
+            "country_name": country["name"], "country_code": country["country_code"],
+            "protocol": protocol, "username": username, "password": password,
+            "proxy_uri": _build_proxy_uri(country["country_code"], protocol, username, password),
+            "back_url": url_for("country_detail", group_id=group_id) + "#country-accounts",
+        })
+        return redirect(url_for("credential_result", token=token))
+    except Exception as exc:
+        flash(f"创建失败：{exc}", "error")
+        return redirect(url_for("country_detail", group_id=group_id) + "#country-accounts")
+
+
+def _build_proxy_uri(country_code, protocol, username, password):
+    host = _public_proxy_host()
+    if not host:
+        return ""
+    conn = open_readonly_db()
+    try:
+        row = conn.execute("""
+            SELECT e.listen_port FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=UPPER(?) AND e.protocol=? AND e.enabled=1
+            LIMIT 1
+        """, (country_code, protocol)).fetchone()
+    finally:
+        conn.close()
+    if row is None or not row["listen_port"]:
+        return ""
+    safe_user = quote(username, safe="")
+    safe_password = quote(password, safe="")
+    return f"{protocol}://{safe_user}:{safe_password}@{host}:{int(row['listen_port'])}"
+
+
+@app.route("/country/<int:group_id>/accounts/<int:account_id>/<action>", methods=["POST"])
+def country_account_action(group_id, account_id, action):
+    conn = open_readonly_db()
+    try:
+        country = conn.execute("SELECT id, name, country_code FROM country_groups WHERE id=?", (group_id,)).fetchone()
+    finally:
+        conn.close()
+    if country is None: abort(404)
+    gw = _load_gateway_module()
+    if not ACCOUNT_DB_PATH.exists(): abort(404)
+    gw.init_db(ACCOUNT_DB_PATH)
+    accounts = gw.list_accounts(ACCOUNT_DB_PATH)
+    account = next((a for a in accounts if a["id"] == account_id), None)
+    if account is None or account["country_code"] != country["country_code"]: abort(404)
+    try:
+        generated_password = None
+        if action == "enable":
+            ok = gw.set_account_enabled(ACCOUNT_DB_PATH, account_id, True)
+        elif action == "disable":
+            ok = gw.set_account_enabled(ACCOUNT_DB_PATH, account_id, False)
+        elif action == "password":
+            generated_password = request.form.get("password", "")
+            ok = gw.update_account_password(ACCOUNT_DB_PATH, account_id, generated_password)
+        elif action == "reset_password":
+            generated_password = secrets.token_urlsafe(18)
+            ok = gw.update_account_password(ACCOUNT_DB_PATH, account_id, generated_password)
+        elif action == "note":
+            ok = gw.update_account_note(ACCOUNT_DB_PATH, account_id, request.form.get("note", ""))
+        elif action == "delete":
+            ok = gw.delete_account(ACCOUNT_DB_PATH, account_id)
+        else:
+            abort(404)
+        if not ok:
+            flash("账号不存在或操作未生效。", "error")
+        elif generated_password is not None:
+            token = _store_one_time_credentials({
+                "country_name": country["name"], "country_code": country["country_code"],
+                "protocol": account["protocol"], "username": account["username"],
+                "password": generated_password,
+                "proxy_uri": _build_proxy_uri(country["country_code"], account["protocol"], account["username"], generated_password),
+                "back_url": url_for("country_detail", group_id=group_id) + "#country-accounts",
+            })
+            return redirect(url_for("credential_result", token=token))
+        else:
+            flash("操作成功。", "success")
+    except Exception as exc:
+        flash(f"操作失败：{exc}", "error")
+    return redirect(url_for("country_detail", group_id=group_id) + "#country-accounts")
+
+# ============================================================
+# 启动
+# ============================================================
+
+if __name__ == "__main__":
+    if "--init-admin" in sys.argv:
+        initialize_admin_password()
+        raise SystemExit(0)
+    print("=" * 55)
+    print("sing-box 节点管理后台（管理员登录保护）")
+    print(f"数据库：{DB_PATH}")
+    print(f"数据目录：{DATA_DIR}")
+    print(f"访问地址：http://{HOST}:{PORT}（仅本机；Apache 外部路径 /admin/）")
+    print("当前模式：本地管理，需管理员登录")
+    print("节点选择、检测和移动操作会更新数据库")
+    print("手动检测时会启动临时 sing-box 进程")
+    print("不会修改或重启长期运行的代理服务")
+    print("=" * 55)
+
+    app.run(
+        host=HOST,
+        port=PORT,
+        debug=False,
+        use_reloader=False,
+    )

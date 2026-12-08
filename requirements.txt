@@ -1,0 +1,6 @@
+Flask>=3.1,<4
+Werkzeug>=3.1,<4
+Gunicorn>=23,<24
+pycountry>=24.6
+Babel>=2.15
+maxminddb>=2.6

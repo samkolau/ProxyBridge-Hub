@@ -1,0 +1,2 @@
+# 示例节点：后续请替换为你自己的真实节点链接
+hysteria2://password@1.2.3.4:65534?sni=www.bing.com&insecure=1#test

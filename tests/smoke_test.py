@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Offline end-to-end smoke test using reserved example domains/IP addresses only."""
+from __future__ import annotations
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app"
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def run(args, env):
+    result = subprocess.run(args, cwd=APP, env=env, text=True, capture_output=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"Command failed: {args}\n{result.stdout}\n{result.stderr}")
+    return result.stdout.strip()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="multicountry-smoke-") as tmp:
+        root = Path(tmp)
+        data, config = root / "data", root / "config"
+        data.mkdir(); config.mkdir()
+        db = data / "nodes.db"
+        account_db = data / "account-gateway.db"
+        nodes_file = data / "nodes.txt"
+        (config / "endpoint-port-settings.json").write_text(json.dumps({"start_port": 32000}), encoding="utf-8")
+        nodes_file.write_text(
+            "# Synthetic only; reserved example.invalid domain\n"
+            "vless://11111111-1111-4111-8111-111111111111@example.invalid:443?encryption=none&security=tls&sni=example.invalid&type=tcp#TEST-TH-VLESS\n"
+            "vmess://eyJhZGQiOiJleGFtcGxlLmludmFsaWQiLCJwb3J0IjoiNDQzIiwiaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJhaWQiOiIwIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJleGFtcGxlLmludmFsaWQiLCJwYXRoIjoiL3Rlc3QiLCJ0bHMiOiJ0bHMifQ==#TEST-TW-VMESS\n"
+            "hy2://fake-password@example.invalid:443?sni=example.invalid#TEST-JP-HY2\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env["MULTICOUNTRY_DATA_DIR"] = str(data)
+        env["MULTICOUNTRY_CONFIG_DIR"] = str(config)
+        parser = APP / "singbox_link_parser_multicountry.py"
+
+        # Regression: parser default generated artifacts must live in writable config/,
+        # never in the read-only application source directory.
+        parser_source = parser.read_text(encoding="utf-8")
+        assert 'default=CONFIG_DIR / "sing-box-country-entrypoints.json"' in parser_source
+        assert 'default=CONFIG_DIR / "gateway-endpoints.json"' in parser_source
+        web_source = (APP / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        assert 'import_dir = DATA_DIR / "tmp"' in web_source
+        assert 'dir=str(import_dir)' in web_source
+        assert 'dir=str(SCRIPT_DIR)' not in web_source
+
+        out = run([sys.executable, str(parser), "--db", str(db), "import", "--input", str(nodes_file), "--no-detect"], env)
+        assert "新增 3 条" in out, out
+
+        with sqlite3.connect(db) as conn:
+            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
+            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
+            gid = conn.execute("SELECT id FROM country_groups WHERE country_code='TH'").fetchone()[0]
+            conn.execute("UPDATE nodes SET exit_ip='203.0.113.10',country_code='TH',country_name='Thailand',status='active',group_id=? WHERE id=1", (gid,))
+            conn.execute("UPDATE nodes SET exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan',status='active' WHERE id=2")
+            conn.execute("UPDATE nodes SET exit_ip='192.0.2.30',country_code='JP',country_name='Japan',status='active' WHERE id=3")
+            conn.commit()
+
+        run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "1"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "init"], env)
+        with sqlite3.connect(db) as conn:
+            us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US') ORDER BY protocol").fetchall()
+        assert {int(row[1]) for row in us_ports} == {32000, 32001}, us_ports
+        socks_port, http_port = free_port(), free_port()
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "socks5", "--port", str(socks_port)], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "http", "--port", str(http_port)], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "http"], env)
+
+        singbox_config = config / "sing-box-country-entrypoints.json"
+        gateway_config = config / "gateway-endpoints.json"
+        run([sys.executable, str(parser), "--db", str(db), "entrypoints",
+             "--output", str(singbox_config), "--report", str(config / "report.json"),
+             "--credentials", str(root / "secrets.txt"), "--gateway-config", str(gateway_config),
+             "--internal-port-start", "24000", "--api-port", "29090", "--listen", "127.0.0.1"], env)
+        sb = json.loads(singbox_config.read_text(encoding="utf-8"))
+        gwc = json.loads(gateway_config.read_text(encoding="utf-8"))
+        assert sb["inbounds"][0]["listen"] == "127.0.0.1"
+        assert len(gwc["endpoints"]) == 2
+
+        spec = importlib.util.spec_from_file_location("gateway_module", APP / "account_gateway_multicountry.py")
+        gateway_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gateway_module)
+        gateway_module.init_db(account_db)
+        gateway_module.add_account(account_db, "TH", "socks5", "smoke-user", "fake-password-123", "synthetic test")
+        assert gateway_module.verify_account(account_db, "TH", "socks5", "smoke-user", "fake-password-123")
+        assert not gateway_module.verify_account(account_db, "TH", "socks5", "smoke-user", "wrong-password")
+
+        # Run the actual gateway listener using a second temporary config with loopback binds.
+        runtime_config = json.loads(gateway_config.read_text(encoding="utf-8"))
+        runtime_config["endpoints"] = [
+            {**ep, "listen_host": "127.0.0.1"} for ep in runtime_config["endpoints"]
+        ]
+        runtime_gateway = config / "gateway-loopback.json"
+        runtime_gateway.write_text(json.dumps(runtime_config), encoding="utf-8")
+        proc = subprocess.Popen([sys.executable, str(APP / "account_gateway_multicountry.py"),
+                                 "--db", str(account_db), "serve", "--config", str(runtime_gateway)],
+                                cwd=APP, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ready = set()
+            for _ in range(50):
+                if proc.poll() is not None:
+                    raise RuntimeError("gateway process exited before listeners were ready")
+                for port in (socks_port, http_port):
+                    if port not in ready:
+                        try:
+                            with socket.create_connection(("127.0.0.1", port), timeout=.15):
+                                ready.add(port)
+                        except OSError:
+                            pass
+                if len(ready) == 2:
+                    break
+                time.sleep(.1)
+            assert ready == {socks_port, http_port}, f"gateway listeners not ready: {ready}"
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill(); proc.wait()
+
+        print("PASS: import 3 protocols (no live network probe)")
+        print("PASS: Web upload temp files and generated config defaults target writable data/config directories")
+        print("PASS: synthetic country classification and manual node selection")
+        print("PASS: SOCKS5/HTTP endpoint initialization, installer-configured port allocation and enable")
+        print("PASS: sing-box and gateway config generation; private sing-box bind")
+        print("PASS: account DB, password hash verification and wrong-password rejection")
+        print("PASS: gateway process starts and binds both local test ports")
+
+        # The privileged mode-switch helper is tested without invoking systemctl.
+        helper_path = ROOT / "bin" / "set_proxy_access_mode.py"
+        helper_spec = importlib.util.spec_from_file_location("access_mode_helper", helper_path)
+        helper = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(helper)
+        internal_cfg = helper.build_updated_config(gwc, "internal")
+        public_cfg = helper.build_updated_config(gwc, "public")
+        assert all(x["listen_host"] == "172.17.0.1" for x in internal_cfg["endpoints"])
+        assert all(x["listen_host"] == "0.0.0.0" for x in public_cfg["endpoints"])
+        assert all(x["listen"] == "127.0.0.1" for x in sb["inbounds"])
+        helper.probe_ports(gwc)
+        conflict_sock = socket.socket()
+        conflict_sock.bind(("127.0.0.1", socks_port))
+        try:
+            try:
+                helper.probe_ports(gwc)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("busy gateway port was not detected")
+        finally:
+            conflict_sock.close()
+        try:
+            helper.build_updated_config(gwc, "invalid")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid access mode was accepted")
+        print("PASS: access mode switches only gateway binds; sing-box upstream stays loopback")
+        print("PASS: stopped-gateway port checks detect occupied TCP ports")
+        print("NOTE: Web UI runtime is separately dependent on Flask/Gunicorn packages.")
+
+
+if __name__ == "__main__":
+    main()
