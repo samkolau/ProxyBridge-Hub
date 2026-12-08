@@ -323,9 +323,9 @@ def get_dashboard_data():
 
         endpoint_stats = conn.execute("""
             SELECT
-                COUNT(*) AS total,
-                SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled,
-                SUM(CASE WHEN enabled = 0 THEN 1 ELSE 0 END) AS disabled
+                COUNT(*) * 2 AS total,
+                SUM(COALESCE(internal_enabled,0) + COALESCE(external_enabled,0)) AS enabled,
+                COUNT(*) * 2 - SUM(COALESCE(internal_enabled,0) + COALESCE(external_enabled,0)) AS disabled
             FROM proxy_endpoints
         """).fetchone()
 
@@ -336,7 +336,11 @@ def get_dashboard_data():
                 e.protocol,
                 e.enabled,
                 e.listen_host,
-                e.listen_port
+                e.listen_port,
+                e.internal_enabled,
+                e.internal_port,
+                e.external_enabled,
+                e.external_port
             FROM proxy_endpoints e
             JOIN country_groups g
                 ON g.id = e.group_id
