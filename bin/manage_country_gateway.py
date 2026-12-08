@@ -7,9 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import grp
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,7 +17,7 @@ PREFIX = Path("/opt/multicountry-proxy")
 DB_PATH = PREFIX / "data" / "nodes.db"
 CONFIG_DIR = PREFIX / "config"
 AGGREGATE_CONFIG = CONFIG_DIR / "gateway-endpoints.json"
-GATEWAY_DIR = CONFIG_DIR / "gateways"
+GATEWAY_DIR = Path("/var/lib/multicountry-proxy/gateways")
 MODE_FILE = Path("/var/lib/multicountry-proxy/access-mode.json")
 SERVICE_PREFIX = "multicountry-gateway@"
 INTERNAL_HOST = "172.17.0.1"
@@ -96,21 +94,14 @@ def load_mode() -> str:
 
 
 def load_endpoint_rows() -> list[dict]:
-    if not DB_PATH.is_file():
-        raise FileNotFoundError(f"节点数据库不存在：{DB_PATH}")
-    uri = DB_PATH.as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute("""
-            SELECT UPPER(g.country_code) AS country_code,
-                   e.protocol, e.enabled, e.listen_host, e.listen_port,
-                   e.internal_enabled, e.internal_port,
-                   e.external_enabled, e.external_port
-            FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            ORDER BY UPPER(g.country_code), e.protocol
-        """).fetchall()
-    return [dict(row) for row in rows]
+    output = checked_app("gateway-db", "list-endpoints")
+    try:
+        rows = json.loads(output.splitlines()[-1])
+    except (ValueError, IndexError, TypeError) as exc:
+        raise RuntimeError("应用程序返回的入口数据库数据无效") from exc
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError("应用程序返回的入口数据库数据格式无效")
+    return rows
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -180,16 +171,9 @@ def generate_global_config() -> None:
         "--api-port", "29090",
         "--listen", listen_host,
     )
-    os.chmod(SINGBOX_CONFIG, 0o640)
-    os.chown(SINGBOX_CONFIG, -1, grp.getgrnam("multicountry").gr_gid)
-    os.chmod(AGGREGATE_CONFIG, 0o640)
-    os.chown(AGGREGATE_CONFIG, -1, grp.getgrnam("multicountry").gr_gid)
-    os.chmod(CREDENTIALS_FILE, 0o600)
-    os.chown(CREDENTIALS_FILE, -1, grp.getgrnam("multicountry").gr_gid)
-    os.chmod(REPORT_FILE, 0o640)
-    os.chown(REPORT_FILE, -1, grp.getgrnam("multicountry").gr_gid)
     check = subprocess.run(
-        [str(PREFIX / "bin" / "sing-box"), "check", "-c", str(SINGBOX_CONFIG)],
+        ["/usr/sbin/runuser", "-u", "multicountry", "--",
+         str(PREFIX / "bin" / "sing-box"), "check", "-c", str(SINGBOX_CONFIG)],
         text=True, capture_output=True, timeout=30, check=False,
     )
     if check.returncode:
@@ -218,38 +202,7 @@ def migrate_legacy_gateway() -> None:
 def activate_country(country: str) -> None:
     """Provision and start one country if it has at least one valid upstream profile."""
     code = normalize_country(country)
-    with sqlite3.connect(DB_PATH) as conn:
-        tables = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )}
-        if "upstream_profiles" in tables:
-            valid_profiles = conn.execute("""
-                SELECT COUNT(*)
-                FROM upstream_profiles p
-                JOIN country_groups g ON g.id=p.group_id
-                JOIN nodes n ON n.id=p.node_id
-                WHERE UPPER(g.country_code)=? AND p.enabled=1
-                  AND n.status='active' AND n.enabled=1
-                  AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
-                  AND n.country_code IS NOT NULL
-                  AND UPPER(n.country_code)=UPPER(g.country_code)
-                  AND n.group_id=g.id
-            """, (code,)).fetchone()[0]
-            if not valid_profiles:
-                raise RuntimeError(f"{code} 没有检测成功且出口国家匹配的启用上游方案，请先在国家详情页添加或修复上游。")
-        else:
-            selected = conn.execute("""
-                SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code),
-                       UPPER(g.country_code)
-                FROM country_selections s
-                JOIN nodes n ON n.id=s.node_id
-                JOIN country_groups g ON g.id=s.group_id
-                WHERE UPPER(g.country_code)=?
-            """, (code,)).fetchone()
-            if not selected:
-                raise RuntimeError(f"{code} 尚未选择可用出口节点。")
-            if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
-                raise RuntimeError(f"{code} 当前出口节点不可用或出口国家不匹配，请重新选择节点。")
+    checked_app("gateway-db", "validate-country", code)
 
     migrate_legacy_gateway()
     print(checked_app("endpoint", "init"))
@@ -264,35 +217,8 @@ def activate_country(country: str) -> None:
             initial_mode = "internal"
         if initial_mode not in ("internal", "public"):
             initial_mode = "internal"
-        with sqlite3.connect(DB_PATH, timeout=15) as init_conn:
-            init_conn.execute("BEGIN IMMEDIATE")
-            if initial_mode == "internal":
-                init_conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET internal_enabled=1, enabled=1, listen_host='172.17.0.1'
-                    WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
-                      AND internal_enabled=0 AND external_enabled=0
-                """, (code,))
-            else:
-                init_conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET external_enabled=1, enabled=0
-                    WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
-                      AND internal_enabled=0 AND external_enabled=0
-                """, (code,))
-            init_conn.commit()
-    with sqlite3.connect(DB_PATH, timeout=15) as conn:
-        conn.row_factory = sqlite3.Row
-        conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute("""
-            SELECT e.id, e.internal_port, e.external_port
-            FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=?
-        """, (code,)).fetchall()
-        if len(rows) != 2 or any(not row["internal_port"] or not row["external_port"] for row in rows):
-            raise RuntimeError(f"{code} 的内部/外部 SOCKS5 / HTTP 入口端口未能完整分配。")
-        conn.commit()
+        checked_app("gateway-db", "activate-country", code, initial_mode)
+
 
     generate_global_config()
     singbox_active = run_systemctl(
@@ -443,71 +369,27 @@ def apply_endpoint_transaction(
     service = f"{SERVICE_PREFIX}{code}.service"
     service_was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     service_was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    old_row = None
-    old_values = None
+    snapshot_output = checked_app(
+        "gateway-db", "endpoint-apply", code, protocol, access_mode, action,
+        *([str(int(value))] if action == "set" else []),
+    )
+    try:
+        snapshot = json.loads(snapshot_output.splitlines()[-1])
+    except (ValueError, IndexError, TypeError) as exc:
+        raise RuntimeError("应用程序未返回有效的数据库回滚快照") from exc
+    if snapshot.get("country") != code or snapshot.get("protocol") != protocol:
+        raise RuntimeError("应用程序返回的数据库回滚快照与本次操作不匹配")
     aggregate = None
     candidate_config = {"endpoints": []}
-    port_column = "internal_port" if access_mode == "internal" else "external_port"
-    enabled_column = "internal_enabled" if access_mode == "internal" else "external_enabled"
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        old_row = conn.execute("""
-            SELECT e.id, e.enabled, e.listen_host, e.listen_port,
-                   e.internal_enabled, e.internal_port,
-                   e.external_enabled, e.external_port
-            FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=? AND e.protocol=?
-        """, (code, protocol)).fetchone()
-        if old_row is None:
-            raise RuntimeError(f"{code} 的 {protocol} 入口不存在，请先初始化入口")
-        old_values = {key: old_row[key] for key in (
-            "enabled", "listen_host", "listen_port",
-            "internal_enabled", "internal_port", "external_enabled", "external_port",
-        )}
-
-        if action == "set":
-            if access_mode == "internal":
-                conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET internal_port=?, listen_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
-                """, (int(value), int(value), int(old_row["id"])))
-            else:
-                conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET external_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
-                """, (int(value), int(old_row["id"])))
-        else:
-            current_port = old_row[port_column]
-            if action == "enable" and not current_port:
-                raise RuntimeError("该入口尚未设置端口，不能启用")
-            if access_mode == "internal":
-                conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET internal_enabled=?, enabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?
-                """, (1 if action == "enable" else 0, 1 if action == "enable" else 0, int(old_row["id"])))
-            else:
-                conn.execute(
-                    f"UPDATE proxy_endpoints SET {enabled_column}=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    (1 if action == "enable" else 0, int(old_row["id"])),
-                )
-
-        candidate_rows = endpoint_rows_from_connection(conn)
+    if AGGREGATE_CONFIG.is_file():
+        aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
+        candidate_rows = load_endpoint_rows()
         validate_endpoint_conflicts(candidate_rows)
-        if AGGREGATE_CONFIG.is_file():
-            aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
-            candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
-            path = GATEWAY_DIR / f"{code}.json"
-            previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-            probe_new_ports(candidate_config["endpoints"], previous_config if service_was_active else None)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+        candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
+        path = GATEWAY_DIR / f"{code}.json"
+        previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        probe_new_ports(candidate_config["endpoints"], previous_config if service_was_active else None)
+
 
     try:
         sync_country(code)
@@ -536,31 +418,14 @@ def apply_endpoint_transaction(
         rollback_errors = []
         database_restored = False
         try:
-            with sqlite3.connect(DB_PATH, timeout=15) as rollback_conn:
-                rollback_conn.row_factory = sqlite3.Row
-                rollback_conn.execute("BEGIN IMMEDIATE")
-                rollback_conn.execute("""
-                    UPDATE proxy_endpoints
-                    SET enabled=?, listen_host=?, listen_port=?,
-                        internal_enabled=?, internal_port=?,
-                        external_enabled=?, external_port=?, updated_at=CURRENT_TIMESTAMP
-                    WHERE id=?
-                """, (
-                    old_values["enabled"], old_values["listen_host"], old_values["listen_port"],
-                    old_values["internal_enabled"], old_values["internal_port"],
-                    old_values["external_enabled"], old_values["external_port"], int(old_row["id"]),
-                ))
-                rollback_conn.commit()
-                restored_row = rollback_conn.execute("""
-                    SELECT enabled, listen_host, listen_port,
-                           internal_enabled, internal_port, external_enabled, external_port
-                    FROM proxy_endpoints WHERE id=?
-                """, (int(old_row["id"]),)).fetchone()
-                if restored_row is None or any(
-                    restored_row[key] != old_values[key] for key in old_values
-                ):
-                    raise RuntimeError("数据库回滚后复核值不一致")
-                database_restored = True
+            rollback_output = checked_app(
+                "gateway-db", "endpoint-rollback",
+                json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
+            )
+            database_restored = "数据库回滚完成并通过复核" in rollback_output
+            if not database_restored:
+                raise RuntimeError("应用程序未确认数据库回滚")
+
         except Exception as exc:
             rollback_errors.append(f"数据库回滚失败：{exc}")
 
