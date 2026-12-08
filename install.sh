@@ -89,8 +89,10 @@ else
   INITIAL_MODE="internal"
 fi
 
+NEED_GROUP_CREATE=0
+NEED_USER_CREATE=0
 if ! getent group multicountry >/dev/null 2>&1; then
-  GROUP_CREATED=1
+  NEED_GROUP_CREATE=1
 fi
 if id multicountry >/dev/null 2>&1; then
   if ! id -nG multicountry | tr ' ' '\n' | grep -qx multicountry; then
@@ -98,7 +100,7 @@ if id multicountry >/dev/null 2>&1; then
     exit 1
   fi
 else
-  USER_CREATED=1
+  NEED_USER_CREATE=1
 fi
 
 ask() {
@@ -194,20 +196,26 @@ rollback() {
 }
 trap rollback ERR
 
-if [[ "$GROUP_CREATED" -eq 1 ]]; then
+if [[ "$NEED_GROUP_CREATE" -eq 1 ]]; then
   groupadd --system multicountry
+  GROUP_CREATED=1
 fi
-if [[ "$USER_CREATED" -eq 1 ]]; then
+if [[ "$NEED_USER_CREATE" -eq 1 ]]; then
   useradd --system --gid multicountry --home-dir "$PREFIX" --no-create-home --shell /usr/sbin/nologin multicountry
+  USER_CREATED=1
 fi
 
 if [[ ! -d "$STATE_DIR" ]]; then
-  install -d -o root -g multicountry -m 0750 "$STATE_DIR"
+  mkdir "$STATE_DIR"
   STATE_DIR_CREATED=1
+  chown root:multicountry "$STATE_DIR"
+  chmod 0750 "$STATE_DIR"
 fi
 
-install -d -o root -g multicountry -m 0750 "$PREFIX"
+mkdir "$PREFIX"
 PREFIX_CREATED=1
+chown root:multicountry "$PREFIX"
+chmod 0750 "$PREFIX"
 install -d -o multicountry -g multicountry -m 0750 \
   "$PREFIX/app" "$PREFIX/data" "$PREFIX/data/tmp" "$PREFIX/config" \
   "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin" "$PREFIX/config/gateways"
@@ -236,30 +244,30 @@ MULTICOUNTRY_SECRETS_DIR="$PREFIX/secrets" \
 PYTHONPATH="$PREFIX/app" \
   "$PREFIX/venv/bin/python" -c 'import os; from pathlib import Path; from initialize_database import initialize_nodes_db, initialize_account_db; d=Path(os.environ["MULTICOUNTRY_DATA_DIR"]); initialize_nodes_db(d / "nodes.db"); initialize_account_db(d / "account-gateway.db")'
 
-install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"
 CREATED_FILES+=("$HELPER")
-install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"
+install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"
 CREATED_FILES+=("$GATEWAY_HELPER")
+install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"
 
+CREATED_FILES+=("$SUDOERS_FILE")
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
 multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z], $GATEWAY_HELPER sync-all, $GATEWAY_HELPER refresh-all
 EOF
-CREATED_FILES+=("$SUDOERS_FILE")
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
 
-install -m 0644 "$ROOT/systemd/proxy-admin.service" "$ADMIN_UNIT"
-CREATED_FILES+=("$ADMIN_UNIT")
-install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
-CREATED_FILES+=("$SINGBOX_UNIT")
-install -m 0644 "$ROOT/systemd/account-gateway.service" "$LEGACY_GATEWAY_UNIT"
-CREATED_FILES+=("$LEGACY_GATEWAY_UNIT")
-install -m 0644 "$ROOT/systemd/multicountry-gateway@.service" "$COUNTRY_GATEWAY_UNIT"
-CREATED_FILES+=("$COUNTRY_GATEWAY_UNIT")
-install -m 0644 "$ROOT/systemd/multicountry-gateway.target" "$GATEWAY_TARGET_UNIT"
-CREATED_FILES+=("$GATEWAY_TARGET_UNIT")
 SYSTEMD_RELOAD_NEEDED=1
+CREATED_FILES+=("$ADMIN_UNIT")
+install -m 0644 "$ROOT/systemd/proxy-admin.service" "$ADMIN_UNIT"
+CREATED_FILES+=("$SINGBOX_UNIT")
+install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
+CREATED_FILES+=("$LEGACY_GATEWAY_UNIT")
+install -m 0644 "$ROOT/systemd/account-gateway.service" "$LEGACY_GATEWAY_UNIT"
+CREATED_FILES+=("$COUNTRY_GATEWAY_UNIT")
+install -m 0644 "$ROOT/systemd/multicountry-gateway@.service" "$COUNTRY_GATEWAY_UNIT"
+CREATED_FILES+=("$GATEWAY_TARGET_UNIT")
+install -m 0644 "$ROOT/systemd/multicountry-gateway.target" "$GATEWAY_TARGET_UNIT"
 
 chown -R multicountry:multicountry \
   "$PREFIX/app" "$PREFIX/data" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin"
