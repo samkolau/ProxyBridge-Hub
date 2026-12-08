@@ -265,6 +265,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
     SSLCertificateKeyFile "{key}"
     ProxyPreserveHost On
     RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Host "{host}"
     ProxyPass / http://127.0.0.1:{backend}/
     ProxyPassReverse / http://127.0.0.1:{backend}/
 </VirtualHost>
@@ -306,6 +307,7 @@ server {{
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host {host};
     }}
 }}
 """.format(host=host, port=port, cert=cert, key=key, backend=ADMIN_PORT, webroot=webroot)
@@ -338,7 +340,9 @@ def caddy_setup(host, port, email, cert_pair):
     body = """# Managed by Multi-country Proxy Manager.
 {address} {{
     {tls}
-    reverse_proxy 127.0.0.1:{backend}
+    reverse_proxy 127.0.0.1:{backend} {{
+        header_up X-Forwarded-Host {host}
+    }}
 }}
 """.format(address=address, tls=tls, backend=ADMIN_PORT)
     write_new(conf, body)
