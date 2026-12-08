@@ -28,19 +28,23 @@ class CountryActivationTests(unittest.TestCase):
                 CREATE TABLE nodes(id INTEGER PRIMARY KEY, status TEXT, enabled INTEGER,
                                    exit_ip TEXT, country_code TEXT);
                 CREATE TABLE country_selections(group_id INTEGER, node_id INTEGER);
-                CREATE TABLE proxy_endpoints(id INTEGER PRIMARY KEY, group_id INTEGER,
-                    protocol TEXT, listen_port INTEGER, enabled INTEGER, updated_at TEXT);
+                CREATE TABLE proxy_endpoints(
+                    id INTEGER PRIMARY KEY, group_id INTEGER, protocol TEXT,
+                    listen_port INTEGER, enabled INTEGER, internal_enabled INTEGER,
+                    internal_port INTEGER, external_enabled INTEGER, external_port INTEGER,
+                    updated_at TEXT
+                );
                 INSERT INTO country_groups VALUES(1, 'Testland', 'AA');
                 INSERT INTO nodes VALUES(7, 'active', 1, '203.0.113.7', 'AA');
                 INSERT INTO country_selections VALUES(1, 7);
-                INSERT INTO proxy_endpoints VALUES(1, 1, 'socks5', 32100, 0, '');
-                INSERT INTO proxy_endpoints VALUES(2, 1, 'http', 32101, 0, '');
+                INSERT INTO proxy_endpoints VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
+                INSERT INTO proxy_endpoints VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
             """)
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_activate_enables_both_protocols_and_starts_shared_core(self):
+    def test_activate_preserves_independent_listener_states_and_starts_shared_core(self):
         calls = []
 
         def fake_systemctl(*args):
@@ -73,10 +77,14 @@ class CountryActivationTests(unittest.TestCase):
             MODULE.activate_country("aa")
 
         with sqlite3.connect(self.db) as conn:
-            states = dict(conn.execute(
-                "SELECT protocol, enabled FROM proxy_endpoints"
-            ).fetchall())
-        self.assertEqual(states, {"socks5": 1, "http": 1})
+            states = {
+                row[0]: (row[1], row[2], row[3])
+                for row in conn.execute("""
+                    SELECT protocol, internal_enabled, external_enabled, enabled
+                    FROM proxy_endpoints
+                """)
+            }
+        self.assertEqual(states, {"socks5": (1, 0, 1), "http": (1, 0, 1)})
         self.assertIn(("migrate-legacy",), calls)
         self.assertIn(("generate-config",), calls)
         self.assertIn(("restart", "multicountry-singbox.service"), calls)

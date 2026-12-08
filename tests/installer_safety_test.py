@@ -21,7 +21,8 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('python3 -m venv "$VENV_PREFLIGHT_DIR/check"', self.source)
         self.assertIn('PROXY_START_PORT=$((10#$PROXY_START_PORT))', self.source)
         self.assertIn('ADMIN_PORT=$((10#$ADMIN_PORT))', self.source)
-        self.assertIn('python3 - "$PROXY_START_PORT" "$ADMIN_PORT" <<\'PY\'', self.source)
+        self.assertIn('python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<\'PY\'', self.source)
+        self.assertIn("PORT_GAP < 5000 || PORT_GAP > 10000", self.source)
         self.assertIn('sed "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
         self.assertLess(
             self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
@@ -81,7 +82,7 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('chmod 0440 "$SUDOERS_FILE"', self.source)
         self.assertIn('visudo -cf "$SUDOERS_FILE" >/dev/null', self.source)
         policy_lines = [line for line in self.source.splitlines() if line.startswith("multicountry ALL=(root) NOPASSWD:")]
-        self.assertEqual(len(policy_lines), 5)
+        self.assertEqual(len(policy_lines), 8)
         self.assertEqual(len(policy_lines), len(set(policy_lines)))
 
     def test_admin_autostart_is_explicitly_documented_without_starting_other_services(self):
@@ -160,12 +161,12 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
 
-    def test_examples_follow_access_mode_and_real_enabled_ports(self):
-        self.assertIn('host = "172.17.0.1" if mode == "internal" else _public_proxy_host()', self.app_source)
-        self.assertIn('if not endpoint.get("enabled") or not port', self.app_source)
-        self.assertIn('f"{protocol}://账号:密码@{host}:{int(port)}"', self.app_source)
-        self.assertIn('外部设备和 VPS 本机均可使用下方公网地址连接', self.app_source)
-        self.assertIn('仅供本机 VPS 上能够访问 Docker 网桥地址的容器/服务使用', self.app_source)
+    def test_examples_show_independent_internal_and_external_ports(self):
+        self.assertIn('endpoint.get("internal_enabled")', self.app_source)
+        self.assertIn('endpoint.get("external_enabled")', self.app_source)
+        self.assertIn('"172.17.0.1"', self.app_source)
+        self.assertIn('_public_proxy_host()', self.app_source)
+        self.assertIn('内部和外部入口可以独立运行', self.app_source)
 
     def test_country_account_examples_poll_for_access_mode_changes(self):
         self.assertIn('@app.route("/api/country/<int:group_id>/proxy-examples")', self.app_source)
