@@ -25,3 +25,8 @@ class WebAdminAccessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+    def test_health_endpoint_is_public_for_readiness_probe(self):
+        self.assertIn('@app.route("/healthz")', self.source)
+        self.assertIn('def admin_healthz():', self.source)
+        self.assertIn('"admin_healthz"', self.source)
