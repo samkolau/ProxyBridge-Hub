@@ -66,14 +66,25 @@ def main():
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
             conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
-            gid = conn.execute("SELECT id FROM country_groups WHERE country_code='TH'").fetchone()[0]
-            conn.execute("UPDATE nodes SET exit_ip='203.0.113.10',country_code='TH',country_name='Thailand',status='active',group_id=? WHERE id=1", (gid,))
-            conn.execute("UPDATE nodes SET exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan',status='active' WHERE id=2")
-            conn.execute("UPDATE nodes SET exit_ip='192.0.2.30',country_code='JP',country_name='Japan',status='active' WHERE id=3")
+            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Taiwan','TW',datetime('now'))")
+            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Japan','JP',datetime('now'))")
+            gids = {
+                row[1]: row[0]
+                for row in conn.execute("SELECT id,country_code FROM country_groups")
+            }
+            conn.execute("UPDATE nodes SET exit_ip='203.0.113.10',country_code='TH',country_name='Thailand',status='active',group_id=? WHERE id=1", (gids["TH"],))
+            conn.execute("UPDATE nodes SET exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan',status='active',group_id=? WHERE id=2", (gids["TW"],))
+            conn.execute("UPDATE nodes SET exit_ip='192.0.2.30',country_code='JP',country_name='Japan',status='active',group_id=? WHERE id=3", (gids["JP"],))
             conn.commit()
 
         run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "1"], env)
+        run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "2"], env)
+        run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "3"], env)
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "init"], env)
+        for country in ("JP", "TW"):
+            for protocol in ("socks5", "http"):
+                run([sys.executable, str(parser), "--db", str(db), "endpoint", "disable",
+                     "--country", country, "--protocol", protocol], env)
         with sqlite3.connect(db) as conn:
             us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US') ORDER BY protocol").fetchall()
         assert {int(row[1]) for row in us_ports} == {32000, 32001}, us_ports
