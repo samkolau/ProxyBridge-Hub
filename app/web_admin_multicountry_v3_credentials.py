@@ -3639,8 +3639,41 @@ COUNTRY_HTML = """
     
     <section class="section" id="country-upstreams">
         <h2>上游线路管理</h2>
-        <p class="management-note">首页仍只显示一个国家。这里的每个上游方案独立选择一条已检测成功且出口国家匹配的原始节点；不同上游可以选择同一条原始节点。</p>
-        <div class="form-panel">
+        <p class="management-note">首页仍只显示一个国家。每个上游方案独立选择一条检测成功且出口国家匹配的原始节点；不同上游可以选择同一条原始节点。</p>
+        <div class="upstream-tabs" style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
+            {% for profile in data.upstream_profiles %}
+            <button type="button" class="upstream-tab" data-upstream-tab="{{ profile.profile_key }}" onclick="showUpstreamPanel('{{ profile.profile_key }}')">{{ profile.name }}</button>
+            {% endfor %}
+            <button type="button" class="upstream-tab" data-upstream-tab="add" onclick="showUpstreamPanel('add')">＋ 添加上游</button>
+        </div>
+        {% for profile in data.upstream_profiles %}
+        <div class="form-panel upstream-panel" data-upstream-panel="{{ profile.profile_key }}" {% if not loop.first %}hidden{% endif %}>
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+                <strong>{{ profile.name }}</strong>
+                <span class="status {{ 'good' if profile.selectable else 'off' }}">{{ '检测成功，可用' if profile.selectable else '节点异常或国家不匹配' }}</span>
+            </div>
+            <form method="POST" action="{{ url_for('country_upstream_update', group_id=data.country.id, profile_key=profile.profile_key) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input name="name" value="{{ profile.name }}" maxlength="64" required>
+                <select name="node_id" required>
+                    {% for node in data.profile_nodes %}
+                    <option value="{{ node.id }}" {% if node.id == profile.node_id %}selected{% endif %}>#{{ node.id }} {{ node.name }} · {{ node.protocol|upper }} · {{ node.exit_ip }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" {% if not data.profile_nodes %}disabled{% endif %}>保存上游</button>
+            </form>
+            <p class="management-note">当前原始节点：#{{ profile.node_id }} {{ profile.node_name }} · {{ profile.node_protocol|upper }} · {{ profile.exit_ip }}</p>
+            {% if not profile.profile_key.startswith('default-') %}
+            <form method="POST" action="{{ url_for('country_upstream_delete', group_id=data.country.id, profile_key=profile.profile_key) }}" style="margin-top:8px;" onsubmit="return confirm('确定删除 {{ profile.name }}？绑定账号必须先迁移到其他上游。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="danger" type="submit">删除此上游</button>
+            </form>
+            {% else %}
+            <p class="management-note">这是默认上游1，旧账号会自动使用它，因此不能删除；可以修改它的节点。</p>
+            {% endif %}
+        </div>
+        {% endfor %}
+        <div class="form-panel upstream-panel" data-upstream-panel="add" {% if data.upstream_profiles %}hidden{% endif %}>
             <h3>添加上游方案</h3>
             <form method="POST" action="{{ url_for('country_upstream_add', group_id=data.country.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -3655,33 +3688,16 @@ COUNTRY_HTML = """
             </form>
             {% if not data.profile_nodes %}<p class="management-note">当前没有符合条件的可用节点，请先检测节点并归入本国家。</p>{% endif %}
         </div>
-        {% if data.upstream_profiles %}
-            {% for profile in data.upstream_profiles %}
-            <div class="form-panel" style="margin-top:12px;">
-                <form method="POST" action="{{ url_for('country_upstream_update', group_id=data.country.id, profile_key=profile.profile_key) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input name="name" value="{{ profile.name }}" maxlength="64" required>
-                    <select name="node_id" required>
-                        {% for node in data.profile_nodes %}
-                        <option value="{{ node.id }}" {% if node.id == profile.node_id %}selected{% endif %}>#{{ node.id }} {{ node.name }} · {{ node.protocol|upper }} · {{ node.exit_ip }}</option>
-                        {% endfor %}
-                    </select>
-                    <span class="status {{ 'good' if profile.node_status == 'active' and profile.node_enabled else 'off' }}">{{ profile.node_name }} · {{ profile.node_status }}</span>
-                    <button type="submit">保存上游</button>
-                </form>
-                {% if not profile.profile_key.startswith('default-') %}
-                <form method="POST" action="{{ url_for('country_upstream_delete', group_id=data.country.id, profile_key=profile.profile_key) }}" style="margin-top:8px;" onsubmit="return confirm('确定删除 {{ profile.name }}？绑定账号必须先迁移到其他上游。');">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button class="danger" type="submit">删除此上游</button>
-                </form>
-                {% else %}
-                <p class="management-note">这是默认上游1，旧账号会自动使用它，因此不能删除；可以修改它的节点。</p>
-                {% endif %}
-            </div>
-            {% endfor %}
-        {% else %}
-            <div class="panel empty">尚未配置上游方案。请先选择一个检测成功的节点添加上游。</div>
-        {% endif %}
+        <script>
+        function showUpstreamPanel(key) {
+            document.querySelectorAll('[data-upstream-panel]').forEach(function (panel) {
+                panel.hidden = panel.getAttribute('data-upstream-panel') !== key;
+            });
+            document.querySelectorAll('[data-upstream-tab]').forEach(function (tab) {
+                tab.classList.toggle('active', tab.getAttribute('data-upstream-tab') === key);
+            });
+        }
+        </script>
     </section>
 
     <section class="section" id="country-proxy-activation">
