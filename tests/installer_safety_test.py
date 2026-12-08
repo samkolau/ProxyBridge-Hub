@@ -128,5 +128,32 @@ class NodeCheckLiveLogTests(unittest.TestCase):
         self.assertIn("url_for('node_check_history_api')|tojson", self.app_source)
 
 
+
+class NodeAutoGroupingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.parser_source = (ROOT / "app" / "singbox_link_parser_multicountry.py").read_text(encoding="utf-8")
+        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+
+    def test_batch_rechecks_run_auto_group_after_detection(self):
+        pending = self.parser_source.split("def check_pending_nodes(args):", 1)[1].split("def check_all_nodes(args):", 1)[0]
+        all_nodes = self.parser_source.split("def check_all_nodes(args):", 1)[1].split("def move_node(args):", 1)[0]
+        self.assertIn('auto_group_nodes(argparse.Namespace(db=args.db))', pending)
+        self.assertIn('auto_group_nodes(argparse.Namespace(db=args.db))', all_nodes)
+        self.assertIn("检测后自动归类", pending)
+        self.assertIn("检测后自动归类", all_nodes)
+
+    def test_auto_group_creates_groups_and_corrects_wrong_existing_group(self):
+        self.assertIn("INSERT OR IGNORE INTO country_groups", self.parser_source)
+        self.assertIn("n.group_id IS NULL OR n.group_id != g.id", self.parser_source)
+        self.assertIn("group_id != ?", self.parser_source)
+
+    def test_add_nodes_page_has_one_click_auto_group_button(self):
+        self.assertIn('action="{{ url_for(\'auto_group_nodes_web\') }}"', self.app_source)
+        self.assertIn('name="return_to" value="add_nodes"', self.app_source)
+        self.assertIn("一键归类成功节点", self.app_source)
+        self.assertIn('request.form.get("return_to") == "add_nodes"', self.app_source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
