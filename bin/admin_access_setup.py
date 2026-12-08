@@ -31,6 +31,7 @@ ENABLED_MODULES = []
 ENABLED_CONFS = []
 RELOAD_SERVICES = set()
 TIMER_WAS_ENABLED = None
+TIMER_STATES_BEFORE = {}
 CERTBOT_BINARY = None
 CERTBOT_TIMER = None
 
@@ -605,7 +606,7 @@ def rollback_from_result(path):
 
 
 def main():
-    global TIMER_WAS_ENABLED
+    global TIMER_WAS_ENABLED, TIMER_STATES_BEFORE
     parser = argparse.ArgumentParser()
     parser.add_argument("--admin-port", type=int)
     parser.add_argument("--proxy-start-port", type=int)
@@ -619,6 +620,10 @@ def main():
     if not args.admin_port or not args.proxy_start_port or not args.external_proxy_start_port or not args.result_file:
         parser.error("--admin-port, proxy start ports and --result-file are required")
     global ADMIN_PORT
+    TIMER_STATES_BEFORE = {
+        "certbot.timer": run(["systemctl", "is-enabled", "certbot.timer"], check=False).returncode == 0,
+        "snap.certbot.renew.timer": run(["systemctl", "is-enabled", "snap.certbot.renew.timer"], check=False).returncode == 0,
+    }
     ADMIN_PORT = args.admin_port
     RESERVED_PROXY_RANGES = (range(args.proxy_start_port, args.proxy_start_port + 18),
                              range(args.external_proxy_start_port, args.external_proxy_start_port + 18))
@@ -706,7 +711,7 @@ def main():
                 raise RuntimeError("Caddy 自动申请证书需要 TCP 80 或 443 的 ACME 验证入口，但两个端口都被其他服务占用。")
         if server in {"apache", "nginx"} and (not pair or str(pair[0]).startswith("/etc/letsencrypt/")):
             ensure_certbot(is_ip if not pair else False)
-            TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
+            TIMER_WAS_ENABLED = TIMER_STATES_BEFORE.get(CERTBOT_TIMER, False)
         webroot = None
         if server == "caddy":
             # Caddy's native ACME client renews DNS-name certificates automatically.
