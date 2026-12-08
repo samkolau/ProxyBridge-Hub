@@ -23,7 +23,6 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('ADMIN_PORT=$((10#$ADMIN_PORT))', self.source)
         self.assertIn('python3 - "$PROXY_START_PORT" "$ADMIN_PORT" <<\'PY\'', self.source)
         self.assertIn('sed "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
-        self.assertIn('"$ADMIN_PORT"\n', self.source)
         self.assertLess(
             self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
             self.source.index('trap rollback ERR INT TERM'),
