@@ -349,7 +349,7 @@ def apache_has_listen(port):
     root = Path("/etc/apache2")
     if not root.is_dir():
         return False
-    pattern = re.compile(r"^\s*Listen\s+(?:\*:)?"+str(port)+r"(?:\s|$)", re.I | re.M)
+    pattern = re.compile(r"^\s*Listen\s+(?:(?:\[[^\]]+\]|[^:\s]+):)?"+str(port)+r"(?:\s|$)", re.I | re.M)
     for config in root.rglob("*"):
         if config.is_file() and not config.is_symlink():
             try:
