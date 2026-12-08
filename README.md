@@ -56,7 +56,7 @@ Follow the numbered guide on the dashboard in order:
 
 1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
 2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
-3. On the dashboard, use **批量创建国家分类并归类成功节点**. Missing country groups are created automatically, and successful nodes with a recognized country are moved into the matching group. Nodes without a recognized country remain unclassified; you can retry detection or handle them manually.
+3. On the dashboard, use **批量创建国家分类并归类成功节点**. Missing country groups are created automatically, and successful nodes with a recognized country are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its country, the node remains a successful unclassified node and can be manually assigned to a country group; its actual country remains marked unknown.
 4. Open each country detail page, choose one active node for that country, initialize SOCKS5 / HTTP endpoint rows if needed, set ports, and enable only the protocols you intend to use.
 5. Return to the dashboard and select **生成全局代理配置**. This only writes the sing-box and gateway configuration files; it does not start or restart services.
 6. Start the shared sing-box service from SSH after reviewing the generated config:
