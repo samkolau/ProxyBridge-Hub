@@ -19,8 +19,10 @@ import subprocess
 import sys
 import tempfile
 
-STATE = Path("/var/lib/multicountry-proxy")
-ACME_ROOT = STATE / "acme-webroot"
+ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")
+ACME_MARKER = ACME_ROOT / ".managed-by-multicountry-proxy"
+ACME_ROOT_CREATED = False
+CREATED_DIRS = []
 RESULT_KEYS = ("mode", "bind", "https", "trust_proxy", "public_url",
                "proxy_server", "proxy_port", "host", "email", "cert", "key")
 CREATED_PATHS = []
@@ -145,9 +147,19 @@ def certbot_lineage_renewable(cert):
 
 
 def ensure_acme_webroot():
+    global ACME_ROOT_CREATED
+    if ACME_ROOT.is_symlink():
+        raise RuntimeError("ACME 验证目录是符号链接，拒绝使用。")
+    if ACME_ROOT.exists():
+        if not ACME_MARKER.is_file():
+            raise RuntimeError("ACME 验证目录已存在且不是本项目创建的目录，拒绝复用：{}".format(ACME_ROOT))
+    else:
+        ACME_ROOT.mkdir(mode=0o755)
+        ACME_ROOT_CREATED = True
+        ACME_MARKER.write_text("Managed by Multi-country Proxy Manager.\\n", encoding="utf-8")
+        os.chmod(ACME_MARKER, 0o644)
     challenge = ACME_ROOT / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True, exist_ok=True)
-    os.chmod(STATE, 0o750)
     os.chmod(ACME_ROOT, 0o755)
     return ACME_ROOT
 
@@ -280,6 +292,13 @@ def rollback():
             path.unlink()
         except FileNotFoundError:
             pass
+    if ACME_ROOT_CREATED and ACME_ROOT.exists():
+        shutil.rmtree(ACME_ROOT)
+    for directory in reversed(CREATED_DIRS):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
     for service in sorted(RELOAD_SERVICES):
         run(["systemctl", "reload", service], check=False)
 
@@ -388,7 +407,9 @@ def caddy_setup(host, port, email, cert_pair):
     if import_line not in existing:
         BACKUPS[main] = existing
         main.write_text(existing.rstrip() + "\n\n" + import_line + "\n", encoding="utf-8")
-    include_dir.mkdir(parents=True, exist_ok=True)
+    if not include_dir.exists():
+        include_dir.mkdir(parents=True, exist_ok=True)
+        CREATED_DIRS.append(include_dir)
     if cert_pair:
         tls = "tls {} {}".format(cert_pair[0], cert_pair[1])
     else:
@@ -488,6 +509,13 @@ def rollback_from_result(path):
         try:
             Path(target).unlink()
         except FileNotFoundError:
+            pass
+    if data.get("acme_root_created"):
+        shutil.rmtree(ACME_ROOT, ignore_errors=True)
+    for directory in reversed(data.get("created_dirs", [])):
+        try:
+            Path(directory).rmdir()
+        except OSError:
             pass
     if data.get("certbot_timer_was_enabled") is False:
         timer = data.get("certbot_timer_unit") or "certbot.timer"
@@ -669,6 +697,8 @@ def main():
     payload = {key: result[key] for key in RESULT_KEYS}
     payload.update({
         "created_paths": [str(path) for path in CREATED_PATHS],
+        "created_dirs": [str(path) for path in CREATED_DIRS],
+        "acme_root_created": ACME_ROOT_CREATED,
         "backups": {str(path): snapshot for path, snapshot in BACKUPS.items()},
         "enabled_modules": ENABLED_MODULES,
         "enabled_confs": ENABLED_CONFS,
