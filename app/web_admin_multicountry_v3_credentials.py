@@ -527,6 +527,17 @@ def check_pending_nodes_web():
     return redirect(url_for("add_nodes_page"))
 
 
+@app.route("/nodes/auto-group", methods=["POST"])
+def auto_group_nodes_web():
+    success, message = run_node_command("node", "auto-group", timeout=120)
+    append_node_check_history("批量创建国家分类并归类成功节点\\n" + message)
+    if success:
+        flash("批量国家分类处理完成：" + message, "success")
+    else:
+        flash("批量国家分类处理失败：" + message, "error")
+    return redirect(url_for("dashboard"))
+
+
 @app.route("/nodes/check-all", methods=["POST"])
 def check_all_nodes_web():
     conn = open_readonly_db()
@@ -1343,40 +1354,29 @@ def web_generate_proxy_configs():
                 os.chmod(protected_file, 0o600)
             except OSError:
                 pass
-        if not GATEWAY_HELPER.exists():
-            success = False
-            message = "国家网关控制程序不存在，请重新运行升级程序"
-        else:
-            try:
-                refreshed = subprocess.run(
-                    ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
-                    capture_output=True, text=True, timeout=180, check=False,
-                )
-                if refreshed.returncode:
-                    success = False
-                    message = (refreshed.stderr or refreshed.stdout or "国家网关配置同步失败").strip()
-                else:
-                    message = (refreshed.stdout or "").strip()
-            except Exception as exc:
-                success = False
-                message = str(exc)
-        if success:
-            flash("代理配置生成成功。" + ((" " + message) if message else ""), "success")
-            app.logger.info("Web 生成代理配置：%s", output)
-        else:
-            restore_generated_files()
-            recovery_message = ""
-            if previous_files[output] is not None and previous_files[gateway_config] is not None:
-                try:
-                    recovered = subprocess.run(
-                        ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
-                        capture_output=True, text=True, timeout=180, check=False,
-                    )
-                    if recovered.returncode:
-                        recovery_message = "；旧配置恢复后的服务回滚也未完全成功：" + (recovered.stderr or recovered.stdout or "").strip()
-                except Exception as exc:
-                    recovery_message = "；旧配置恢复后的服务回滚异常：" + str(exc)
-            flash(f"代理配置更新失败，已恢复之前的配置并尝试恢复服务：{message}{recovery_message}", "error")
+
+        # Configuration generation is deliberately separate from privileged service
+        # control. The admin unit keeps NoNewPrivileges=true, so sudo cannot elevate
+        # from this process. The operator starts/reconciles services in the next step.
+        enabled_count = 0
+        try:
+            payload = json.loads(gateway_config.read_text(encoding="utf-8"))
+            entries = payload if isinstance(payload, list) else payload.get("endpoints", [])
+            enabled_count = sum(
+                1 for item in entries
+                if isinstance(item, dict) and item.get("enabled")
+            )
+        except (OSError, ValueError, AttributeError):
+            enabled_count = 0
+
+        next_steps = (
+            "配置已保存。下一步在 VPS 执行：sudo systemctl enable --now multicountry-singbox.service；"
+            "然后执行：sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all。"
+        )
+        if enabled_count == 0:
+            next_steps = "配置已保存；目前没有已启用的 SOCKS5/HTTP 入口，因此没有尝试刷新或启动国家网关。"
+        flash("代理配置生成成功。" + next_steps, "success")
+        app.logger.info("Web 生成代理配置：%s enabled_endpoints=%s", output, enabled_count)
     else:
         restore_generated_files()
         flash(f"代理配置生成失败：{message}", "error")
@@ -3032,14 +3032,6 @@ COUNTRY_HTML = """
                 </form>
             </div>
         {% endif %}
-        <div class="panel" style="margin-top:14px;padding:16px 18px;">
-            <h3>生成代理配置</h3>
-            <p style="color:var(--muted);font-size:13px;">使用各国家当前手动选择的节点，生成 sing-box 内部入口和账号网关配置。只有已设置端口且已启用的入口会被纳入配置。</p>
-            <form method="POST" action="{{ url_for('web_generate_proxy_configs') }}" onsubmit="return confirm('按当前手动选择的节点和已启用入口生成配置？');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit">生成全局代理配置</button>
-            </form>
-        </div>
     </section>
 
 
