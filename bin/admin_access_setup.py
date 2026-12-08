@@ -148,6 +148,33 @@ def ensure_acme_webroot():
     return ACME_ROOT
 
 
+def listener_process(port):
+    if not shutil.which("ss"):
+        return None
+    output = run(["ss", "-lntp"], check=False).stdout
+    matches = []
+    for line in output.splitlines():
+        if f":{port} " in line or line.rstrip().endswith(f":{port}"):
+            if "users:((" in line:
+                matches.append(line)
+    return "\\n".join(matches) if matches else None
+
+
+def port_available_for_server(port, server):
+    listeners = listener_process(port)
+    if not listeners:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("0.0.0.0", port))
+                return True
+            except OSError:
+                return False
+    process = {"apache": "apache2", "nginx": "nginx", "caddy": "caddy"}[server]
+    if f'("{process}"' in listeners:
+        return True
+    raise RuntimeError("HTTPS 端口 {} 已被其他程序占用：{}。请选择其他端口。".format(port, listeners))
+
+
 def detect_servers():
     found = []
     checks = [
@@ -192,6 +219,8 @@ def enable_apache_conf(name):
 
 
 def rollback():
+    if TIMER_WAS_ENABLED is False and CERTBOT_TIMER:
+        run(["systemctl", "disable", "--now", CERTBOT_TIMER], check=False)
     if "apache2" in RELOAD_SERVICES:
         for name in reversed(ENABLED_CONFS):
             run(["a2disconf", name], check=False)
@@ -465,12 +494,8 @@ def main():
             if server != "caddy":
                 raise RuntimeError("所选 {} 未安装。为避免擅自安装或改变系统 Web 服务，请先安装后重试。".format(server))
             raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
-        if port != 443:
-            with socket.socket() as sock:
-                try:
-                    sock.bind(("0.0.0.0", port))
-                except OSError as exc:
-                    raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定：{}".format(port, exc))
+        if not port_available_for_server(port, server):
+            raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定。".format(port))
         print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
         print("即使 HTTPS 对外端口选择 8443/18443，证书验证仍使用 80 端口。")
         pair = find_existing_certificate(host, is_ip)
@@ -478,10 +503,12 @@ def main():
             ensure_certbot(is_ip)
             TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
         if server == "caddy":
-            # Caddy's native ACME client renews certificates automatically.
+            # Caddy's native ACME client renews DNS-name certificates automatically.
             if pair:
                 cert, key = pair
             else:
+                if is_ip:
+                    raise RuntimeError("当前不自动假设 Caddy 支持 Let's Encrypt IP 短效证书。请为 IP 证书选择 Apache/Nginx + Certbot 5.4+，或提供已有有效 IP 证书。")
                 cert, key = "", ""
         else:
             webroot = ensure_acme_webroot()
