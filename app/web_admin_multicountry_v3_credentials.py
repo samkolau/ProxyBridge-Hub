@@ -1915,7 +1915,7 @@ a {
             每行一条分享链接。<br>
             SOCKS5 分享链接不支持导入。<br>
             新节点会逐个检测出口 IP，并根据实际出口国家自动归类。<br>
-            重复节点不会重新检测，也不会改变原有分类。
+            如果相同节点已存在，数据库不会重复新增；已有节点若检测失败或未识别国家，会自动重新检测。
         </div>
 
         <form method="post" onsubmit="return confirm('确认追加并导入这些节点？导入后会逐个检测新节点。');">
@@ -1928,6 +1928,26 @@ a {
                 <a href="{{ url_for('dashboard') }}">取消</a>
             </div>
         </form>
+    </div>
+
+    <div class="panel">
+        <h3>检测任务与过程记录</h3>
+        <p class="notice">这里保留导入检测、失败节点重测和全部节点重测的输出。清空这里只会清理过程记录，不会删除 nodes.db 中的节点。</p>
+        <div class="actions" style="flex-wrap:wrap;margin-bottom:12px;">
+            <form method="post" action="{{ url_for('check_pending_nodes_web') }}" onsubmit="return confirm('重新检测所有 pending / failed 或缺少出口国家信息的节点？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">重新检测未成功节点</button>
+            </form>
+            <form method="post" action="{{ url_for('check_all_nodes_web') }}" onsubmit="return confirm('重新检测数据库中的全部节点？这会逐条检测，耗时可能较长。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit">重新检测全部节点</button>
+            </form>
+            <form method="post" action="{{ url_for('clear_node_check_history') }}" onsubmit="return confirm('只清空检测过程记录，不删除节点数据库，确定继续？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" style="background:#64748b">清空检测记录</button>
+            </form>
+        </div>
+        <textarea readonly style="min-height:260px;white-space:pre;overflow:auto;">{{ check_history or '暂时没有检测记录。导入或重新检测节点后，过程会显示在这里。' }}</textarea>
     </div>
 </main>
 </body>
@@ -1963,6 +1983,27 @@ DASHBOARD_HTML = """
     </div>
     {% endfor %}
 {% endwith %}
+
+    <section class="section">
+        <h2>使用流程（请按顺序操作）</h2>
+        <div class="panel" style="padding:18px 22px;line-height:1.9;">
+            <ol style="padding-left:22px;margin:0;">
+                <li><strong>导入节点：</strong>进入“添加节点”，粘贴分享链接并提交。相同节点不会重复写入数据库；失败的旧节点会重新进入检测。</li>
+                <li><strong>检测节点：</strong>等待检测任务完成。检测结果和过程记录在“添加节点”页；可重测失败节点或全部节点。</li>
+                <li><strong>建立国家分类：</strong>按检测到的出口国家批量创建分类并归类；无法识别国家的节点保留待处理，可稍后重测或手动归类。</li>
+                <li><strong>选择国家出口：</strong>进入国家详情页，为每个国家选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
+                <li><strong>生成并启动代理：</strong>生成全局代理配置，再启动共享 sing-box 和有启用入口的国家网关。启动后检查入口状态和连接监控。</li>
+            </ol>
+            <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+                <a class="btn" href="{{ url_for('add_nodes_page') }}">第 1 步：导入与检测节点</a>
+                <form method="POST" action="{{ url_for('web_generate_proxy_configs') }}" onsubmit="return confirm('根据当前国家选择节点和已启用入口生成全局配置？');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit">第 5 步：生成全局代理配置</button>
+                </form>
+            </div>
+        </div>
+    </section>
 
     <section class="cards">
         <div class="card">
@@ -2082,15 +2123,6 @@ DASHBOARD_HTML = """
 
     <section class="section">
         <h2>未分类节点</h2>
-
-        <div style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-            <form method="POST" action="{{ url_for('check_pending_nodes_web') }}"
-                  onsubmit="return confirm('确定顺序重新检测所有尚未成功识别出口国家的节点吗？任务会在后台运行，不会删除节点，也不会同时启动多个 sing-box。');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit">批量重新检测未成功节点</button>
-            </form>
-            <span class="management-note">适用于 pending / failed 节点；检测失败也会保留记录。</span>
-        </div>
 
         <div class="panel table-wrap">
             {% if data.unclassified_nodes %}
@@ -2237,6 +2269,12 @@ DASHBOARD_HTML = """
 
     <section class="section">
         <h2>国家分类管理</h2>
+        <div style="margin:0 0 12px;">
+            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家，将所有检测成功且尚未归类的节点批量归入对应国家分类？不存在的国家分类会自动创建。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit">批量创建国家分类并归类成功节点</button>
+            </form>
+        </div>
 
         <div class="form-panel">
             <h3 style="margin-top:0">新增国家分类</h3>
@@ -2605,6 +2643,7 @@ DASHBOARD_HTML = """
                 <p><strong>当前：仅 VPS 内部使用</strong></p>
                 <p>入口仅监听 Docker 网桥地址 172.17.0.1，供本机 MPD-HLS 等容器访问，不直接对公网开放。</p>
             {% endif %}
+            <p style="margin-top:10px;">公网连接地址（仅用于生成分享地址，不会自动开放监听）：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
             <form method="POST" action="{{ url_for('set_proxy_access_mode') }}" onsubmit="return confirm(this.mode.value === 'public' ? '确定开放公网代理入口？SOCKS5/HTTP 用户名密码认证本身不加密，公网链路存在被监听风险。请确认云安全组仅开放必要端口，并为每个账号设置独立强密码。' : '确定关闭公网监听并恢复仅 VPS 内部访问？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 {% if access_mode == "public" %}
@@ -2615,7 +2654,13 @@ DASHBOARD_HTML = """
                     <button class="danger" type="submit">允许外部设备连接</button>
                 {% endif %}
             </form>
-            <p class="muted" style="margin-top:12px">切换时会重启账号网关；如端口冲突或服务无法启动，会恢复原配置。此开关不会自动修改云厂商安全组或 UFW。</p>
+            <p class="muted" style="margin-top:12px">切换时只会更新已启用国家网关的监听范围，不会重启共享 sing-box。此开关不会自动修改云厂商安全组或 UFW。</p>
+            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
+                <button type="submit">保存公网连接地址</button>
+            </form>
+            <p class="muted">注意：只填写 IP/域名并不会让公网设备连上代理；还必须开启外部访问、启用代理入口，并在云安全组/UFW 放行相应 TCP 端口。</p>
         </div>
     </section>
 
@@ -2992,7 +3037,7 @@ COUNTRY_HTML = """
             <p style="color:var(--muted);font-size:13px;">使用各国家当前手动选择的节点，生成 sing-box 内部入口和账号网关配置。只有已设置端口且已启用的入口会被纳入配置。</p>
             <form method="POST" action="{{ url_for('web_generate_proxy_configs') }}" onsubmit="return confirm('按当前手动选择的节点和已启用入口生成配置？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit">生成全部国家代理配置</button>
+                <button type="submit">生成全局代理配置</button>
             </form>
         </div>
     </section>
@@ -3000,15 +3045,6 @@ COUNTRY_HTML = """
 
     <section class="section" id="country-accounts">
         <h2>{{ data.country.name }} 代理账号</h2>
-        <div class="panel" style="padding:18px 20px;">
-            <h3>代理公网地址</h3>
-            <p style="color:var(--muted);font-size:13px;">填写用户实际连接的公网 IP 或域名，不要填写 0.0.0.0、127.0.0.1，也不要带 http:// 或端口。</p>
-            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
-                <button type="submit">保存公网地址</button>
-            </form>
-        </div>
         <div class="panel" style="padding:18px 20px;margin-top:12px;">
             <h3>创建账号</h3>
             <p style="color:var(--muted);font-size:13px;">国家已固定为 {{ data.country.country_code }}。创建成功后会一次性显示密码和代理复制地址。</p>
@@ -3283,6 +3319,7 @@ def dashboard():
             data=data,
             csrf_token=get_csrf_token,
             access_mode=access_mode,
+            public_proxy_host=_public_proxy_host(),
         )
     except Exception:
         app.logger.exception("读取仪表盘数据失败")
