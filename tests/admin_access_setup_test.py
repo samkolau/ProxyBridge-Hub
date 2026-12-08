@@ -55,6 +55,8 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn("ACME 账户联系及证书服务商的重要通知", self.source)
         self.assertIn("Let's Encrypt 已停止发送到期提醒邮件", self.source)
         self.assertIn("不是后台登录账号", self.source)
+        self.assertIn('re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email)', self.source)
+        self.assertIn('encode("idna").decode("ascii")', self.source)
 
     def test_existing_nginx_vhost_can_use_certbot_nginx_plugin(self):
         self.assertIn("def ensure_certbot_nginx_plugin():", self.source)
