@@ -2328,6 +2328,14 @@ def gateway_db_validate_country(args):
                   AND n.group_id=g.id
             """, (code,)).fetchone()[0]
             if not count:
+                selected = conn.execute("""
+                    SELECT COUNT(*) FROM country_selections s
+                    JOIN country_groups g ON g.id=s.group_id
+                    JOIN nodes n ON n.id=s.node_id
+                    WHERE UPPER(g.country_code)=?
+                """, (code,)).fetchone()[0]
+                if not selected:
+                    raise RuntimeError(f"{code} 尚未选择可用出口节点。")
                 raise RuntimeError(f"{code} 没有检测成功且出口国家匹配的启用上游方案，请先在国家详情页添加或修复上游。")
         else:
             selected = conn.execute("""
