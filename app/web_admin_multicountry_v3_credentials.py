@@ -751,7 +751,7 @@ def refresh_all_country_gateways():
         return False, str(exc)
 
 
-def run_endpoint_transaction(command, country_code, protocol, value=None):
+def run_endpoint_transaction(command, country_code, protocol, mode, value=None):
     """通过 root-owned controller 原子协调数据库、配置与单国 gateway。"""
     code = str(country_code).upper()
     protocol = str(protocol).lower()
@@ -763,7 +763,9 @@ def run_endpoint_transaction(command, country_code, protocol, value=None):
         return False, "入口操作无效"
     if not GATEWAY_HELPER.exists():
         return False, "国家/地区网关控制程序不存在，请重新安装项目文件"
-    args = ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), command, code, protocol]
+    if mode not in ("internal", "public"):
+        return False, "入口模式无效"
+    args = ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), command, code, protocol, mode]
     if value is not None:
         args.append(str(value))
     try:
@@ -888,7 +890,11 @@ def get_country_detail(group_id):
                 protocol,
                 enabled,
                 listen_host,
-                listen_port
+                listen_port,
+                internal_enabled,
+                internal_port,
+                external_enabled,
+                external_port
             FROM proxy_endpoints
             WHERE group_id = ?
             ORDER BY
@@ -1923,11 +1929,14 @@ def web_generate_proxy_configs():
 # ============================================================
 
 @app.route(
-    "/country/<int:group_id>/endpoint/<protocol>/port",
+    "/country/<int:group_id>/endpoint/<protocol>/<mode>/port",
     methods=["POST"],
 )
-def web_set_endpoint_port(group_id, protocol):
+def web_set_endpoint_port(group_id, protocol, mode):
     protocol = protocol.lower()
+    mode = mode.lower()
+    if mode not in ("internal", "public"):
+        abort(404)
 
     if protocol not in ("socks5", "http"):
         abort(404)
@@ -1964,6 +1973,7 @@ def web_set_endpoint_port(group_id, protocol):
         "endpoint-set",
         data["country"]["country_code"],
         protocol,
+        mode,
         port,
     )
 
@@ -1982,12 +1992,15 @@ def web_set_endpoint_port(group_id, protocol):
 
 
 @app.route(
-    "/country/<int:group_id>/endpoint/<protocol>/<action>",
+    "/country/<int:group_id>/endpoint/<protocol>/<mode>/<action>",
     methods=["POST"],
 )
-def web_change_endpoint_state(group_id, protocol, action):
+def web_change_endpoint_state(group_id, protocol, mode, action):
     protocol = protocol.lower()
+    mode = mode.lower()
     action = action.lower()
+    if mode not in ("internal", "public"):
+        abort(404)
 
     if protocol not in ("socks5", "http"):
         abort(404)
@@ -2017,6 +2030,7 @@ def web_change_endpoint_state(group_id, protocol, action):
         "endpoint-state",
         data["country"]["country_code"],
         protocol,
+        mode,
         action,
     )
 
@@ -3668,89 +3682,45 @@ COUNTRY_HTML = """
         </div>
     </section>
 
-    <section class="section">
+    <section class="section" id="country-endpoints">
         <h2>代理入口管理</h2>
-
+        <p class="management-note">内部和外部入口使用完全独立的端口段，可以分别启用、停用；两边也可以同时运行。内部默认绑定 Docker 网桥地址，外部绑定 0.0.0.0。</p>
         {% if data.endpoints %}
             {% for item in data.endpoints %}
             <div class="form-panel" style="margin-bottom:14px">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-                    <h3 style="margin:0">
-                        {{ item.protocol|upper }}
-                    </h3>
-
-                    {% if item.enabled %}
-                        <span class="status good">已启用</span>
-                    {% else %}
-                        <span class="status off">已停用</span>
-                    {% endif %}
+                <h3 style="margin:0 0 12px">{{ item.protocol|upper }}</h3>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+                    {% for mode,label,enabled,port in [
+                        ('internal','内部入口',item.internal_enabled,item.internal_port),
+                        ('public','外部入口',item.external_enabled,item.external_port)
+                    ] %}
+                    <div style="border:1px solid var(--border,#d0d5dd);border-radius:9px;padding:12px">
+                        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                            <strong>{{ label }}</strong>
+                            {% if enabled %}<span class="status good">已启用</span>{% else %}<span class="status off">已停用</span>{% endif %}
+                        </div>
+                        <p class="management-note">端口：{{ port or '未分配' }}</p>
+                        <div class="endpoint-management">
+                            <form method="POST" action="{{ url_for('web_set_endpoint_port', group_id=data.country.id, protocol=item.protocol, mode=mode) }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="number" name="port" min="1024" max="65535" value="{{ port or '' }}" placeholder="端口" required>
+                                <button type="submit">修改端口</button>
+                            </form>
+                            {% if enabled %}
+                            <form method="POST" action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, mode=mode, action='disable') }}" onsubmit="return confirm('确定停用{{ label }}吗？');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button class="danger" type="submit">停用</button>
+                            </form>
+                            {% else %}
+                            <form method="POST" action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, mode=mode, action='enable') }}" onsubmit="return confirm('确定启用{{ label }}吗？');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit">启用</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                    </div>
+                    {% endfor %}
                 </div>
-
-                <p style="color:#748094;font-size:13px;margin:12px 0">
-                    监听地址：
-                    {% if item.listen_port %}
-                        {{ item.listen_host }}:{{ item.listen_port }}
-                    {% else %}
-                        尚未设置端口
-                    {% endif %}
-                </p>
-
-                <div class="endpoint-management">
-                    <form
-                        method="POST"
-                        action="{{ url_for('web_set_endpoint_port', group_id=data.country.id, protocol=item.protocol) }}"
-                    >
-                        <input
-                            type="hidden"
-                            name="csrf_token"
-                            value="{{ csrf_token() }}"
-                        >
-
-                        <input
-                            type="number"
-                            name="port"
-                            min="1"
-                            max="65535"
-                            value="{{ item.listen_port or '' }}"
-                            placeholder="端口"
-                            required
-                        >
-
-                        <button type="submit">修改端口</button>
-                    </form>
-
-                    {% if item.enabled %}
-                        <form
-                            method="POST"
-                            action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, action='disable') }}"
-                            onsubmit="return confirm('确定停用 {{ item.protocol|upper }} 入口吗？');"
-                        >
-                            <input
-                                type="hidden"
-                                name="csrf_token"
-                                value="{{ csrf_token() }}"
-                            >
-                            <button class="danger" type="submit">停用入口</button>
-                        </form>
-                    {% else %}
-                        <form
-                            method="POST"
-                            action="{{ url_for('web_change_endpoint_state', group_id=data.country.id, protocol=item.protocol, action='enable') }}"
-                            onsubmit="return confirm('确定启用 {{ item.protocol|upper }} 入口吗？');"
-                        >
-                            <input
-                                type="hidden"
-                                name="csrf_token"
-                                value="{{ csrf_token() }}"
-                            >
-                            <button type="submit">启用入口</button>
-                        </form>
-                    {% endif %}
-                </div>
-
-                <p class="management-note">
-                    修改端口或启停状态会自动同步本国家/地区网关；切换出口节点会自动重建全局配置。
-                </p>
             </div>
             {% endfor %}
         {% else %}
@@ -3758,7 +3728,7 @@ COUNTRY_HTML = """
                 该国家/地区尚未初始化代理入口。
                 <form method="POST" action="{{ url_for('web_init_country_endpoints', group_id=data.country.id) }}" style="margin-top:12px;">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit">初始化 SOCKS5 / HTTP 入口</button>
+                    <button type="submit">初始化内部 / 外部 SOCKS5 / HTTP 入口</button>
                 </form>
             </div>
         {% endif %}
@@ -4366,15 +4336,15 @@ def gateway_sessions_api():
     return response
 
 def _get_country_proxy_examples(country_code, endpoints=None, access_mode=None):
-    """Build client connection examples from enabled listener ports and current access mode."""
-    mode = access_mode or _read_access_mode()
-    host = "172.17.0.1" if mode == "internal" else _public_proxy_host()
+    """Build connection examples for both independent listener modes."""
     rows = endpoints
     if rows is None:
         conn = open_readonly_db()
         try:
             rows = conn.execute("""
-                SELECT e.protocol, e.enabled, e.listen_port
+                SELECT e.protocol, e.enabled, e.listen_port,
+                       e.internal_enabled, e.internal_port,
+                       e.external_enabled, e.external_port
                 FROM proxy_endpoints e
                 JOIN country_groups g ON g.id=e.group_id
                 WHERE UPPER(g.country_code)=UPPER(?)
@@ -4383,24 +4353,33 @@ def _get_country_proxy_examples(country_code, endpoints=None, access_mode=None):
             rows = [dict(row) for row in rows]
         finally:
             conn.close()
+    public_host = _public_proxy_host()
     examples = []
     for endpoint in rows:
         protocol = str(endpoint.get("protocol", "")).lower()
-        port = endpoint.get("listen_port")
-        if not endpoint.get("enabled") or not port or protocol not in ("socks5", "http"):
+        if protocol not in ("socks5", "http"):
             continue
-        examples.append({
-            "protocol": protocol,
-            "port": int(port),
-            "uri": f"{protocol}://账号:密码@{host}:{int(port)}" if host else "",
-        })
-    if mode == "internal":
-        description = "当前为仅内部模式：仅供本机 VPS 上能够访问 Docker 网桥地址的容器/服务使用，外部设备无法直接连接。"
-    else:
-        description = "当前为外部访问模式：监听在所有网络接口。外部设备和 VPS 本机均可使用下方公网地址连接；请同时确认云安全组/UFW 已放行对应 TCP 端口。"
-    if mode == "public" and not host:
-        description += " 尚未设置公网 IP/域名，请先到首页“代理访问范围”填写公网连接地址。"
-    return {"mode": mode, "host": host or "", "description": description, "examples": examples}
+        listeners = []
+        if endpoint.get("internal_enabled") and endpoint.get("internal_port"):
+            listeners.append(("internal", "内部", "172.17.0.1", endpoint["internal_port"]))
+        if endpoint.get("external_enabled") and endpoint.get("external_port"):
+            listeners.append(("public", "外部", public_host, endpoint["external_port"]))
+        if "internal_enabled" not in endpoint and endpoint.get("enabled") and endpoint.get("listen_port"):
+            mode = access_mode or _read_access_mode()
+            host = "172.17.0.1" if mode == "internal" else public_host
+            listeners.append((mode, "内部" if mode == "internal" else "外部", host, endpoint["listen_port"]))
+        for mode, label, host, port in listeners:
+            examples.append({
+                "protocol": protocol,
+                "access_mode": mode,
+                "label": label,
+                "port": int(port),
+                "uri": f"{protocol}://账号:密码@{host}:{int(port)}" if host else "",
+            })
+    description = "内部和外部入口可以独立运行。内部地址供 VPS/Docker 网桥内的服务使用；外部地址供远程设备使用，请只开放需要的 TCP 端口。"
+    if not public_host:
+        description += " 尚未设置公网 IP/域名，因此外部连接示例暂不显示完整地址。"
+    return {"mode": "dual", "host": public_host or "", "description": description, "examples": examples}
 
 
 @app.route("/api/country/<int:group_id>/proxy-examples")
@@ -4470,11 +4449,14 @@ def _build_proxy_uri(country_code, protocol, username, password):
     conn = open_readonly_db()
     try:
         row = conn.execute("""
-            SELECT e.listen_port FROM proxy_endpoints e
+            SELECT
+                CASE WHEN ?='internal' THEN e.internal_port ELSE e.external_port END AS listen_port
+            FROM proxy_endpoints e
             JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=UPPER(?) AND e.protocol=? AND e.enabled=1
+            WHERE UPPER(g.country_code)=UPPER(?) AND e.protocol=?
+              AND CASE WHEN ?='internal' THEN e.internal_enabled ELSE e.external_enabled END=1
             LIMIT 1
-        """, (country_code, protocol)).fetchone()
+        """, (mode, country_code, protocol, mode)).fetchone()
     finally:
         conn.close()
     if row is None or not row["listen_port"]:
