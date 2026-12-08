@@ -421,9 +421,12 @@ CREATED_FILES+=("$SUDOERS_FILE")
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
 multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z], $GATEWAY_HELPER activate-country [A-Z][A-Z], $GATEWAY_HELPER sync-all, $GATEWAY_HELPER refresh-all
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http [0-9]*
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 disable
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 internal [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http internal [0-9]*
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 public [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http public [0-9]*
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 internal enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 internal disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http internal enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http internal disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 public enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 public disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http public enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http public disable
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null

@@ -57,28 +57,65 @@ def sync_all(codes: list[str]) -> list[str]:
 def apply(mode: str) -> None:
     if mode not in ("internal", "public"):
         raise ValueError("仅允许 internal 或 public")
-    old = "internal"
+    old_mode = "internal"
     try:
-        old = json.loads(MODE_FILE.read_text(encoding="utf-8")).get("mode", "internal")
+        old_mode = json.loads(MODE_FILE.read_text(encoding="utf-8")).get("mode", "internal")
     except (OSError, ValueError, TypeError):
         pass
-    if old not in ("internal", "public"):
-        old = "internal"
-    if not (PREFIX / "config" / "sing-box-country-entrypoints.json").is_file():
-        atomic_mode(mode)
-        print(f"访问模式已保存为：{mode}。尚未生成代理配置，稍后同步国家网关时生效。")
-        return
-    codes = countries()
+    if old_mode not in ("internal", "public"):
+        old_mode = "internal"
+
+    with sqlite3.connect(DB_PATH, timeout=15) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""
+            SELECT id, enabled, internal_enabled, external_enabled
+            FROM proxy_endpoints
+        """).fetchall()
+        snapshot = [tuple(row) for row in rows]
+        if mode == "internal":
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET internal_enabled=1, external_enabled=0, enabled=1,
+                    listen_host='172.17.0.1'
+            """)
+        else:
+            missing = conn.execute("""
+                SELECT COUNT(*) FROM proxy_endpoints
+                WHERE external_port IS NULL OR external_port < 1
+            """).fetchone()[0]
+            if missing:
+                raise RuntimeError("部分国家尚未分配外部端口，请先执行入口初始化")
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET internal_enabled=0, external_enabled=1, enabled=0
+            """)
+        conn.commit()
+
     atomic_mode(mode)
+    if not (PREFIX / "config" / "sing-box-country-entrypoints.json").is_file():
+        print(f"默认访问模式已保存为：{mode}；代理配置尚未生成，稍后启动时生效。")
+        return
+
+    codes = countries()
     errors = sync_all(codes)
     if errors:
-        atomic_mode(old)
+        with sqlite3.connect(DB_PATH, timeout=15) as conn:
+            conn.executemany("""
+                UPDATE proxy_endpoints
+                SET enabled=?, internal_enabled=?, external_enabled=?
+                WHERE id=?
+            """, [(row[1], row[2], row[3], row[0]) for row in snapshot])
+            conn.commit()
+        atomic_mode(old_mode)
         rollback_errors = sync_all(codes)
         detail = "；".join(errors)
         if rollback_errors:
             detail += "；回滚时仍有错误：" + "；".join(rollback_errors)
-        raise RuntimeError("访问模式切换失败，已恢复旧模式。 " + detail)
-    print(f"访问模式已切换为：{mode}。已逐个更新 {len(codes)} 个国家网关；共享 sing-box 未重启。")
+        raise RuntimeError("批量入口模式切换失败，已恢复原入口开关。 " + detail)
+    print(
+        f"批量入口模式已切换为：{mode}。已逐个更新 {len(codes)} 个国家网关；"
+        "内部/外部独立开关仍可在国家详情页分别调整。共享 sing-box 未重启。"
+    )
 
 
 def main() -> int:
