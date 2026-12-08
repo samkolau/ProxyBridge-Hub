@@ -149,12 +149,37 @@ def certbot_lineage_renewable(cert):
     return "authenticator =" in content
 
 
-def certbot_uses_http01(cert):
+def certbot_authenticator(cert):
     content = certbot_renewal_config(cert)
-    for method in ("webroot", "nginx", "apache", "standalone"):
-        if "authenticator = " + method in content:
-            return True
-    return False
+    for line in content.splitlines():
+        if line.strip().startswith("authenticator ="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
+def certbot_uses_http01(cert):
+    return certbot_authenticator(cert) in {"webroot", "nginx", "apache", "standalone"}
+
+
+def ensure_certbot_authenticator(cert):
+    authenticator = certbot_authenticator(cert)
+    if authenticator in {"webroot", "standalone", "manual"}:
+        return
+    plugins = run([CERTBOT_BINARY, "plugins", "--text"], check=False).stdout.lower()
+    if authenticator in plugins:
+        return
+    package = {
+        "nginx": "python3-certbot-nginx",
+        "apache": "python3-certbot-apache",
+    }.get(authenticator)
+    if package and not CERTBOT_BINARY.startswith("/snap/"):
+        install = run(["apt-get", "install", "-y", package], check=False)
+        if install.returncode:
+            raise RuntimeError("安装 Certbot {} 插件失败：{}".format(authenticator, install.stdout))
+        plugins = run([CERTBOT_BINARY, "plugins", "--text"], check=False).stdout.lower()
+        if authenticator in plugins:
+            return
+    raise RuntimeError("已有证书的 Certbot 验证器 {} 当前不可用，无法保证自动续期。".format(authenticator))
 
 
 def ensure_acme_webroot():
@@ -167,7 +192,7 @@ def ensure_acme_webroot():
     else:
         ACME_ROOT.mkdir(mode=0o755)
         ACME_ROOT_CREATED = True
-        ACME_MARKER.write_text("Managed by Multi-country Proxy Manager.\\n", encoding="utf-8")
+        ACME_MARKER.write_text("Managed by Multi-country Proxy Manager.\n", encoding="utf-8")
         os.chmod(ACME_MARKER, 0o644)
     challenge = ACME_ROOT / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True, exist_ok=True)
@@ -671,6 +696,7 @@ def main():
                     if not certbot_lineage_renewable(cert):
                         raise RuntimeError("找到的 Let's Encrypt 证书没有可确认的自动续期配置；请先为原证书配置自动续期，或选择其他证书。")
                     ensure_certbot(False)
+                    ensure_certbot_authenticator(cert)
                     TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
                     hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
                     if hook.exists():
@@ -689,8 +715,10 @@ def main():
         else:
             if pair:
                 cert, key = map(str, pair)
-                if str(cert).startswith("/etc/letsencrypt/") and not certbot_lineage_renewable(Path(cert)):
-                    raise RuntimeError("Let's Encrypt 证书缺少可确认的自动续期配置，拒绝将其标记为自动续期。")
+                if str(cert).startswith("/etc/letsencrypt/"):
+                    if not certbot_lineage_renewable(Path(cert)):
+                        raise RuntimeError("Let's Encrypt 证书缺少可确认的自动续期配置，拒绝将其标记为自动续期。")
+                    ensure_certbot_authenticator(Path(cert))
             else:
                 nginx_plugin_challenge = server == "nginx" and not is_ip and existing_vhost_uses("nginx", host, 80)
                 if nginx_plugin_challenge:
