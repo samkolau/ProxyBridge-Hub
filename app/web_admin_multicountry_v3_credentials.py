@@ -2656,7 +2656,6 @@ DASHBOARD_HTML = """
             </table>
         </div>
     </section>
-    </section>
 
     <section class="section">
         <h2>代理入口概况</h2>
