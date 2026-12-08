@@ -527,7 +527,6 @@ SYSTEMD_RELOAD_NEEDED=1
 systemctl daemon-reload
 ADMIN_SERVICE_STARTED=1
 systemctl enable --now multicountry-proxy-admin.service
-SYSTEMD_RELOAD_NEEDED=0
 
 if [[ "$ADMIN_HTTPS" == "1" ]]; then
   ADMIN_PROXY_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["proxy_port"])' "$ADMIN_ACCESS_RESULT")"
@@ -557,6 +556,7 @@ else
 fi
 
 # Installation completed successfully; disable failure cleanup.
+SYSTEMD_RELOAD_NEEDED=0
 trap - EXIT INT TERM
 if [[ -n "$ADMIN_ACCESS_RESULT" && -f "$ADMIN_ACCESS_RESULT" ]]; then rm -f -- "$ADMIN_ACCESS_RESULT"; fi
 
