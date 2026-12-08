@@ -264,7 +264,7 @@ def get_dashboard_data():
                 g.id,
                 g.name,
                 g.country_code,
-                COUNT(n.id) AS node_count,
+                COUNT(CASE WHEN n.status = 'active' THEN 1 END) AS node_count,
                 SUM(
                     CASE
                         WHEN n.status = 'active'
@@ -364,7 +364,6 @@ def get_dashboard_data():
             WHERE n.group_id IS NULL
               AND n.status = 'active'
               AND n.exit_ip IS NOT NULL AND n.exit_ip != ''
-              AND n.country_code IS NOT NULL AND n.country_code != ''
             ORDER BY n.id DESC
             """
         ).fetchall()
@@ -452,7 +451,7 @@ def append_node_check_history(message):
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(f"\\n===== {stamp} =====\\n{message.rstrip()}\\n")
+        handle.write(f"\n===== {stamp} =====\n{message.rstrip()}\n")
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -514,7 +513,6 @@ def check_pending_nodes_web():
             SELECT COUNT(*) FROM nodes
             WHERE status != 'active'
                OR exit_ip IS NULL OR exit_ip = ''
-               OR country_code IS NULL OR country_code = ''
         """).fetchone()[0]
     finally:
         conn.close()
@@ -527,10 +525,54 @@ def check_pending_nodes_web():
     return redirect(url_for("add_nodes_page"))
 
 
+@app.route("/unclassified/<int:node_id>/assign", methods=["POST"])
+def manually_assign_unclassified_node(node_id):
+    try:
+        group_id = int(request.form.get("group_id", "0"))
+    except (TypeError, ValueError):
+        flash("请选择有效的国家分类。", "error")
+        return redirect(url_for("dashboard"))
+
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
+    try:
+        conn.row_factory = sqlite3.Row
+        node = conn.execute(
+            "SELECT id, status, exit_ip, country_code FROM nodes WHERE id=?",
+            (node_id,),
+        ).fetchone()
+        group = conn.execute(
+            "SELECT id, name, country_code FROM country_groups WHERE id=?",
+            (group_id,),
+        ).fetchone()
+        if node is None or node["status"] != "active" or not node["exit_ip"]:
+            flash("只能手动归类已成功取得出口 IP 的节点。", "error")
+        elif node["country_code"]:
+            flash("该节点已识别出口国家，请使用自动归类或国家详情页移动分类。", "error")
+        elif group is None:
+            flash("目标国家分类不存在。", "error")
+        else:
+            conn.execute("UPDATE nodes SET group_id=? WHERE id=?", (group_id, node_id))
+            conn.commit()
+            append_node_check_history(
+                f"手动归类节点 #{node_id} 到 {group['name']} ({group['country_code']})"
+            )
+            flash(
+                f"节点 #{node_id} 已手动归入 {group['name']} ({group['country_code']})。"
+                "实际出口国家仍标记为未知。",
+                "success",
+            )
+    except Exception as exc:
+        conn.rollback()
+        flash(f"手动归类失败：{exc}", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("dashboard"))
+
+
 @app.route("/nodes/auto-group", methods=["POST"])
 def auto_group_nodes_web():
     success, message = run_node_command("node", "auto-group", timeout=120)
-    append_node_check_history("批量创建国家分类并归类成功节点\\n" + message)
+    append_node_check_history("批量创建国家分类并归类成功节点\n" + message)
     if success:
         flash("批量国家分类处理完成：" + message, "success")
     else:
@@ -580,7 +622,7 @@ def check_unclassified_node(node_id):
     success, message = run_node_command(
         "node", "check", "--id", node_id, "--timeout", 30, timeout=90,
     )
-    append_node_check_history(f"手动检测节点 #{node_id}\\n{message}")
+    append_node_check_history(f"手动检测节点 #{node_id}\n{message}")
     if success:
         flash(f"节点 #{node_id} 手动检测完成。{message}", "success")
     else:
@@ -601,7 +643,7 @@ def sync_country_gateway(country_code):
             ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "sync-country", code],
             capture_output=True, text=True, timeout=75, check=False,
         )
-        detail = "\\n".join(
+        detail = "\n".join(
             part.strip() for part in (result.stdout, result.stderr) if part.strip()
         )
         return result.returncode == 0, detail or ("同步成功" if result.returncode == 0 else "国家网关同步失败")
@@ -628,7 +670,7 @@ def run_endpoint_transaction(command, country_code, protocol, value=None):
         result = subprocess.run(
             args, capture_output=True, text=True, timeout=150, check=False,
         )
-        detail = "\\n".join(
+        detail = "\n".join(
             part.strip() for part in (result.stdout, result.stderr) if part.strip()
         )
         return result.returncode == 0, detail or (
@@ -2201,7 +2243,17 @@ DASHBOARD_HTML = """
 
                             {% else %}
                                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    <span class="status off">暂不可归类</span>
+                                    <span class="status warn">出口国家未识别</span>
+                                    <form method="POST" action="{{ url_for('manually_assign_unclassified_node', node_id=item.id) }}" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <select name="group_id" required>
+                                            <option value="">手动选择国家分类</option>
+                                            {% for group in data.countries %}
+                                            <option value="{{ group.id }}">{{ group.name }} ({{ group.country_code }})</option>
+                                            {% endfor %}
+                                        </select>
+                                        <button type="submit">手动归类</button>
+                                    </form>
                                     <form method="POST"
                                           action="{{ url_for('check_unclassified_node', node_id=item.id) }}"
                                           onsubmit="return confirm('确定重新检测节点 #{{ item.id }} 吗？');">
@@ -3186,8 +3238,8 @@ def add_nodes_page():
             timeout=timeout,
         )
         append_node_check_history(
-            "节点导入与检测任务\\n"
-            f"提交链接：{len(valid_links)} 条\\n"
+            "节点导入与检测任务\n"
+            f"提交链接：{len(valid_links)} 条\n"
             + output
         )
 
