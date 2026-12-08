@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -82,6 +84,35 @@ def validate_endpoint_conflicts(rows: list[dict], listen_host: str | None = None
                 "country": code, "protocol": protocol,
                 "mode": mode, "port": port, "host": host,
             })
+
+
+
+def read_app_json(path: Path, *, missing_ok: bool = False):
+    """Read an application-owned JSON file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"应用配置不是普通文件，拒绝读取：{path}")
+        if info.st_uid != pwd.getpwnam("multicountry").pw_uid:
+            raise RuntimeError(f"应用配置所有者异常，拒绝读取：{path}")
+        if info.st_size > 16 * 1024 * 1024:
+            raise RuntimeError(f"应用配置文件过大，拒绝读取：{path}")
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1
+            data = handle.read(16 * 1024 * 1024 + 1)
+        if len(data) > 16 * 1024 * 1024:
+            raise RuntimeError(f"应用配置文件过大，拒绝读取：{path}")
+        return json.loads(data)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def load_mode() -> str:
@@ -212,7 +243,7 @@ def activate_country(country: str) -> None:
     if not service_was_enabled:
         settings_path = CONFIG_DIR / "endpoint-port-settings.json"
         try:
-            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            settings = read_app_json(settings_path, missing_ok=True) or {}
             initial_mode = settings.get("initial_mode", "internal")
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             initial_mode = "internal"
@@ -370,8 +401,8 @@ def apply_endpoint_transaction(
     try:
         aggregate = None
         candidate_config = {"endpoints": []}
-        if AGGREGATE_CONFIG.is_file():
-            aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
+        aggregate = read_app_json(AGGREGATE_CONFIG, missing_ok=True)
+        if aggregate is not None:
             candidate_rows = load_endpoint_rows()
             validate_endpoint_conflicts(candidate_rows)
             candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
@@ -504,11 +535,11 @@ def sync_country(country: str) -> None:
             "检测到旧版全国家网关 multicountry-account-gateway.service 仍在运行。"
             "请先安排停机窗口执行旧版服务迁移，再同步国家网关配置。"
         )
-    if not AGGREGATE_CONFIG.is_file():
+    aggregate = read_app_json(AGGREGATE_CONFIG, missing_ok=True)
+    if aggregate is None:
         print(f"{code} 尚未生成全国家代理配置；仅保存入口数据库，不启动网关。")
         return
 
-    aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
     rows = load_endpoint_rows()
     mode = load_mode()
     host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
