@@ -340,7 +340,7 @@ def apache_setup(host, port, cert, key, webroot):
     conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
     if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
         raise RuntimeError("Apache 缺少 a2enmod/a2enconf，无法安全配置。")
-    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\\n"
+    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\n"
     if webroot:
         content += """Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 <Directory "{webroot}/.well-known/acme-challenge/">
@@ -653,7 +653,7 @@ def main():
                     if hook.exists():
                         raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                     hook.parent.mkdir(parents=True, exist_ok=True)
-                    write_new(hook, "#!/bin/sh\\nset -eu\\nsystemctl reload caddy\\n")
+                    write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload caddy\n")
                     os.chmod(hook, 0o755)
                     RELOAD_SERVICES.add("caddy")
                     timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
@@ -675,7 +675,7 @@ def main():
                     challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
                     challenge_content = ""
                     if not apache_has_listen(80):
-                        challenge_content += "Listen 80\\n"
+                        challenge_content += "Listen 80\n"
                     challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
 <Directory "{}/.well-known/acme-challenge/">
     Options None
@@ -717,7 +717,7 @@ def main():
                     raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                 service = "apache2" if server == "apache" else "nginx"
                 hook.parent.mkdir(parents=True, exist_ok=True)
-                write_new(hook, "#!/bin/sh\\nset -eu\\nsystemctl reload {}\\n".format(service))
+                write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service))
                 os.chmod(hook, 0o755)
         if server == "apache":
             config = apache_setup(host, port, cert, key, webroot)
