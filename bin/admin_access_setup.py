@@ -29,6 +29,8 @@ ENABLED_MODULES = []
 ENABLED_CONFS = []
 RELOAD_SERVICES = set()
 TIMER_WAS_ENABLED = None
+CERTBOT_BINARY = None
+CERTBOT_TIMER = None
 
 
 def run(args, check=True):
@@ -265,8 +267,10 @@ def caddy_setup(host, port, email, cert_pair):
     return conf
 
 
-def request_cert(host, email, is_ip, webroot):
-    if not shutil.which("certbot"):
+def ensure_certbot(is_ip):
+    global CERTBOT_BINARY, CERTBOT_TIMER
+    binary = shutil.which("certbot")
+    if not binary:
         if not shutil.which("apt-get"):
             raise RuntimeError("未检测到 Certbot，且当前系统没有 apt-get。请先安装 Certbot。")
         update = run(["apt-get", "update"], check=False)
@@ -275,13 +279,45 @@ def request_cert(host, email, is_ip, webroot):
         install = run(["apt-get", "install", "-y", "certbot"], check=False)
         if install.returncode:
             raise RuntimeError("安装 Certbot 失败：{}".format(install.stdout))
-    version = run(["certbot", "--version"], check=False).stdout
+        binary = shutil.which("certbot")
+    version_text = run([binary, "--version"], check=False).stdout
+    import re
+    found = re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)", version_text)
+    version = tuple(map(int, found.groups())) if found else (0, 0, 0)
+    if is_ip and version < (5, 4, 0):
+        if not shutil.which("snap"):
+            update = run(["apt-get", "update"], check=False)
+            if update.returncode:
+                raise RuntimeError("无法更新软件源以安装新版 Certbot/Snap。")
+            install = run(["apt-get", "install", "-y", "snapd"], check=False)
+            if install.returncode:
+                raise RuntimeError("安装 snapd 失败，无法获取支持 IP 证书的 Certbot 5.4+。")
+        snap_install = run(["snap", "install", "--classic", "certbot"], check=False)
+        if snap_install.returncode and not Path("/snap/bin/certbot").exists():
+            raise RuntimeError("安装 Certbot Snap 版失败：{}".format(snap_install.stdout))
+        binary = "/snap/bin/certbot"
+        version_text = run([binary, "--version"], check=False).stdout
+        found = re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)", version_text)
+        version = tuple(map(int, found.groups())) if found else (0, 0, 0)
+        if version < (5, 4, 0):
+            raise RuntimeError("IP 证书需要 Certbot 5.4.0 或更新版本。当前版本：{}".format(version_text.strip()))
+        CERTBOT_TIMER = "snap.certbot.renew.timer"
+    else:
+        CERTBOT_TIMER = "certbot.timer"
+    CERTBOT_BINARY = binary
+    return binary
+
+
+def request_cert(host, email, is_ip, webroot):
+    binary = ensure_certbot(is_ip)
+    version_text = run([binary, "--version"], check=False).stdout
+    version = version_text
     if is_ip:
         import re
         found = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
         if not found or tuple(map(int, found.groups())) < (5, 4, 0):
             raise RuntimeError("IP 证书需要 Certbot 5.4.0 或更新版本（支持 webroot + --ip-address）。当前版本：{}".format(version.strip()))
-        args = ["certbot", "certonly", "--non-interactive", "--agree-tos",
+        args = [binary, "certonly", "--non-interactive", "--agree-tos",
                 "--email", email, "--webroot", "-w", str(webroot),
                 "--preferred-profile", "shortlived", "--ip-address", host]
     else:
@@ -310,7 +346,8 @@ def rollback_from_result(path):
         except FileNotFoundError:
             pass
     if data.get("certbot_timer_was_enabled") is False:
-        run(["systemctl", "disable", "--now", "certbot.timer"], check=False)
+        timer = data.get("certbot_timer_unit") or "certbot.timer"
+        run(["systemctl", "disable", "--now", timer], check=False)
     for service in data.get("reload_services", []):
         run(["systemctl", "reload", service], check=False)
 
@@ -386,7 +423,8 @@ def main():
                     raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定：{}".format(port, exc))
         pair = find_existing_certificate(host, is_ip)
         if server in {"apache", "nginx"}:
-            TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", "certbot.timer"], check=False).returncode == 0
+            ensure_certbot(is_ip)
+            TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
         if server == "caddy":
             # Caddy's native ACME client renews certificates automatically.
             if pair:
@@ -428,10 +466,10 @@ def main():
             config = apache_setup(host, port, cert, key, ACME_ROOT)
             if "apache2" in RELOAD_SERVICES:
                 run(["systemctl", "reload", "apache2"])
-            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
+            run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
         elif server == "nginx":
             config = nginx_setup(host, port, cert, key, ACME_ROOT)
-            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
+            run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
         else:
             config = caddy_setup(host, port, email, pair)
         result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
@@ -446,6 +484,7 @@ def main():
         "enabled_confs": ENABLED_CONFS,
         "reload_services": sorted(RELOAD_SERVICES),
         "certbot_timer_was_enabled": TIMER_WAS_ENABLED,
+        "certbot_timer_unit": CERTBOT_TIMER,
     })
     target = Path(args.result_file)
     target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
