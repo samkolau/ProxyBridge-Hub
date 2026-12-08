@@ -398,17 +398,28 @@ def read_nodes_file(path):
 def import_nodes(args):
     parsed, errors = read_nodes_file(args.input)
     conn = connect_db(args.db)
-    added, updated, duplicates = [], 0, 0
+    added, recheck_existing, duplicates = [], [], 0
     now = utc_now()
     for name, outbound in parsed:
         fp = fingerprint(outbound)
-        row = conn.execute("SELECT id FROM nodes WHERE fingerprint=?", (fp,)).fetchone()
+        row = conn.execute(
+            "SELECT id, status, exit_ip, country_code FROM nodes WHERE fingerprint=?",
+            (fp,),
+        ).fetchone()
         if row:
             conn.execute(
                 "UPDATE nodes SET name=?, last_seen_at=? WHERE fingerprint=?",
                 (name, now, fp),
             )
             duplicates += 1
+            # Existing failed/pending nodes remain in the database, but re-importing
+            # the same share link must put them back into the detection run.
+            if (
+                row["status"] != "active"
+                or not row["exit_ip"]
+                or not row["country_code"]
+            ):
+                recheck_existing.append(row["id"])
             continue
         conn.execute("""
             INSERT INTO nodes (
@@ -423,14 +434,19 @@ def import_nodes(args):
     conn.commit()
     conn.close()
 
-    print(f"导入完成：新增 {len(added)} 条，已存在/重复 {duplicates} 条。")
+    check_ids = sorted(set(added + recheck_existing))
+    print(
+        f"导入完成：新增 {len(added)} 条，已存在/重复 {duplicates} 条，"
+        f"其中需要重新检测 {len(recheck_existing)} 条。"
+    )
     for line_no, message in errors:
         print(f"解析失败：第 {line_no} 行：{message}")
-    if added and not args.no_detect:
-        print("\n开始逐个检测新节点出口 IP（不会并发启动全部节点）……")
-        detect_ids(args, added)
-    elif added:
-        print("已跳过自动检测；之后可运行 detect 命令。")
+    if check_ids and not args.no_detect:
+        print("\n开始逐个检测新增节点及需要重测的已有节点（不会并发启动全部节点）……")
+        print("本次参与检测节点ID：" + ",".join(str(x) for x in check_ids), flush=True)
+        detect_ids(args, check_ids)
+    elif check_ids:
+        print("已跳过自动检测；之后可在节点管理页重新检测。")
     if not parsed:
         print("没有解析到有效节点。")
     return 0
@@ -897,6 +913,36 @@ def check_pending_nodes(args):
     print(f"成功：{success_count} 条")
     print(f"未成功：{failed_count} 条（记录保留，可再次检测）")
     return 0
+
+def check_all_nodes(args):
+    """按顺序重新检测数据库中的全部节点，不删除或重建节点记录。"""
+    conn = connect_db(args.db)
+    try:
+        rows = conn.execute("SELECT id FROM nodes ORDER BY id").fetchall()
+        node_ids = [row["id"] for row in rows]
+    finally:
+        conn.close()
+
+    if not node_ids:
+        print("节点数据库为空，没有可检测的节点。")
+        return 0
+
+    print(f"准备重新检测全部 {len(node_ids)} 条节点；逐条执行，不会并发启动 sing-box。")
+    success_count = 0
+    failed_count = 0
+    for index, node_id in enumerate(node_ids, 1):
+        print(f"\\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
+        result = check_one_node(argparse.Namespace(
+            db=args.db, geoip=args.geoip, singbox=args.singbox,
+            id=node_id, timeout=args.timeout,
+        ))
+        if result == 0:
+            success_count += 1
+        else:
+            failed_count += 1
+    print(f"\\n全部节点检测完成：成功 {success_count} 条，未成功 {failed_count} 条。")
+    return 0
+
 
 def move_node(args):
     conn = connect_db(args.db)
@@ -2075,6 +2121,15 @@ def main():
     )
     p_node_check_pending.set_defaults(func=check_pending_nodes)
 
+    p_node_check_all = node_sub.add_parser(
+        "check-all",
+        help="按顺序重新检测数据库中的全部节点",
+    )
+    p_node_check_all.add_argument(
+        "--timeout", type=int, default=20,
+        help="每条节点的出口 IP 查询超时时间（秒）",
+    )
+    p_node_check_all.set_defaults(func=check_all_nodes)
 
     p_node_ungroup = node_sub.add_parser("ungroup", help="将节点移出分类")
     p_node_ungroup.add_argument("--id", type=int, required=True, help="节点 ID")
