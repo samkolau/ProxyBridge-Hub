@@ -12,8 +12,8 @@ WorkingDirectory=/opt/multicountry-proxy/app
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
 Environment=MULTICOUNTRY_DATA_DIR=/opt/multicountry-proxy/data
-ExecStartPre=/usr/bin/test -s /opt/multicountry-proxy/config/gateways/%i.json
-ExecStart=/opt/multicountry-proxy/venv/bin/python /opt/multicountry-proxy/app/account_gateway_multicountry.py --db /opt/multicountry-proxy/data/account-gateway.db serve --country %i --config /opt/multicountry-proxy/config/gateways/%i.json
+ExecStartPre=/usr/bin/test -s /var/lib/multicountry-proxy/gateways/%i.json
+ExecStart=/opt/multicountry-proxy/venv/bin/python /opt/multicountry-proxy/app/account_gateway_multicountry.py --db /opt/multicountry-proxy/data/account-gateway.db serve --country %i --config /var/lib/multicountry-proxy/gateways/%i.json
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
@@ -21,7 +21,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/config/gateways /opt/multicountry-proxy/logs
+ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/logs
+ReadOnlyPaths=/var/lib/multicountry-proxy/gateways
 
 [Install]
 WantedBy=multi-user.target
