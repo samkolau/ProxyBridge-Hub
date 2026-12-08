@@ -57,6 +57,10 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn('systemctl", "enable", "--now", CERTBOT_TIMER', self.source)
         self.assertIn('CERTBOT_TIMER = "certbot.timer"', self.source)
         self.assertIn("Caddy's native ACME client renews DNS-name certificates automatically", self.source)
+        self.assertIn('"renewal_mode":renewal_mode', self.source)
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn('case "$ADMIN_RENEWAL_MODE" in', installer)
+        self.assertIn("若证书使用 HTTP-01 验证/续期，还必须放行公网 TCP 80", installer)
 
     def test_existing_web_server_configuration_is_not_overwritten(self):
         self.assertIn("拒绝覆盖已有配置文件", self.source)
