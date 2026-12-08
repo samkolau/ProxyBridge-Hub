@@ -573,11 +573,14 @@ def manually_assign_unclassified_node(node_id):
 @app.route("/nodes/auto-group", methods=["POST"])
 def auto_group_nodes_web():
     success, message = run_node_command("node", "auto-group", timeout=120)
-    append_node_check_history("批量创建国家分类并归类成功节点\n" + message)
+    append_node_check_history("批量创建国家分类并归类成功节点\\n" + message)
     if success:
         flash("批量国家分类处理完成：" + message, "success")
     else:
         flash("批量国家分类处理失败：" + message, "error")
+    # 允许从添加节点页调用，避免操作后跳离检测记录页面。
+    if request.form.get("return_to") == "add_nodes":
+        return redirect(url_for("add_nodes_page"))
     return redirect(url_for("dashboard"))
 
 
@@ -2028,6 +2031,11 @@ a {
             <form method="post" action="{{ url_for('clear_node_check_history') }}" onsubmit="return confirm('只清空检测过程记录，不删除节点数据库，确定继续？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" style="background:#64748b">清空检测记录</button>
+            </form>
+            <form method="post" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('将所有检测成功且尚未归类的节点，按实际出口国家自动创建分组并归类？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="return_to" value="add_nodes">
+                <button type="submit">一键归类成功节点</button>
             </form>
         </div>
         <div id="check-task-status" class="notice" role="status" aria-live="polite" style="margin-bottom:10px;">正在读取检测任务状态……</div>
