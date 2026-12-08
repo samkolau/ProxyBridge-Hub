@@ -216,28 +216,45 @@ def migrate_legacy_gateway() -> None:
 
 
 def activate_country(country: str) -> None:
-    """Provision and start one country, rebuilding shared config automatically."""
+    """Provision and start one country if it has at least one valid upstream profile."""
     code = normalize_country(country)
     with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        selected = conn.execute("""
-            SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code) AS node_country,
-                   UPPER(g.country_code) AS group_country
-            FROM country_selections s
-            JOIN nodes n ON n.id=s.node_id
-            JOIN country_groups g ON g.id=s.group_id
-            WHERE UPPER(g.country_code)=?
-        """, (code,)).fetchone()
-    if not selected:
-        raise RuntimeError(f"{code} 尚未选择当前出口节点，请先在国家详情页选择一个可用节点。")
-    if selected["status"] != "active" or not selected["enabled"] or not selected["exit_ip"] or selected["node_country"] != selected["group_country"]:
-        raise RuntimeError(f"{code} 当前选择节点不可用或出口国家不匹配，请重新选择节点。")
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "upstream_profiles" in tables:
+            valid_profiles = conn.execute("""
+                SELECT COUNT(*)
+                FROM upstream_profiles p
+                JOIN country_groups g ON g.id=p.group_id
+                JOIN nodes n ON n.id=p.node_id
+                WHERE UPPER(g.country_code)=? AND p.enabled=1
+                  AND n.status='active' AND n.enabled=1
+                  AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
+                  AND n.country_code IS NOT NULL
+                  AND UPPER(n.country_code)=UPPER(g.country_code)
+                  AND n.group_id=g.id
+            """, (code,)).fetchone()[0]
+            if not valid_profiles:
+                raise RuntimeError(f"{code} 没有检测成功且出口国家匹配的启用上游方案，请先在国家详情页添加或修复上游。")
+        else:
+            selected = conn.execute("""
+                SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code),
+                       UPPER(g.country_code)
+                FROM country_selections s
+                JOIN nodes n ON n.id=s.node_id
+                JOIN country_groups g ON g.id=s.group_id
+                WHERE UPPER(g.country_code)=?
+            """, (code,)).fetchone()
+            if not selected:
+                raise RuntimeError(f"{code} 尚未选择可用出口节点。")
+            if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
+                raise RuntimeError(f"{code} 当前出口节点不可用或出口国家不匹配，请重新选择节点。")
 
-    # Retire the old all-country listener before probing/claiming its ports.
     migrate_legacy_gateway()
     print(checked_app("endpoint", "init"))
-
     with sqlite3.connect(DB_PATH, timeout=15) as conn:
+        conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("""
             SELECT e.id, e.internal_port, e.external_port
@@ -267,7 +284,7 @@ def activate_country(country: str) -> None:
     sync_all()
     country_config = json.loads((GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8"))
     verify_country_listeners(code, country_config.get("endpoints", []))
-    print(f"{code} 已启动：SOCKS5 / HTTP 入口自动分配、启用并通过监听检查。")
+    print(f"{code} 已启动：多上游出口与内外双入口配置通过检查。")
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
