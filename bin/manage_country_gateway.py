@@ -235,7 +235,13 @@ def apply_endpoint_transaction(
             candidate_config = build_country_config(code, aggregate, candidate_rows, mode)
             path = GATEWAY_DIR / f"{code}.json"
             previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-            probe_new_ports(candidate_config["endpoints"], previous_config)
+            gateway_active = run_systemctl(
+                "is-active", "--quiet", f"{SERVICE_PREFIX}{code}.service"
+            ).returncode == 0
+            probe_new_ports(
+                candidate_config["endpoints"],
+                previous_config if gateway_active else None,
+            )
         else:
             candidate_config = {"endpoints": []}
 
