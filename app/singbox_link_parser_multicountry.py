@@ -2309,6 +2309,97 @@ def auto_group_nodes(args):
     return 0
 
 
+
+def gateway_db_list_countries(args):
+    conn = connect_db(args.db)
+    try:
+        rows = conn.execute("SELECT UPPER(country_code) FROM country_groups ORDER BY UPPER(country_code)").fetchall()
+        print(json.dumps([str(row[0]) for row in rows], ensure_ascii=False))
+    finally:
+        conn.close()
+    return 0
+
+
+def gateway_db_access_mode_apply(args):
+    import sqlite3
+    mode = args.mode
+    if mode not in ("internal", "public"):
+        raise ValueError("仅允许 internal 或 public")
+    conn = connect_db(args.db)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("""
+            SELECT id, enabled, internal_enabled, external_enabled
+            FROM proxy_endpoints ORDER BY id
+        """).fetchall()
+        snapshot = [[int(row["id"]), int(row["enabled"]), int(row["internal_enabled"]), int(row["external_enabled"])] for row in rows]
+        if mode == "public":
+            missing = conn.execute("""
+                SELECT COUNT(*) FROM proxy_endpoints
+                WHERE external_port IS NULL OR external_port < 1
+            """).fetchone()[0]
+            if missing:
+                raise RuntimeError("部分国家尚未分配外部端口，请先执行入口初始化")
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET external_enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
+                    internal_enabled=0, enabled=0
+            """)
+        else:
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET internal_enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
+                    external_enabled=0,
+                    enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
+                    listen_host='172.17.0.1'
+            """)
+        conn.commit()
+        print(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")))
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return 0
+
+
+def gateway_db_access_mode_rollback(args):
+    import sqlite3
+    snapshot = json.loads(args.snapshot)
+    if not isinstance(snapshot, list):
+        raise ValueError("访问模式回滚快照格式无效")
+    seen = set()
+    normalized = []
+    for row in snapshot:
+        if (not isinstance(row, list) or len(row) != 4
+                or any(not isinstance(value, int) for value in row)
+                or row[0] <= 0 or row[1] not in (0, 1)
+                or row[2] not in (0, 1) or row[3] not in (0, 1)
+                or row[0] in seen):
+            raise ValueError("访问模式回滚快照包含无效记录")
+        seen.add(row[0])
+        normalized.append(row)
+    conn = connect_db(args.db)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for row_id, enabled, internal_enabled, external_enabled in normalized:
+            conn.execute("""
+                UPDATE proxy_endpoints
+                SET enabled=?, internal_enabled=?, external_enabled=?
+                WHERE id=?
+            """, (enabled, internal_enabled, external_enabled, row_id))
+            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                raise RuntimeError(f"入口记录 {row_id} 回滚失败")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    print("访问模式数据库回滚完成并通过复核")
+    return 0
+
+
 def gateway_db_validate_country(args):
     import sqlite3
     code = args.country.upper()
@@ -2740,6 +2831,14 @@ def main():
     p_gr = gateway_db_sub.add_parser("endpoint-rollback")
     p_gr.add_argument("snapshot")
     p_gr.set_defaults(func=gateway_db_endpoint_rollback)
+    p_gc = gateway_db_sub.add_parser("list-countries")
+    p_gc.set_defaults(func=gateway_db_list_countries)
+    p_gma = gateway_db_sub.add_parser("access-mode-apply")
+    p_gma.add_argument("mode", choices=("internal", "public"))
+    p_gma.set_defaults(func=gateway_db_access_mode_apply)
+    p_gmr = gateway_db_sub.add_parser("access-mode-rollback")
+    p_gmr.add_argument("snapshot")
+    p_gmr.set_defaults(func=gateway_db_access_mode_rollback)
 
     # 国家代理入口管理
     p_endpoint = sub.add_parser("endpoint", help="国家代理入口管理")
