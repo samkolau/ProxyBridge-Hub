@@ -459,8 +459,8 @@ echo
 echo "确认后可单独启动 Web 后台："
 echo "  sudo systemctl enable --now multicountry-proxy-admin.service"
 echo "通过 SSH 隧道访问："
-echo "  ssh -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT <VPS用户>@<VPS地址>"
-echo "然后打开：http://127.0.0.1:$ADMIN_PORT/admin/"
+echo "  ssh -N -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT <VPS用户>@<VPS地址>"
+echo "然后打开：http://127.0.0.1:$ADMIN_PORT/"
 echo
 echo "sing-box、旧版账号网关及各国家 gateway 均未启动；生成并检查配置后再单独启动。"
 echo "注意：本安装器只支持首次安装；检测到现有应用目录或目标系统文件时会拒绝覆盖。"
