@@ -72,6 +72,28 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('runuser -u multicountry -- "$PREFIX/bin/sing-box" version', self.source)
         self.assertIn('SINGBOX_STAGE=""', self.source)
 
+    def test_admin_sudo_policy_is_narrow_and_helpers_are_root_owned(self):
+        service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
+        self.assertIn("NoNewPrivileges=false", service)
+        self.assertIn("sudoers permits only fixed, root-owned control helpers", service)
+        self.assertIn('install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"', self.source)
+        self.assertIn('install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"', self.source)
+        self.assertIn('chmod 0440 "$SUDOERS_FILE"', self.source)
+        self.assertIn('visudo -cf "$SUDOERS_FILE" >/dev/null', self.source)
+        policy_lines = [line for line in self.source.splitlines() if line.startswith("multicountry ALL=(root) NOPASSWD:")]
+        self.assertEqual(len(policy_lines), 5)
+        self.assertEqual(len(policy_lines), len(set(policy_lines)))
+
+    def test_admin_autostart_is_explicitly_documented_without_starting_other_services(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("sudo systemctl enable multicountry-proxy-admin.service", readme)
+        self.assertIn("sudo systemctl enable --now multicountry-proxy-admin.service", readme)
+        # First-install policy intentionally does not enable or signal any service.
+        self.assertIsNone(re.search(
+            r"(?m)^\\s*(?:sudo\\s+)?systemctl\\s+(?:enable|start|stop|restart|disable)\\b",
+            self.source,
+        ))
+
     def test_admin_unit_waits_for_http_readiness(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
         self.assertIn("ExecStartPost=", service)
