@@ -139,16 +139,21 @@ def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
 
 def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: str) -> dict:
     code = normalize_country(country)
+    country_rows = [
+        row for row in rows
+        if str(row.get("country_code", "")).upper() == code
+    ]
+    enabled_rows = [row for row in country_rows if row.get("enabled")]
     upstream = aggregate.get("upstreams", {}).get(code)
     if not isinstance(upstream, dict):
-        raise RuntimeError(
-            f"没有 {code} 的 sing-box 内部上游；请先在 Web 后台生成全国家代理配置"
-        )
+        if enabled_rows:
+            raise RuntimeError(
+                f"{code} 已启用外部入口，但没有 sing-box 内部上游；请先选择该国节点并生成配置"
+            )
+        return {"country_code": code, "endpoints": [], "upstreams": {}}
     host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
     endpoints = []
-    for row in rows:
-        if str(row.get("country_code", "")).upper() != code or not row.get("enabled"):
-            continue
+    for row in enabled_rows:
         protocol = row.get("protocol")
         port = int(row.get("listen_port") or 0)
         if protocol not in ("socks5", "http") or not 1 <= port <= 65535:
