@@ -227,6 +227,22 @@ def rollback():
         run(["systemctl", "reload", service], check=False)
 
 
+def apache_has_listen(port):
+    import re
+    root = Path("/etc/apache2")
+    if not root.is_dir():
+        return False
+    pattern = re.compile(r"^\\s*Listen\\s+(?:\\*:)?" + str(port) + r"(?:\\s|$)", re.I | re.M)
+    for config in root.rglob("*"):
+        if config.is_file() and not config.is_symlink():
+            try:
+                if pattern.search(config.read_text(encoding="utf-8", errors="ignore")):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def apache_setup(host, port, cert, key, webroot):
     conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
     if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
@@ -493,10 +509,12 @@ def main():
             if port80 and f'("{ {"apache": "apache2", "nginx": "nginx"}[server] }"' not in port80:
                 raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法直接完成 HTTP-01 验证：{}".format(server, port80))
         if server == "caddy" and not pair:
-            for challenge_port in (80, 443):
-                owner = listener_process(challenge_port)
-                if owner and '("caddy"' not in owner:
-                    raise RuntimeError("Caddy 自动申请证书需要可用的 ACME 验证入口，但 TCP {} 被其他服务占用：{}".format(challenge_port, owner))
+            owner80 = listener_process(80)
+            owner443 = listener_process(443)
+            can_http01 = not owner80 or '("caddy"' in owner80
+            can_tlsalpn = not owner443 or '("caddy"' in owner443
+            if not can_http01 and not can_tlsalpn:
+                raise RuntimeError("Caddy 自动申请证书需要 TCP 80 或 443 的 ACME 验证入口，但两个端口都被其他服务占用。")
         pair = find_existing_certificate(host, is_ip)
         if server in {"apache", "nginx"}:
             ensure_certbot(is_ip)
@@ -527,7 +545,11 @@ def main():
             # Add a dedicated HTTP-01 challenge route before asking the CA.
             if server == "apache":
                 challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
-                write_new(challenge_conf, """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot))
+                challenge_content = ""
+                if not apache_has_listen(80):
+                    challenge_content += "Listen 80\\n"
+                challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot)
+                write_new(challenge_conf, challenge_content)
                 enable_apache_conf("multicountry-proxy-admin-acme")
                 RELOAD_SERVICES.add("apache2")
                 check = run(["apache2ctl", "configtest"], check=False)
