@@ -197,6 +197,16 @@ class EndpointTransactionTests(unittest.TestCase):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.old_port))
 
+    def test_existing_port_is_probed_when_gateway_is_stopped(self):
+        self.states["JP_active"] = False
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("0.0.0.0", self.old_port))
+            occupied.listen(1)
+            with self.assertRaisesRegex(RuntimeError, "无法绑定"):
+                manager.apply_endpoint_transaction("JP", "socks5", "set", self.old_port)
+        self.assertEqual(self.endpoint(), (1, self.old_port))
+
+
     def test_os_listener_conflict_is_rejected_before_database_commit(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
             occupied.bind(("0.0.0.0", self.new_port))
