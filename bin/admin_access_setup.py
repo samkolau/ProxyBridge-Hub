@@ -90,14 +90,14 @@ def find_existing_certificate(host, is_ip):
     # Reuse certificates already referenced by installed web-server configs.
     config_roots = (Path("/etc/apache2"), Path("/etc/nginx"), Path("/etc/caddy"))
     cert_patterns = (
-        re.compile(r"^\\s*SSLCertificateFile\\s+[\\\"']?([^\\\"'\\s;]+)", re.I | re.M),
-        re.compile(r"^\\s*ssl_certificate\\s+([^;\\s]+)", re.I | re.M),
+        re.compile(r"^\s*SSLCertificateFile\s+[\"']?([^\"'\s;]+)", re.I | re.M),
+        re.compile(r"^\s*ssl_certificate\s+([^;\s]+)", re.I | re.M),
     )
     key_patterns = (
-        re.compile(r"^\\s*SSLCertificateKeyFile\\s+[\\\"']?([^\\\"'\\s;]+)", re.I | re.M),
-        re.compile(r"^\\s*ssl_certificate_key\\s+([^;\\s]+)", re.I | re.M),
+        re.compile(r"^\s*SSLCertificateKeyFile\s+[\"']?([^\"'\s;]+)", re.I | re.M),
+        re.compile(r"^\s*ssl_certificate_key\s+([^;\s]+)", re.I | re.M),
     )
-    tls_pattern = re.compile(r"^\\s*tls\\s+(\\S+)\\s+(\\S+)\\s*$", re.I | re.M)
+    tls_pattern = re.compile(r"^\s*tls\s+(\S+)\s+(\S+)\s*$", re.I | re.M)
     for root in config_roots:
         if not root.is_dir():
             continue
