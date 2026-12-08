@@ -54,7 +54,10 @@ def valid_host(value, want_ip):
     except ValueError:
         if want_ip:
             return None
-    value = value.rstrip(".").lower()
+    try:
+        value = value.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
     if len(value) > 253 or not value or len(value.split(".")) < 2 or any(
         not part or len(part) > 63 or part.startswith("-") or part.endswith("-")
         or not all(ch.isalnum() or ch == "-" for ch in part)
