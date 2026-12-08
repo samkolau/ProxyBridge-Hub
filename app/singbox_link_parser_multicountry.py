@@ -908,6 +908,8 @@ def check_pending_nodes(args):
 
     if not node_ids:
         print("没有需要重新检测的节点。")
+        print("仍将执行一次国家自动归类，处理此前已检测成功但尚未归类的节点。")
+        auto_group_nodes(argparse.Namespace(db=args.db))
         return 0
 
     print(f"准备重新检测 {len(node_ids)} 条节点；逐条执行，不会并发启动 sing-box。")
@@ -930,6 +932,8 @@ def check_pending_nodes(args):
     print("\n批量重新检测完成：")
     print(f"成功：{success_count} 条")
     print(f"未成功：{failed_count} 条（记录保留，可再次检测）")
+    print("\n===== 检测后自动归类 =====")
+    auto_group_nodes(argparse.Namespace(db=args.db))
     return 0
 
 def check_all_nodes(args):
@@ -943,6 +947,7 @@ def check_all_nodes(args):
 
     if not node_ids:
         print("节点数据库为空，没有可检测的节点。")
+        auto_group_nodes(argparse.Namespace(db=args.db))
         return 0
 
     print(f"准备重新检测全部 {len(node_ids)} 条节点；逐条执行，不会并发启动 sing-box。")
@@ -959,6 +964,8 @@ def check_all_nodes(args):
         else:
             failed_count += 1
     print(f"\n全部节点检测完成：成功 {success_count} 条，未成功 {failed_count} 条。")
+    print("\n===== 检测后自动归类 =====")
+    auto_group_nodes(argparse.Namespace(db=args.db))
     return 0
 
 
