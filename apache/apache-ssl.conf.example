@@ -1,20 +1,23 @@
+# Dedicated-hostname Apache TLS reverse proxy example.
+# Replace admin.example.com and 50100 with your hostname and installation-selected
+# Web admin port. Keep Gunicorn bound to 127.0.0.1; never expose 50100 publicly.
+#
+# This file is an example only. Review existing Apache virtual hosts/listeners
+# before enabling it. Do not overwrite an existing production site.
+
 <VirtualHost *:443>
-    ServerName yourdomain.com
-    DocumentRoot /var/www/html
+    ServerName admin.example.com
 
     SSLEngine on
-    SSLCertificateFile /etc/letsencrypt/live/yourdomain.com/fullchain.pem
-    SSLCertificateKeyFile /etc/letsencrypt/live/yourdomain.com/privkey.pem
+    SSLCertificateFile /etc/letsencrypt/live/admin.example.com/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/admin.example.com/privkey.pem
 
+    ProxyRequests Off
     ProxyPreserveHost On
-    RequestHeader set X-Forwarded-Proto "https"
-    RequestHeader set X-Forwarded-Prefix "/admin"
 
-    RedirectMatch 301 ^/admin$ /admin/
+    ProxyPass        / http://127.0.0.1:50100/
+    ProxyPassReverse / http://127.0.0.1:50100/
 
-    ProxyPass /admin/ http://127.0.0.1:5000/
-    ProxyPassReverse /admin/ http://127.0.0.1:5000/
-
-    ErrorLog ${APACHE_LOG_DIR}/multicountry-admin-error.log
-    CustomLog ${APACHE_LOG_DIR}/multicountry-admin-access.log combined
+    ErrorLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-error.log
+    CustomLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-access.log combined
 </VirtualHost>
