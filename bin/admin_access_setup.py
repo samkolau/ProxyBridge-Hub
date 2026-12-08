@@ -28,6 +28,7 @@ BACKUPS = {}
 ENABLED_MODULES = []
 ENABLED_CONFS = []
 RELOAD_SERVICES = set()
+TIMER_WAS_ENABLED = None
 
 
 def run(args, check=True):
@@ -314,6 +315,7 @@ def rollback_from_result(path):
 
 
 def main():
+    global TIMER_WAS_ENABLED
     parser = argparse.ArgumentParser()
     parser = argparse.ArgumentParser()
     parser.add_argument("--admin-port", type=int)
@@ -383,6 +385,8 @@ def main():
                 except OSError as exc:
                     raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定：{}".format(port, exc))
         pair = find_existing_certificate(host, is_ip)
+        if server in {"apache", "nginx"}:
+            TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", "certbot.timer"], check=False).returncode == 0
         if server == "caddy":
             # Caddy's native ACME client renews certificates automatically.
             if pair:
@@ -418,7 +422,7 @@ def main():
                 raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
             service = "apache2" if server == "apache" else "nginx"
             hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text("#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service), encoding="utf-8")
+            write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service))
             os.chmod(hook, 0o755)
         if server == "apache":
             config = apache_setup(host, port, cert, key, ACME_ROOT)
@@ -441,9 +445,7 @@ def main():
         "enabled_modules": ENABLED_MODULES,
         "enabled_confs": ENABLED_CONFS,
         "reload_services": sorted(RELOAD_SERVICES),
-        "certbot_timer_was_enabled": (
-            run(["systemctl", "is-enabled", "certbot.timer"], check=False).returncode == 0
-        ) if result["proxy_server"] in {"apache", "nginx"} else None,
+        "certbot_timer_was_enabled": TIMER_WAS_ENABLED,
     })
     target = Path(args.result_file)
     target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
