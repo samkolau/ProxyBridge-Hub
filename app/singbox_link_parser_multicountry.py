@@ -1964,74 +1964,65 @@ def auto_group_nodes(args):
     conn = connect_db(args.db)
 
     try:
-        # 只选择未分类、检测成功、出口国家已识别的节点
+        # 先为所有已识别出口国家创建缺失的分类；不识别国家的节点保持未分类。
+        conn.execute("BEGIN IMMEDIATE")
+        country_rows = conn.execute("""
+            SELECT country_code, MAX(country_name) AS country_name
+            FROM nodes
+            WHERE status='active'
+              AND country_code IS NOT NULL AND country_code != ''
+            GROUP BY UPPER(country_code)
+        """).fetchall()
+        created = 0
+        for country in country_rows:
+            code = str(country["country_code"]).upper()
+            name = (country["country_name"] or code).strip()
+            if not re.fullmatch(r"[A-Z]{2}", code):
+                continue
+            cursor = conn.execute("""
+                INSERT OR IGNORE INTO country_groups (name, country_code, created_at)
+                VALUES (?, ?, ?)
+            """, (name, code, utc_now()))
+            created += max(0, cursor.rowcount)
+
         rows = conn.execute("""
-            SELECT
-                n.id,
-                n.name,
-                n.country_code,
-                g.id AS group_id,
-                g.name AS group_name
+            SELECT n.id, n.country_code, g.id AS group_id, g.name AS group_name
             FROM nodes n
-            JOIN country_groups g
-                ON UPPER(n.country_code) = UPPER(g.country_code)
-            WHERE n.status = 'active'
-              AND n.country_code IS NOT NULL
-              AND n.country_code != ''
+            JOIN country_groups g ON UPPER(n.country_code) = UPPER(g.country_code)
+            WHERE n.status='active'
+              AND n.country_code IS NOT NULL AND n.country_code != ''
               AND n.group_id IS NULL
             ORDER BY n.country_code, n.id
         """).fetchall()
 
-        if not rows:
-            print("没有符合条件的未分类节点。")
-            return 0
-
-        # 事务处理，确保批量归类完整
-        conn.execute("BEGIN IMMEDIATE")
-
         moved = {}
         for node in rows:
             conn.execute(
-                """
-                UPDATE nodes
-                SET group_id=?
-                WHERE id=?
-                  AND group_id IS NULL
-                  AND status='active'
-                """,
+                "UPDATE nodes SET group_id=? WHERE id=? AND group_id IS NULL AND status='active'",
                 (node["group_id"], node["id"]),
             )
-
             if conn.execute("SELECT changes()").fetchone()[0]:
                 code = node["country_code"].upper()
                 moved[code] = moved.get(code, 0) + 1
 
         conn.commit()
-
+        print(f"自动创建国家分类：{created} 个")
         print("自动归类完成：")
         total = 0
-
         for code, count in sorted(moved.items()):
             group = conn.execute(
-                "SELECT name FROM country_groups WHERE country_code=?",
+                "SELECT name FROM country_groups WHERE UPPER(country_code)=?",
                 (code,),
             ).fetchone()
-
             print(f"  {code} / {group['name']}：{count} 条")
             total += count
-
         print(f"总计归类：{total} 条")
 
-        # 显示尚未归类的有效节点
         remaining = conn.execute("""
-            SELECT COUNT(*)
-            FROM nodes
-            WHERE status='active'
-              AND (country_code IS NULL OR country_code='')
-               OR status='active' AND group_id IS NULL
+            SELECT COUNT(*) FROM nodes
+            WHERE status='active' AND group_id IS NULL
         """).fetchone()[0]
-
-        print(f"仍未分类的有效节点：{remaining} 条")
+        print(f"仍未分类的有效节点：{remaining} 条（通常是国家尚未识别）")
 
     except Exception:
         conn.rollback()
