@@ -23,6 +23,7 @@ import hmac
 import os
 import re
 import tempfile
+import threading
 import json
 import hashlib
 import getpass
@@ -3293,6 +3294,108 @@ COUNTRY_HTML = """
 # ============================================================
 # 路由
 # ============================================================
+def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count: int, rejected: list[str]) -> None:
+    """Run import/detection asynchronously and stream every CLI line to the live log."""
+    pid_path = DATA_DIR / "jobs" / "node-check.pid"
+    log_path = node_check_history_path()
+    command = [
+        sys.executable, str(MAIN_SCRIPT),
+        "--db", str(DB_PATH),
+        "import", "--input", str(temp_path),
+        "--timeout", "20",
+    ]
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(
+                f"\\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\\n"
+                f"开始导入并检测：本次提交 {valid_count} 条链接。\\n"
+            )
+            log_file.flush()
+            process = subprocess.Popen(
+                command,
+                cwd=str(SCRIPT_DIR),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+            pid_path.write_text(str(process.pid), encoding="ascii")
+            os.chmod(pid_path, 0o600)
+            os.chmod(log_path, 0o600)
+            return_code = process.wait()
+
+        if return_code != 0:
+            append_node_check_history(
+                f"导入检测程序执行失败，退出代码：{return_code}。"
+            )
+            return
+
+        with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
+            conn.row_factory = sqlite3.Row
+            new_nodes = conn.execute(
+                """
+                SELECT id, name, protocol, exit_ip, country_code,
+                       country_name, status, group_id
+                FROM nodes
+                WHERE id > ?
+                ORDER BY id
+                """,
+                (previous_max_id,),
+            ).fetchall()
+            groups = conn.execute(
+                "SELECT id, country_code, name FROM country_groups"
+            ).fetchall()
+            group_map = {
+                row["country_code"].upper(): row["id"]
+                for row in groups
+            }
+            assigned = unclassified = failed = 0
+            duplicates_or_existing = valid_count - len(new_nodes)
+            for node in new_nodes:
+                if node["status"] != "active":
+                    if node["status"] == "failed":
+                        failed += 1
+                    else:
+                        unclassified += 1
+                    continue
+                code = (node["country_code"] or "").upper()
+                group_id = group_map.get(code)
+                if not group_id:
+                    unclassified += 1
+                    continue
+                conn.execute(
+                    "UPDATE nodes SET group_id=? WHERE id=?",
+                    (group_id, node["id"]),
+                )
+                assigned += 1
+            conn.commit()
+
+        summary = (
+            "导入检测完成：\\n"
+            f"本次提交：{valid_count} 条链接\\n"
+            f"新增节点：{len(new_nodes)} 条\\n"
+            f"重复或已存在：{max(0, duplicates_or_existing)} 条\\n"
+            f"自动分配国家分类：{assigned} 条\\n"
+            f"检测失败：{failed} 条\\n"
+            f"暂未归类：{unclassified} 条"
+        )
+        if rejected:
+            summary += "\\n不支持的格式已忽略：" + ", ".join(rejected)
+        append_node_check_history(summary)
+    except Exception as exc:
+        app.logger.exception("后台导入检测任务失败")
+        append_node_check_history(f"后台导入检测任务异常：{exc}")
+    finally:
+        temp_path.unlink(missing_ok=True)
+        try:
+            pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 @app.route("/nodes/add", methods=["GET", "POST"])
 def add_nodes_page():
     if request.method == "GET":
@@ -3311,185 +3414,88 @@ def add_nodes_page():
 
     raw_text = request.form.get("links", "")
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-
     if not lines:
-        flash("没有输入节点链接。")
+        flash("没有输入节点链接。", "error")
         return redirect(url_for("add_nodes_page"))
 
-    supported = {
-        "vless",
-        "vmess",
-        "hysteria2",
-        "hy2",
-        "trojan",
-        "ss",
-    }
-
+    supported = {"vless", "vmess", "hysteria2", "hy2", "trojan", "ss"}
     valid_links = []
     rejected = []
-
     for line in lines:
         if line.startswith("#"):
             continue
-
         scheme = line.partition("://")[0].lower()
-
         if scheme in supported:
             valid_links.append(line)
         else:
             rejected.append(scheme or "未知格式")
 
     if not valid_links:
-        flash("没有找到支持的节点链接。SOCKS5 分享链接不支持导入。")
+        flash("没有找到支持的节点链接。SOCKS5 分享链接不支持导入。", "error")
         return redirect(url_for("add_nodes_page"))
+
+    pid_path = DATA_DIR / "jobs" / "node-check.pid"
+    if pid_path.exists():
+        try:
+            old_pid = int(pid_path.read_text(encoding="ascii").strip())
+            os.kill(old_pid, 0)
+            flash(f"已有检测任务正在运行（PID {old_pid}），请等待完成。", "error")
+            return redirect(url_for("add_nodes_page"))
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pid_path.unlink(missing_ok=True)
 
     nodes_file = DATA_DIR / "nodes.txt"
     temp_path = None
-
     try:
-        # 记录导入前的最大节点 ID。
         with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
-            row = conn.execute(
+            previous_max_id = conn.execute(
                 "SELECT COALESCE(MAX(id), 0) FROM nodes"
-            ).fetchone()
-            previous_max_id = row[0]
+            ).fetchone()[0]
 
-        # 追加保存到正式 nodes.txt，不覆盖原文件。
         if nodes_file.exists() and nodes_file.stat().st_size > 0:
-            with nodes_file.open("rb") as f:
-                f.seek(-1, os.SEEK_END)
-                last_byte = f.read(1)
-
-            with nodes_file.open("a", encoding="utf-8", newline="\n") as f:
-                if last_byte not in (b"\n", b"\r"):
-                    f.write("\n")
-                f.write("\n".join(valid_links) + "\n")
+            with nodes_file.open("rb") as handle:
+                handle.seek(-1, os.SEEK_END)
+                last_byte = handle.read(1)
+            with nodes_file.open("a", encoding="utf-8", newline="\\n") as handle:
+                if last_byte not in (b"\\n", b"\\r"):
+                    handle.write("\\n")
+                handle.write("\\n".join(valid_links) + "\\n")
         else:
-            with nodes_file.open("a", encoding="utf-8", newline="\n") as f:
-                f.write("\n".join(valid_links) + "\n")
+            with nodes_file.open("a", encoding="utf-8", newline="\\n") as handle:
+                handle.write("\\n".join(valid_links) + "\\n")
 
-        # 临时文件只包含本次提交的链接。
-        # systemd ProtectSystem=strict 下 app/ 为只读；临时文件必须放在可写数据目录。
         import_dir = DATA_DIR / "tmp"
         import_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            suffix=".txt",
-            prefix="web-import-",
-            dir=str(import_dir),
-            delete=False,
-        ) as f:
-            f.write("\n".join(valid_links) + "\n")
-            temp_path = Path(f.name)
+            mode="w", encoding="utf-8", suffix=".txt",
+            prefix="web-import-", dir=str(import_dir), delete=False,
+        ) as handle:
+            handle.write("\\n".join(valid_links) + "\\n")
+            temp_path = Path(handle.name)
 
-        # 复用现有导入程序。
-        timeout = min(max(180, len(valid_links) * 60), 3600)
-
-        success, output = run_node_command(
-            "import",
-            "--input",
-            str(temp_path),
-            "--timeout",
-            "20",
-            timeout=timeout,
-        )
         append_node_check_history(
-            "节点导入与检测任务\n"
-            f"提交链接：{len(valid_links)} 条\n"
-            + output
+            f"收到导入任务：{len(valid_links)} 条有效链接，准备逐条检测。"
         )
-
-        if not success:
-            flash(
-                "节点导入程序执行失败。分享链接已经追加保存到 nodes.txt，"
-                "请检查错误信息：\n" + output
-            )
-            return redirect(url_for("add_nodes_page"))
-
-        # 只读取本次新增的节点，不触碰旧节点。
-        with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
-            conn.row_factory = sqlite3.Row
-
-            new_nodes = conn.execute(
-                """
-                SELECT id, name, protocol, exit_ip, country_code,
-                       country_name, status, group_id
-                FROM nodes
-                WHERE id > ?
-                ORDER BY id
-                """,
-                (previous_max_id,),
-            ).fetchall()
-
-            groups = conn.execute(
-                """
-                SELECT id, country_code, name
-                FROM country_groups
-                """
-            ).fetchall()
-
-            group_map = {
-                row["country_code"].upper(): row["id"]
-                for row in groups
-            }
-
-            assigned = 0
-            unclassified = 0
-            failed = 0
-            duplicates_or_existing = len(valid_links) - len(new_nodes)
-
-            # 只给本次新增、检测成功且有 GeoIP 国家代码的节点分配分类。
-            for node in new_nodes:
-                if node["status"] != "active":
-                    if node["status"] == "failed":
-                        failed += 1
-                    else:
-                        unclassified += 1
-                    continue
-
-                code = (node["country_code"] or "").upper()
-                group_id = group_map.get(code)
-
-                if not group_id:
-                    unclassified += 1
-                    continue
-
-                conn.execute(
-                    "UPDATE nodes SET group_id=? WHERE id=?",
-                    (group_id, node["id"]),
-                )
-                assigned += 1
-
-            conn.commit()
-
-        message = (
-            f"本次提交：{len(valid_links)} 条链接\n"
-            f"新增节点：{len(new_nodes)} 条\n"
-            f"重复或已存在：{max(0, duplicates_or_existing)} 条\n"
-            f"自动分配国家分类：{assigned} 条\n"
-            f"检测失败：{failed} 条\n"
-            f"暂未归类：{unclassified} 条"
+        worker = threading.Thread(
+            target=run_import_detection_job,
+            args=(temp_path, previous_max_id, len(valid_links), rejected),
+            daemon=True,
+            name="node-import-detection",
         )
-
-        if rejected:
-            message += "\n不支持的格式已忽略：" + ", ".join(rejected)
-
-        message += "\n\n节点原始链接已追加保存到 nodes.txt。"
-
-        flash(message)
-
+        worker.start()
+        flash(
+            f"已提交 {len(valid_links)} 条节点，后台检测已启动。"
+            "检测结果会逐条实时显示在下方记录区。",
+            "success",
+        )
     except Exception as exc:
-        flash(f"添加节点时发生错误：{exc}")
-
-    finally:
         if temp_path and temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
+            temp_path.unlink(missing_ok=True)
+        app.logger.exception("创建节点导入任务失败")
+        flash(f"添加节点时发生错误：{exc}", "error")
 
     return redirect(url_for("add_nodes_page"))
+
 
 @app.route("/healthz")
 def admin_healthz():
