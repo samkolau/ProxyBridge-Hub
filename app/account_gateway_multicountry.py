@@ -326,6 +326,7 @@ async def upstream_socks_connect(host, port, upstream_host, upstream_port, upstr
 class Gateway:
     def __init__(self, args):
         self.args = args
+        self.country = (getattr(args, "country", None) or "").upper() or None
         self.db = Path(args.db)
         self.active = {}       # account_id -> set(StreamWriter)
         self.sessions = {}     # session_id -> live session dict
@@ -340,15 +341,22 @@ class Gateway:
         return item
 
     async def start(self):
-        if not self.endpoints or not self.upstreams:
-            raise RuntimeError("多国家网关配置必须包含 endpoints 和 upstreams")
+        if not self.upstreams:
+            raise RuntimeError("国家网关配置必须包含 upstreams")
+        if self.country and set(self.upstreams) != {self.country}:
+            raise RuntimeError("国家网关配置包含其他国家的上游，拒绝启动")
+        if not self.endpoints:
+            raise RuntimeError("该国家没有启用的外部入口，不应启动网关服务")
         seen = set()
         for endpoint in self.endpoints:
             country = str(endpoint.get("country_code", "")).upper()
             protocol = endpoint.get("protocol")
             host = endpoint.get("listen_host", "127.0.0.1")
             port = int(endpoint.get("listen_port", 0))
-            if country not in self.upstreams or protocol not in ("socks5", "http") or not 1 <= port <= 65535:
+            if (country not in self.upstreams
+                    or (self.country and country != self.country)
+                    or protocol not in ("socks5", "http")
+                    or not 1 <= port <= 65535):
                 raise ValueError(f"无效网关入口配置：{endpoint}")
             if (host, port) in seen:
                 raise ValueError(f"监听端口重复：{host}:{port}")
@@ -377,7 +385,15 @@ class Gateway:
             raise
 
         with db_connect(self.db) as conn:
-            conn.execute("DELETE FROM gateway_sessions")
+            if self.country:
+                conn.execute("""
+                    DELETE FROM gateway_sessions
+                    WHERE account_id IN (
+                        SELECT id FROM accounts WHERE country_code=?
+                    )
+                """, (self.country,))
+            else:
+                conn.execute("DELETE FROM gateway_sessions")
             conn.commit()
         for server in servers:
             await server.start_serving()
@@ -399,7 +415,15 @@ class Gateway:
                 for writer in list(writers):
                     writer.close()
             with db_connect(self.db) as conn:
-                conn.execute("DELETE FROM gateway_sessions")
+                if self.country:
+                    conn.execute("""
+                        DELETE FROM gateway_sessions
+                        WHERE account_id IN (
+                            SELECT id FROM accounts WHERE country_code=?
+                        )
+                    """, (self.country,))
+                else:
+                    conn.execute("DELETE FROM gateway_sessions")
                 conn.commit()
 
     async def monitor_disabled_accounts(self):
@@ -825,7 +849,8 @@ def build_parser():
     delete.set_defaults(func=command_delete)
 
     serve = sub.add_parser("serve")
-    serve.add_argument("--config", required=True, help="节点脚本生成的本地 gateway-endpoints.json")
+    serve.add_argument("--config", required=True, help="国家专属 gateway 配置文件")
+    serve.add_argument("--country", default=None, help="国家代码；systemd 模板实例必须指定")
     serve.set_defaults(func=command_serve)
     return p
 
