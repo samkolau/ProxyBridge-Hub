@@ -119,22 +119,181 @@ def run_systemctl(*args: str) -> subprocess.CompletedProcess:
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
-    old_ports = {
-        int(item.get("listen_port", 0))
+    # Skip only an unchanged binding already owned by this country's old gateway.
+    old_bindings = {
+        (str(item.get("listen_host", "")), int(item.get("listen_port", 0)))
         for item in (previous or {}).get("endpoints", [])
     }
     for item in endpoints:
         host = str(item["listen_host"])
         port = int(item["listen_port"])
-        if port in old_ports:
+        if (host, port) in old_bindings:
             continue
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.bind((host, port))
         except OSError as exc:
-            raise RuntimeError(f"代理端口 {host}:{port} 无法绑定，可能已被其他服务占用：{exc}") from exc
+            raise RuntimeError(
+                f"代理端口 {host}:{port} 无法绑定，可能已被其他服务占用：{exc}"
+            ) from exc
         finally:
             sock.close()
+
+
+def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
+    code = normalize_country(country)
+    service = f"{SERVICE_PREFIX}{code}.service"
+    active = run_systemctl("is-active", "--quiet", service).returncode == 0
+    if not endpoints:
+        if active:
+            raise RuntimeError(f"{code} 没有启用入口，但国家网关仍处于 active 状态")
+        return
+    if not active:
+        raise RuntimeError(f"{code} 配置有启用入口，但国家网关未处于 active 状态")
+    for endpoint in endpoints:
+        host = str(endpoint["listen_host"])
+        port = int(endpoint["listen_port"])
+        connect_host = "127.0.0.1" if host == "0.0.0.0" else host
+        try:
+            with socket.create_connection((connect_host, port), timeout=2):
+                pass
+        except OSError as exc:
+            raise RuntimeError(
+                f"{code} 网关虽已 active，但 {host}:{port} 未能建立 TCP 连接：{exc}"
+            ) from exc
+
+
+def endpoint_rows_from_connection(conn: sqlite3.Connection) -> list[dict]:
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("""
+        SELECT UPPER(g.country_code) AS country_code,
+               e.protocol, e.enabled, e.listen_host, e.listen_port
+        FROM proxy_endpoints e
+        JOIN country_groups g ON g.id=e.group_id
+        ORDER BY UPPER(g.country_code), e.protocol
+    """).fetchall()
+    return [dict(row) for row in rows]
+
+
+def apply_endpoint_transaction(
+    country: str, protocol: str, action: str, value: int | None = None
+) -> None:
+    """
+    Apply one endpoint change as a compensating transaction across SQLite,
+    generated country config and the country-specific systemd service.
+    The shared sing-box and other countries' gateways are never restarted.
+    """
+    code = normalize_country(country)
+    if protocol not in ("socks5", "http"):
+        raise ValueError("协议只能是 socks5 或 http")
+    if action not in ("set", "enable", "disable"):
+        raise ValueError("入口操作无效")
+    if action == "set" and (value is None or not 1 <= int(value) <= 65535):
+        raise ValueError("端口范围必须是 1-65535")
+
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    old_row = None
+    old_values = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        old_row = conn.execute("""
+            SELECT e.id, e.enabled, e.listen_host, e.listen_port
+            FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=? AND e.protocol=?
+        """, (code, protocol)).fetchone()
+        if old_row is None:
+            raise RuntimeError(f"{code} 的 {protocol} 入口不存在，请先初始化入口")
+        old_values = {
+            "enabled": int(old_row["enabled"]),
+            "listen_host": str(old_row["listen_host"]),
+            "listen_port": old_row["listen_port"],
+        }
+
+        if action == "set":
+            conn.execute(
+                "UPDATE proxy_endpoints SET listen_port=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (int(value), int(old_row["id"])),
+            )
+        else:
+            if action == "enable" and not old_row["listen_port"]:
+                raise RuntimeError("该入口尚未设置端口，不能启用")
+            conn.execute(
+                "UPDATE proxy_endpoints SET enabled=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (1 if action == "enable" else 0, int(old_row["id"])),
+            )
+
+        candidate_rows = endpoint_rows_from_connection(conn)
+        mode = load_mode()
+        listen_host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+        validate_endpoint_conflicts(candidate_rows, listen_host)
+
+        aggregate = None
+        if AGGREGATE_CONFIG.is_file():
+            aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
+            candidate_config = build_country_config(code, aggregate, candidate_rows, mode)
+            path = GATEWAY_DIR / f"{code}.json"
+            previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+            probe_new_ports(candidate_config["endpoints"], previous_config)
+        else:
+            candidate_config = {"endpoints": []}
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    try:
+        sync_country(code)
+        singbox_active = run_systemctl(
+            "is-active", "--quiet", "multicountry-singbox.service"
+        ).returncode == 0
+        if aggregate is not None and singbox_active:
+            verify_country_listeners(code, candidate_config["endpoints"])
+        print(f"{code} {protocol} 入口操作 {action} 已完成并通过运行状态检查。")
+    except Exception as apply_error:
+        rollback_errors = []
+        try:
+            with sqlite3.connect(DB_PATH, timeout=15) as rollback_conn:
+                rollback_conn.execute("BEGIN IMMEDIATE")
+                rollback_conn.execute("""
+                    UPDATE proxy_endpoints
+                    SET enabled=?, listen_host=?, listen_port=?, updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                """, (
+                    old_values["enabled"], old_values["listen_host"],
+                    old_values["listen_port"], int(old_row["id"]),
+                ))
+                rollback_conn.commit()
+        except Exception as exc:
+            rollback_errors.append(f"数据库回滚失败：{exc}")
+
+        if not rollback_errors:
+            try:
+                sync_country(code)
+                if aggregate is not None:
+                    restored = json.loads(
+                        (GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8")
+                    ) if (GATEWAY_DIR / f"{code}.json").is_file() else {"endpoints": []}
+                    singbox_active = run_systemctl(
+                        "is-active", "--quiet", "multicountry-singbox.service"
+                    ).returncode == 0
+                    if singbox_active:
+                        verify_country_listeners(code, restored.get("endpoints", []))
+            except Exception as exc:
+                rollback_errors.append(f"配置/服务回滚失败：{exc}")
+
+        if rollback_errors:
+            raise RuntimeError(
+                f"入口应用失败：{apply_error}；且回滚未能完全确认："
+                + "；".join(rollback_errors)
+            ) from apply_error
+        raise RuntimeError(
+            f"入口应用失败，数据库、国家配置和对应网关已执行补偿回滚：{apply_error}"
+        ) from apply_error
 
 
 def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: str) -> dict:
@@ -319,12 +478,24 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sync = sub.add_parser("sync-country")
     sync.add_argument("country")
+    endpoint_set = sub.add_parser("endpoint-set")
+    endpoint_set.add_argument("country")
+    endpoint_set.add_argument("protocol", choices=("socks5", "http"))
+    endpoint_set.add_argument("port", type=int)
+    endpoint_state = sub.add_parser("endpoint-state")
+    endpoint_state.add_argument("country")
+    endpoint_state.add_argument("protocol", choices=("socks5", "http"))
+    endpoint_state.add_argument("action", choices=("enable", "disable"))
     sub.add_parser("sync-all")
     sub.add_parser("refresh-all")
     args = parser.parse_args()
     try:
         if args.command == "sync-country":
             sync_country(args.country)
+        elif args.command == "endpoint-set":
+            apply_endpoint_transaction(args.country, args.protocol, "set", args.port)
+        elif args.command == "endpoint-state":
+            apply_endpoint_transaction(args.country, args.protocol, args.action)
         elif args.command == "sync-all":
             sync_all()
         elif args.command == "refresh-all":
