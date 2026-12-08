@@ -507,7 +507,7 @@ echo
 echo "现在配置 Web 管理后台的访问方式、HTTPS 证书和自动续期。"
 ADMIN_ACCESS_RESULT="$(mktemp)"
 ADMIN_ACCESS_CONFIGURED=1
-python3 "$ROOT/bin/admin_access_setup.py" --admin-port "$ADMIN_PORT" --result-file "$ADMIN_ACCESS_RESULT"
+python3 "$ROOT/bin/admin_access_setup.py" --admin-port "$ADMIN_PORT" --proxy-start-port "$PROXY_START_PORT" --external-proxy-start-port "$EXTERNAL_PROXY_START_PORT" --result-file "$ADMIN_ACCESS_RESULT"
 ADMIN_BIND="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["bind"])' "$ADMIN_ACCESS_RESULT")"
 ADMIN_HTTPS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["https"])' "$ADMIN_ACCESS_RESULT")"
 ADMIN_TRUST_PROXY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["trust_proxy"])' "$ADMIN_ACCESS_RESULT")"
