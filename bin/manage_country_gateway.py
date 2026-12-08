@@ -306,6 +306,22 @@ def apply_endpoint_transaction(
             singbox_active = run_systemctl(
                 "is-active", "--quiet", "multicountry-singbox.service"
             ).returncode == 0
+            expected_active = bool(candidate_config["endpoints"]) and (
+                service_was_active or singbox_active
+            )
+            expected_enabled = bool(candidate_config["endpoints"]) and (
+                service_was_enabled or (not service_was_active and singbox_active)
+            )
+            actual_active = run_systemctl(
+                "is-active", "--quiet", service
+            ).returncode == 0
+            actual_enabled = run_systemctl(
+                "is-enabled", "--quiet", service
+            ).returncode == 0
+            if actual_active != expected_active:
+                raise RuntimeError(f"{code} 网关 active 状态与目标状态不一致")
+            if actual_enabled != expected_enabled:
+                raise RuntimeError(f"{code} 网关 enabled 状态与目标状态不一致")
             if singbox_active:
                 verify_country_listeners(code, candidate_config["endpoints"])
         print(f"{code} {protocol} 入口操作 {action} 已完成并通过配置/服务检查。")
