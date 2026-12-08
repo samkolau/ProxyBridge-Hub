@@ -440,6 +440,94 @@ def run_node_command(*args, timeout=30):
         app.logger.exception("调用节点管理命令失败")
         return False, str(exc)
 
+def start_pending_node_check_job():
+    """在后台顺序重测未成功节点，避免长任务占用 Gunicorn 请求线程。"""
+    job_dir = DATA_DIR / "jobs"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    pid_path = job_dir / "pending-node-check.pid"
+    log_path = job_dir / "pending-node-check.log"
+
+    if pid_path.exists():
+        try:
+            old_pid = int(pid_path.read_text(encoding="ascii").strip())
+            os.kill(old_pid, 0)
+            return False, f"批量检测任务正在运行（PID {old_pid}）。"
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pid_path.unlink(missing_ok=True)
+
+    command = [
+        sys.executable, str(MAIN_SCRIPT),
+        "--db", str(DB_PATH),
+        "node", "check-pending", "--timeout", "20",
+    ]
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        with log_path.open("a", encoding="utf-8") as log_file:
+            process = subprocess.Popen(
+                command,
+                cwd=str(SCRIPT_DIR),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+        pid_path.write_text(str(process.pid), encoding="ascii")
+        try:
+            os.chmod(pid_path, 0o600)
+            os.chmod(log_path, 0o600)
+        except OSError:
+            pass
+        return True, f"批量检测已在后台启动（PID {process.pid}）。刷新仪表盘可查看节点状态。"
+    except Exception as exc:
+        app.logger.exception("启动批量节点检测失败")
+        return False, str(exc)
+
+
+@app.route("/nodes/check-pending", methods=["POST"])
+def check_pending_nodes_web():
+    conn = open_readonly_db()
+    try:
+        count = conn.execute("""
+            SELECT COUNT(*) FROM nodes
+            WHERE status != 'active'
+               OR exit_ip IS NULL OR exit_ip = ''
+               OR country_code IS NULL OR country_code = ''
+        """).fetchone()[0]
+    finally:
+        conn.close()
+    if not count:
+        flash("目前没有需要重新检测的节点。", "success")
+        return redirect(url_for("dashboard"))
+    success, message = start_pending_node_check_job()
+    flash(message, "success" if success else "error")
+    app.logger.info("批量节点重新检测请求：count=%s success=%s", count, success)
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/unclassified/<int:node_id>/check", methods=["POST"])
+def check_unclassified_node(node_id):
+    conn = open_readonly_db()
+    try:
+        node = conn.execute(
+            "SELECT id, group_id FROM nodes WHERE id=?", (node_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if node is None or node["group_id"] is not None:
+        abort(404)
+    success, message = run_node_command(
+        "node", "check", "--id", node_id, "--timeout", 30, timeout=90,
+    )
+    if success:
+        flash(f"节点 #{node_id} 手动检测完成。{message}", "success")
+    else:
+        flash(f"节点 #{node_id} 检测未成功：{message}", "error")
+    app.logger.info("未分类节点手动检测：node=%s success=%s", node_id, success)
+    return redirect(url_for("dashboard"))
+
+
 def sync_country_gateway(country_code):
     """同步并仅重启指定国家的 gateway 实例。"""
     code = str(country_code).upper()
@@ -1945,6 +2033,15 @@ DASHBOARD_HTML = """
     <section class="section">
         <h2>未分类节点</h2>
 
+        <div style="margin:0 0 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <form method="POST" action="{{ url_for('check_pending_nodes_web') }}"
+                  onsubmit="return confirm('确定顺序重新检测所有尚未成功识别出口国家的节点吗？任务会在后台运行，不会删除节点，也不会同时启动多个 sing-box。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit">批量重新检测未成功节点</button>
+            </form>
+            <span class="management-note">适用于 pending / failed 节点；检测失败也会保留记录。</span>
+        </div>
+
         <div class="panel table-wrap">
             {% if data.unclassified_nodes %}
             <table>
@@ -2023,9 +2120,15 @@ DASHBOARD_HTML = """
                                 </form>
 
                             {% else %}
-                                <span class="status off">
-                                    暂不可归类
-                                </span>
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span class="status off">暂不可归类</span>
+                                    <form method="POST"
+                                          action="{{ url_for('check_unclassified_node', node_id=item.id) }}"
+                                          onsubmit="return confirm('确定重新检测节点 #{{ item.id }} 吗？');">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit">重新检测</button>
+                                    </form>
+                                </div>
                             {% endif %}
                         </td>
                     </tr>
