@@ -95,6 +95,8 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn('--proxy-start-port "$PROXY_START_PORT"', installer)
         self.assertIn('--external-proxy-start-port "$EXTERNAL_PROXY_START_PORT"', installer)
         self.assertIn("def certbot_lineage_renewable(cert):", self.source)
+        self.assertIn('"snap.certbot.renew.timer": run(["systemctl", "is-enabled", "snap.certbot.renew.timer"]', self.source)
+        self.assertIn('TIMER_WAS_ENABLED = TIMER_STATES_BEFORE.get(CERTBOT_TIMER, False)', self.source)
         self.assertIn('ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")', self.source)
         self.assertIn('os.chmod(ACME_ROOT, 0o755)', self.source)
         self.assertIn('"acme_root_created": ACME_ROOT_CREATED', self.source)
