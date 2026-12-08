@@ -362,6 +362,9 @@ def get_dashboard_data():
                 ) AS matching_group_name
             FROM nodes n
             WHERE n.group_id IS NULL
+              AND n.status = 'active'
+              AND n.exit_ip IS NOT NULL AND n.exit_ip != ''
+              AND n.country_code IS NOT NULL AND n.country_code != ''
             ORDER BY n.id DESC
             """
         ).fetchall()
@@ -440,12 +443,28 @@ def run_node_command(*args, timeout=30):
         app.logger.exception("调用节点管理命令失败")
         return False, str(exc)
 
-def start_pending_node_check_job():
-    """在后台顺序重测未成功节点，避免长任务占用 Gunicorn 请求线程。"""
+def node_check_history_path():
+    return DATA_DIR / "node-check-history.log"
+
+
+def append_node_check_history(message):
+    path = node_check_history_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"\\n===== {stamp} =====\\n{message.rstrip()}\\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def start_pending_node_check_job(all_nodes=False):
+    """在后台顺序重测节点，并把完整过程保存在添加节点页。"""
     job_dir = DATA_DIR / "jobs"
     job_dir.mkdir(parents=True, exist_ok=True)
-    pid_path = job_dir / "pending-node-check.pid"
-    log_path = job_dir / "pending-node-check.log"
+    pid_path = job_dir / "node-check.pid"
+    log_path = node_check_history_path()
 
     if pid_path.exists():
         try:
@@ -458,7 +477,8 @@ def start_pending_node_check_job():
     command = [
         sys.executable, str(MAIN_SCRIPT),
         "--db", str(DB_PATH),
-        "node", "check-pending", "--timeout", "20",
+        "node", "check-all" if all_nodes else "check-pending",
+        "--timeout", "20",
     ]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
@@ -479,7 +499,8 @@ def start_pending_node_check_job():
             os.chmod(log_path, 0o600)
         except OSError:
             pass
-        return True, f"批量检测已在后台启动（PID {process.pid}）。刷新仪表盘可查看节点状态。"
+        task_name = "全部节点" if all_nodes else "未成功节点"
+        return True, f"{task_name}重新检测已在后台启动（PID {process.pid}），请到“添加节点”页查看过程记录。"
     except Exception as exc:
         app.logger.exception("启动批量节点检测失败")
         return False, str(exc)
@@ -503,7 +524,35 @@ def check_pending_nodes_web():
     success, message = start_pending_node_check_job()
     flash(message, "success" if success else "error")
     app.logger.info("批量节点重新检测请求：count=%s success=%s", count, success)
-    return redirect(url_for("dashboard"))
+    return redirect(url_for("add_nodes_page"))
+
+
+@app.route("/nodes/check-all", methods=["POST"])
+def check_all_nodes_web():
+    conn = open_readonly_db()
+    try:
+        count = conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+    finally:
+        conn.close()
+    if not count:
+        flash("节点数据库为空，没有可检测的节点。", "error")
+        return redirect(url_for("add_nodes_page"))
+    success, message = start_pending_node_check_job(all_nodes=True)
+    flash(message, "success" if success else "error")
+    app.logger.info("全部节点重新检测请求：count=%s success=%s", count, success)
+    return redirect(url_for("add_nodes_page"))
+
+
+@app.route("/nodes/check-history/clear", methods=["POST"])
+def clear_node_check_history():
+    path = node_check_history_path()
+    try:
+        path.write_text("", encoding="utf-8")
+        os.chmod(path, 0o600)
+        flash("检测过程记录已清空；nodes.db 中的节点和检测状态不会删除。", "success")
+    except OSError as exc:
+        flash(f"清空检测记录失败：{exc}", "error")
+    return redirect(url_for("add_nodes_page"))
 
 
 @app.route("/unclassified/<int:node_id>/check", methods=["POST"])
@@ -520,6 +569,7 @@ def check_unclassified_node(node_id):
     success, message = run_node_command(
         "node", "check", "--id", node_id, "--timeout", 30, timeout=90,
     )
+    append_node_check_history(f"手动检测节点 #{node_id}\\n{message}")
     if success:
         flash(f"节点 #{node_id} 手动检测完成。{message}", "success")
     else:
@@ -3011,9 +3061,17 @@ COUNTRY_HTML = """
 @app.route("/nodes/add", methods=["GET", "POST"])
 def add_nodes_page():
     if request.method == "GET":
+        history_path = node_check_history_path()
+        check_history = ""
+        if history_path.exists():
+            try:
+                check_history = history_path.read_text(encoding="utf-8", errors="replace")[-30000:]
+            except OSError:
+                check_history = "读取检测记录失败。"
         return render_template_string(
             ADD_NODES_HTML,
             csrf_token=get_csrf_token(),
+            check_history=check_history,
         )
 
     raw_text = request.form.get("links", "")
@@ -3100,6 +3158,11 @@ def add_nodes_page():
             "--timeout",
             "20",
             timeout=timeout,
+        )
+        append_node_check_history(
+            "节点导入与检测任务\\n"
+            f"提交链接：{len(valid_links)} 条\\n"
+            + output
         )
 
         if not success:
@@ -3262,9 +3325,14 @@ def set_proxy_access_mode():
 
 def _public_proxy_host():
     """读取管理员配置的对外 IP/域名；不把 0.0.0.0/127.0.0.1 当作公网地址。"""
-    value = os.environ.get("PROXY_PUBLIC_HOST", "").strip()
-    if not value and PUBLIC_PROXY_HOST_PATH.exists():
-        value = PUBLIC_PROXY_HOST_PATH.read_text(encoding="utf-8").strip()
+    value = ""
+    if PUBLIC_PROXY_HOST_PATH.exists():
+        try:
+            value = PUBLIC_PROXY_HOST_PATH.read_text(encoding="utf-8").strip()
+        except OSError:
+            value = ""
+    if not value:
+        value = os.environ.get("PROXY_PUBLIC_HOST", "").strip()
     value = value.removeprefix("http://").removeprefix("https://").strip().strip("/")
     if value in ("0.0.0.0", "127.0.0.1", "localhost", "::", ""):
         return ""
