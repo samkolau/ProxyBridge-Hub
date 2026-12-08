@@ -132,18 +132,29 @@ def find_existing_certificate(host, is_ip, server):
     return None
 
 
-def certbot_lineage_renewable(cert):
-    lineage = cert.parent.name
-    renewal = Path("/etc/letsencrypt/renewal") / (lineage + ".conf")
+def certbot_renewal_config(cert):
+    renewal = Path("/etc/letsencrypt/renewal") / (cert.parent.name + ".conf")
     if not renewal.is_file():
-        return False
+        return ""
     try:
-        content = renewal.read_text(encoding="utf-8", errors="ignore").lower()
+        return renewal.read_text(encoding="utf-8", errors="ignore").lower()
     except OSError:
-        return False
+        return ""
+
+
+def certbot_lineage_renewable(cert):
+    content = certbot_renewal_config(cert)
     if "authenticator = manual" in content and "manual_auth_hook" not in content:
         return False
     return "authenticator =" in content
+
+
+def certbot_uses_http01(cert):
+    content = certbot_renewal_config(cert)
+    for method in ("webroot", "nginx", "apache", "standalone"):
+        if "authenticator = " + method in content:
+            return True
+    return False
 
 
 def ensure_acme_webroot():
@@ -329,8 +340,9 @@ def apache_setup(host, port, cert, key, webroot):
     conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
     if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
         raise RuntimeError("Apache 缺少 a2enmod/a2enconf，无法安全配置。")
-    content = """# Managed by Multi-country Proxy Manager. Do not edit by hand.
-Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
+    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\\n"
+    if webroot:
+        content += """Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 <Directory "{webroot}/.well-known/acme-challenge/">
     Options None
     AllowOverride None
@@ -369,8 +381,9 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 def nginx_setup(host, port, cert, key, webroot):
     host = config_host(host)
     conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin.conf")
-    content = """# Managed by Multi-country Proxy Manager. Do not edit by hand.
-server {{
+    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\\n"
+    if webroot:
+        content += """server {{
     listen 80;
     server_name {host};
     location ^~ /.well-known/acme-challenge/ {{
@@ -379,7 +392,8 @@ server {{
         try_files $uri =404;
     }}
 }}
-server {{
+""".format(host=host, webroot=webroot)
+    content += """server {{
     listen {port} ssl;
     server_name {host};
     ssl_certificate {cert};
@@ -394,7 +408,7 @@ server {{
         proxy_set_header X-Forwarded-Host {host};
     }}
 }}
-""".format(host=host, port=port, cert=cert, key=key, backend=ADMIN_PORT, webroot=webroot)
+""".format(host=host, port=port, cert=cert, key=key, backend=ADMIN_PORT)
     write_new(conf, content)
     test = run(["nginx", "-t"], check=False)
     if test.returncode:
@@ -609,10 +623,12 @@ def main():
             raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定。".format(port))
         print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
         print("即使 HTTPS 对外端口选择 8443/18443，证书验证仍使用 80 端口。")
-        if server in {"apache", "nginx"} and (not pair or str(pair[0]).startswith("/etc/letsencrypt/")):
+        if server in {"apache", "nginx"} and (
+            not pair or (str(pair[0]).startswith("/etc/letsencrypt/") and certbot_uses_http01(pair[0]))
+        ):
             port80 = listener_process(80)
             if port80 and f'("{ {"apache": "apache2", "nginx": "nginx"}[server] }"' not in port80:
-                raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法直接完成 HTTP-01 验证：{}".format(server, port80))
+                raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法完成 HTTP-01 验证/续期：{}".format(server, port80))
         if server == "caddy" and not pair:
             owner80 = listener_process(80)
             owner443 = listener_process(443)
@@ -623,6 +639,7 @@ def main():
         if server in {"apache", "nginx"} and (not pair or str(pair[0]).startswith("/etc/letsencrypt/")):
             ensure_certbot(is_ip if not pair else False)
             TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
+        webroot = None
         if server == "caddy":
             # Caddy's native ACME client renews DNS-name certificates automatically.
             if pair:
@@ -636,7 +653,7 @@ def main():
                     if hook.exists():
                         raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                     hook.parent.mkdir(parents=True, exist_ok=True)
-                    write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload caddy\n")
+                    write_new(hook, "#!/bin/sh\\nset -eu\\nsystemctl reload caddy\\n")
                     os.chmod(hook, 0o755)
                     RELOAD_SERVICES.add("caddy")
                     timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
@@ -647,51 +664,69 @@ def main():
                     raise RuntimeError("当前不自动假设 Caddy 支持 Let's Encrypt IP 短效证书。请为 IP 证书选择 Apache/Nginx + Certbot 5.4+，或提供已有有效 IP 证书。")
                 cert, key = "", ""
         else:
-            webroot = ensure_acme_webroot()
-            # Add a dedicated HTTP-01 challenge route before asking the CA.
-            if server == "apache":
-                challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
-                challenge_content = ""
-                if not apache_has_listen(80):
-                    challenge_content += "Listen 80\n"
-                challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot)
-                write_new(challenge_conf, challenge_content)
-                enable_apache_conf("multicountry-proxy-admin-acme")
-                RELOAD_SERVICES.add("apache2")
-                check = run(["apache2ctl", "configtest"], check=False)
-                if check.returncode:
-                    raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
-                run(["systemctl", "reload", "apache2"])
-            else:
-                challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
-                write_new(challenge_conf, """server {{\n    listen 80;\n    server_name {host};\n    location ^~ /.well-known/acme-challenge/ {{\n        root {root};\n        default_type text/plain;\n        try_files $uri =404;\n    }}\n}}\n""".format(host=host, root=webroot))
-                check = run(["nginx", "-t"], check=False)
-                if check.returncode:
-                    raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
-                RELOAD_SERVICES.add("nginx")
-                run(["systemctl", "reload", "nginx"])
-            if not pair:
-                pair = request_cert(host, email, is_ip, webroot, server)
-            cert, key = map(str, pair)
-            # Certbot-managed certificates get an explicit graceful-reload deploy hook.
-            if str(cert).startswith("/etc/letsencrypt/"):
-                if not certbot_lineage_renewable(cert):
+            if pair:
+                cert, key = map(str, pair)
+                if str(cert).startswith("/etc/letsencrypt/") and not certbot_lineage_renewable(Path(cert)):
                     raise RuntimeError("Let's Encrypt 证书缺少可确认的自动续期配置，拒绝将其标记为自动续期。")
+            else:
+                webroot = ensure_acme_webroot()
+                # Add a dedicated HTTP-01 challenge route before requesting a new certificate.
+                if server == "apache":
+                    challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
+                    challenge_content = ""
+                    if not apache_has_listen(80):
+                        challenge_content += "Listen 80\\n"
+                    challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"
+<Directory "{}/.well-known/acme-challenge/">
+    Options None
+    AllowOverride None
+    Require all granted
+</Directory>
+""".format(webroot, webroot)
+                    write_new(challenge_conf, challenge_content)
+                    RELOAD_SERVICES.add("apache2")
+                    enable_apache_conf("multicountry-proxy-admin-acme")
+                    check = run(["apache2ctl", "configtest"], check=False)
+                    if check.returncode:
+                        raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
+                    run(["systemctl", "reload", "apache2"])
+                else:
+                    challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
+                    write_new(challenge_conf, """server {{
+    listen 80;
+    server_name {host};
+    location ^~ /.well-known/acme-challenge/ {{
+        root {root};
+        default_type text/plain;
+        try_files $uri =404;
+    }}
+}}
+""".format(host=config_host(host), root=webroot))
+                    check = run(["nginx", "-t"], check=False)
+                    if check.returncode:
+                        raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
+                    RELOAD_SERVICES.add("nginx")
+                    run(["systemctl", "reload", "nginx"])
+                pair = request_cert(host, email, is_ip, webroot, server)
+                cert, key = map(str, pair)
+                if not certbot_lineage_renewable(Path(cert)):
+                    raise RuntimeError("新申请的 Let's Encrypt 证书没有生成可确认的自动续期配置。")
+            if str(cert).startswith("/etc/letsencrypt/"):
                 hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
                 if hook.exists():
                     raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                 service = "apache2" if server == "apache" else "nginx"
                 hook.parent.mkdir(parents=True, exist_ok=True)
-                write_new(hook, "#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service))
+                write_new(hook, "#!/bin/sh\\nset -eu\\nsystemctl reload {}\\n".format(service))
                 os.chmod(hook, 0o755)
         if server == "apache":
-            config = apache_setup(host, port, cert, key, ACME_ROOT)
+            config = apache_setup(host, port, cert, key, webroot)
             if CERTBOT_TIMER and str(cert).startswith("/etc/letsencrypt/"):
                 timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
                 if timer_result.returncode:
                     raise RuntimeError("Certbot 自动续期定时器启用失败：{}".format(timer_result.stdout))
         elif server == "nginx":
-            config = nginx_setup(host, port, cert, key, ACME_ROOT)
+            config = nginx_setup(host, port, cert, key, webroot)
             if CERTBOT_TIMER and str(cert).startswith("/etc/letsencrypt/"):
                 timer_result = run(["systemctl", "enable", "--now", CERTBOT_TIMER], check=False)
                 if timer_result.returncode:
