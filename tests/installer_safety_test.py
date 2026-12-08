@@ -117,7 +117,7 @@ class NodeCheckLiveLogTests(unittest.TestCase):
         self.assertIn('"history": history', self.app_source)
         self.assertIn('"running": running', self.app_source)
         self.assertIn('"pid": pid if running else None', self.app_source)
-        self.assertIn('Cache-Control", "no-store, no-cache, must-revalidate, max-age=0', self.app_source)
+        self.assertIn('response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"', self.app_source)
 
     def test_add_nodes_page_polls_and_auto_scrolls_live_check_output(self):
         self.assertIn('id="check-history-output"', self.app_source)
