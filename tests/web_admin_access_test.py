@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Static regression guards for Web admin routes and HTTP/HTTPS session cookies."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app" / "web_admin_multicountry_v3_credentials.py"
+
+
+class WebAdminAccessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = APP.read_text(encoding="utf-8")
+
+    def test_admin_compatibility_path_redirects_to_dashboard(self):
+        self.assertIn('@app.route("/admin")', self.source)
+        self.assertIn('@app.route("/admin/")', self.source)
+        self.assertIn('return redirect(url_for("dashboard"))', self.source)
+
+    def test_http_ssh_tunnel_can_use_session_cookie(self):
+        self.assertIn('SESSION_COOKIE_SECURE=_admin_https', self.source)
+        self.assertIn('SESSION_COOKIE_PATH="/"', self.source)
+        self.assertIn('MULTICOUNTRY_ADMIN_HTTPS', self.source)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
