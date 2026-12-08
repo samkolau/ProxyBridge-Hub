@@ -72,6 +72,13 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('runuser -u multicountry -- "$PREFIX/bin/sing-box" version', self.source)
         self.assertIn('SINGBOX_STAGE=""', self.source)
 
+    def test_admin_unit_waits_for_http_readiness(self):
+        service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStartPost=", service)
+        self.assertIn("/healthz", service)
+        self.assertIn('echo "然后打开：http://127.0.0.1:$ADMIN_PORT/"', self.source)
+        self.assertIn('ssh -N -L $ADMIN_PORT:127.0.0.1:$ADMIN_PORT', self.source)
+
     def test_systemd_is_only_reloaded_to_register_units(self):
         commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
         self.assertTrue(commands)
