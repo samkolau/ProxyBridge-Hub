@@ -46,6 +46,30 @@ The installer is deliberately **first-install only**. If `/opt/multicountry-prox
 
 The Web admin service is bound to loopback. Do not expose the selected admin port directly to the Internet. If you want to use Apache or another reverse proxy, configure that separately after checking for conflicts with your existing sites and listeners.
 
+## Existing installation: startup and privilege verification
+
+For an existing installation, enable the Web admin unit to start automatically after VPS reboot. This changes only the systemd enablement symlink; it does not restart the running admin process or touch the proxy, Apache, MPD-HLS, O11, Xray, or other services:
+
+```bash
+sudo systemctl enable multicountry-proxy-admin.service
+sudo systemctl is-enabled multicountry-proxy-admin.service
+sudo systemctl is-active multicountry-proxy-admin.service
+```
+
+Expected states are `enabled` and `active`. If the admin service is not currently running, start it separately after reviewing the unit with `sudo systemctl start multicountry-proxy-admin.service`.
+
+The Web admin unit runs as the unprivileged `multicountry` account. Because its approved operations use sudo, `NoNewPrivileges=false` is required; this does **not** grant a general root shell. The only sudo commands are the fixed project helpers installed as `root:root` mode `0755`, while the sudoers policy is installed as root-owned mode `0440` and validated with `visudo`. Verify an existing server with:
+
+```bash
+sudo stat -c '%U:%G %a %n' /usr/local/sbin/multicountry-set-proxy-access
+sudo stat -c '%U:%G %a %n' /usr/local/sbin/multicountry-manage-country-gateway
+sudo stat -c '%U:%G %a %n' /etc/sudoers.d/multicountry-proxy-access
+sudo visudo -c
+sudo -l -U multicountry
+```
+
+Both helper files should be `root:root 755`; the sudoers file should be `root:root 440`. If `sudo -l` shows duplicate rules, inspect the actual files under `/etc/sudoers.d` and the include directives in `/etc/sudoers`; do not broaden the allowed commands to resolve duplicates.
+
 ## Proxy port allocation
 
 The installer asks for a starting port (default `21001`). The nine built-in country codes are assigned two consecutive ports each in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP uses the next. The initial port range is saved in the application config. Other countries can be assigned ports from the Web UI.
