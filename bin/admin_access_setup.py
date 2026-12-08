@@ -750,7 +750,7 @@ def main():
                         challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
                         challenge_content = ""
                         if not apache_has_listen(80):
-                            challenge_content += "Listen 80\\n"
+                            challenge_content += "Listen 80\n"
                             challenge_content += """<VirtualHost *:80>
     ServerName {host}
     DocumentRoot /var/empty
