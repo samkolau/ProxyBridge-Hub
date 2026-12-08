@@ -98,11 +98,14 @@ else:
         pass
     app.secret_key = _session_key
 
+# SSH 隧道默认通过本机 HTTP 访问；只有明确配置 HTTPS 反向代理时才启用 Secure Cookie。
+# Cookie Path 使用根路径，兼容直接访问 / 以及 Apache 子路径 /admin/。
+_admin_https = os.environ.get("MULTICOUNTRY_ADMIN_HTTPS", "0").strip().lower() in ("1", "true", "yes", "on")
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Strict",
-    SESSION_COOKIE_SECURE=True,
-    SESSION_COOKIE_PATH="/admin/",
+    SESSION_COOKIE_SECURE=_admin_https,
+    SESSION_COOKIE_PATH="/",
     PERMANENT_SESSION_LIFETIME=8 * 60 * 60,
 )
 
@@ -3086,6 +3089,13 @@ def add_nodes_page():
                 pass
 
     return redirect(url_for("add_nodes_page"))
+
+@app.route("/admin")
+@app.route("/admin/")
+def admin_path_compat():
+    """兼容旧安装说明中的 /admin/ 地址；仪表盘实际挂载在根路径。"""
+    return redirect(url_for("dashboard"))
+
 
 @app.route("/")
 def dashboard():
