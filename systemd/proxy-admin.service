@@ -14,7 +14,7 @@ Environment=MULTICOUNTRY_CONFIG_DIR=/opt/multicountry-proxy/config
 Environment=MULTICOUNTRY_SECRETS_DIR=/opt/multicountry-proxy/secrets
 Environment=MULTICOUNTRY_SINGBOX_BIN=/opt/multicountry-proxy/bin/sing-box
 Environment=PROXY_PUBLIC_HOST=172.17.0.1
-ExecStart=/opt/multicountry-proxy/venv/bin/gunicorn --workers 1 --threads 4 --bind 127.0.0.1:5000 --timeout 120 --access-logfile - --error-logfile - web_admin_multicountry_v3_credentials:app
+ExecStart=/opt/multicountry-proxy/venv/bin/gunicorn --workers 1 --threads 4 --bind 127.0.0.1:__ADMIN_PORT__ --timeout 120 --access-logfile - --error-logfile - web_admin_multicountry_v3_credentials:app
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
