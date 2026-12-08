@@ -218,8 +218,8 @@ if [[ ! -f "$PREFIX/secrets/admin-auth.json" ]]; then
     "$PREFIX/venv/bin/python" "$PREFIX/app/web_admin_multicountry_v3_credentials.py" --init-admin
 fi
 
-# Apply the selected bind policy to an existing generated gateway config, if present.
-"$HELPER" "$INITIAL_MODE"
+# MODE_FILE was created or preserved above. Do not restart any gateway during installation;
+# the operator explicitly migrates the legacy listener and synchronizes country instances.
 
 # Configure a dedicated Apache TLS vhost on the selected port.
 ADMIN_URL=""
