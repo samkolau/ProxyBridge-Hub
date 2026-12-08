@@ -177,6 +177,19 @@ class EndpointTransactionTests(unittest.TestCase):
             for call in self.systemctl_calls
         ))
 
+    def test_disabling_last_endpoint_stops_only_country_gateway(self):
+        manager.apply_endpoint_transaction("JP", "socks5", "disable")
+        self.assertEqual(self.endpoint(), (0, self.old_port))
+        self.assertFalse(self.states["JP_active"])
+        self.assertFalse(self.states["JP_enabled"])
+        country_config = json.loads(self.country_file.read_text(encoding="utf-8"))
+        self.assertEqual(country_config["endpoints"], [])
+        self.assertIn("JP", country_config["upstreams"])
+        self.assertFalse(any(
+            "multicountry-singbox.service" in call and call[0] in ("restart", "stop", "start")
+            for call in self.systemctl_calls
+        ))
+
     def test_restart_failure_restores_database_and_country_config(self):
         original_config = self.country_file.read_bytes()
         self.fail_first_restart = True
