@@ -1,0 +1,30 @@
+name: offline validation
+
+on:
+  push:
+    branches:
+      - solution-b
+  pull_request:
+    branches:
+      - solution-b
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python requirements
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Check installer shell syntax
+        run: bash -n install.sh
+      - name: Compile Python sources
+        run: python -m compileall -q app bin tests
+      - name: Run offline smoke test
+        run: python tests/smoke_test.py
+      - name: Run transaction regression tests
+        run: python -m unittest discover -s tests -p '*_test.py' -v
