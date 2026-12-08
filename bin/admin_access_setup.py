@@ -431,7 +431,7 @@ def caddy_setup(host, port, email, cert_pair):
         header_up X-Forwarded-Host {host}
     }}
 }}
-""".format(address=address, tls=tls, backend=ADMIN_PORT)
+""".format(address=address, tls=tls, backend=ADMIN_PORT, host=config_host(host))
     write_new(conf, body)
     test = run(["caddy", "validate", "--config", str(main)], check=False)
     if test.returncode:
