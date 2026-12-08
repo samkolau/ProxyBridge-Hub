@@ -232,7 +232,7 @@ def apache_has_listen(port):
     root = Path("/etc/apache2")
     if not root.is_dir():
         return False
-    pattern = re.compile(r"^\\s*Listen\\s+(?:\\*:)?" + str(port) + r"(?:\\s|$)", re.I | re.M)
+    pattern = re.compile(r"^\s*Listen\s+(?:\*:)?"+str(port)+r"(?:\s|$)", re.I | re.M)
     for config in root.rglob("*"):
         if config.is_file() and not config.is_symlink():
             try:
@@ -500,11 +500,12 @@ def main():
             if server != "caddy":
                 raise RuntimeError("所选 {} 未安装。为避免擅自安装或改变系统 Web 服务，请先安装后重试。".format(server))
             raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
+        pair = find_existing_certificate(host, is_ip, server)
         if not port_available_for_server(port, server):
             raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定。".format(port))
         print("证书自动申请提示：域名/IP 必须指向本 VPS；HTTP-01 验证始终需要公网 TCP 80 可访问。")
         print("即使 HTTPS 对外端口选择 8443/18443，证书验证仍使用 80 端口。")
-        if server in {"apache", "nginx"} and not pair:
+        if server in {"apache", "nginx"} and (not pair or str(pair[0]).startswith("/etc/letsencrypt/")):
             port80 = listener_process(80)
             if port80 and f'("{ {"apache": "apache2", "nginx": "nginx"}[server] }"' not in port80:
                 raise RuntimeError("公网 TCP 80 当前由其他服务占用，所选 {} 无法直接完成 HTTP-01 验证：{}".format(server, port80))
@@ -515,7 +516,6 @@ def main():
             can_tlsalpn = not owner443 or '("caddy"' in owner443
             if not can_http01 and not can_tlsalpn:
                 raise RuntimeError("Caddy 自动申请证书需要 TCP 80 或 443 的 ACME 验证入口，但两个端口都被其他服务占用。")
-        pair = find_existing_certificate(host, is_ip)
         if server in {"apache", "nginx"}:
             ensure_certbot(is_ip)
             TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
@@ -547,7 +547,7 @@ def main():
                 challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
                 challenge_content = ""
                 if not apache_has_listen(80):
-                    challenge_content += "Listen 80\\n"
+                    challenge_content += "Listen 80\n"
                 challenge_content += """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot)
                 write_new(challenge_conf, challenge_content)
                 enable_apache_conf("multicountry-proxy-admin-acme")
