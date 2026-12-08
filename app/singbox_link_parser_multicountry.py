@@ -2329,10 +2329,11 @@ def gateway_db_access_mode_apply(args):
     try:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("""
-            SELECT id, enabled, internal_enabled, external_enabled
+            SELECT id, enabled, internal_enabled, external_enabled, listen_host
             FROM proxy_endpoints ORDER BY id
         """).fetchall()
-        snapshot = [[int(row["id"]), int(row["enabled"]), int(row["internal_enabled"]), int(row["external_enabled"])] for row in rows]
+        snapshot = [[int(row["id"]), int(row["enabled"]), int(row["internal_enabled"]),
+                     int(row["external_enabled"]), str(row["listen_host"])] for row in rows]
         if mode == "public":
             missing = conn.execute("""
                 SELECT COUNT(*) FROM proxy_endpoints
@@ -2371,8 +2372,9 @@ def gateway_db_access_mode_rollback(args):
     seen = set()
     normalized = []
     for row in snapshot:
-        if (not isinstance(row, list) or len(row) != 4
-                or any(not isinstance(value, int) for value in row)
+        if (not isinstance(row, list) or len(row) != 5
+                or any(not isinstance(value, int) for value in row[:4])
+                or not isinstance(row[4], str)
                 or row[0] <= 0 or row[1] not in (0, 1)
                 or row[2] not in (0, 1) or row[3] not in (0, 1)
                 or row[0] in seen):
@@ -2382,12 +2384,12 @@ def gateway_db_access_mode_rollback(args):
     conn = connect_db(args.db)
     try:
         conn.execute("BEGIN IMMEDIATE")
-        for row_id, enabled, internal_enabled, external_enabled in normalized:
+        for row_id, enabled, internal_enabled, external_enabled, listen_host in normalized:
             conn.execute("""
                 UPDATE proxy_endpoints
-                SET enabled=?, internal_enabled=?, external_enabled=?
+                SET enabled=?, internal_enabled=?, external_enabled=?, listen_host=?
                 WHERE id=?
-            """, (enabled, internal_enabled, external_enabled, row_id))
+            """, (enabled, internal_enabled, external_enabled, listen_host, row_id))
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
                 raise RuntimeError(f"入口记录 {row_id} 回滚失败")
         conn.commit()
