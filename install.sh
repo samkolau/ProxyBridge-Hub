@@ -512,6 +512,7 @@ ADMIN_BIND="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], enc
 ADMIN_HTTPS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["https"])' "$ADMIN_ACCESS_RESULT")"
 ADMIN_TRUST_PROXY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["trust_proxy"])' "$ADMIN_ACCESS_RESULT")"
 ADMIN_PUBLIC_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["public_url"])' "$ADMIN_ACCESS_RESULT")"
+ADMIN_RENEWAL_MODE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["renewal_mode"])' "$ADMIN_ACCESS_RESULT")"
 
 SYSTEMD_RELOAD_NEEDED=1
 CREATED_FILES+=("$ADMIN_UNIT")
@@ -570,8 +571,14 @@ echo "首次一键启动国家代理时默认启用：$INITIAL_MODE"
 echo "Web 管理后台监听地址：$ADMIN_BIND:$ADMIN_PORT"
 echo "管理后台访问地址：$ADMIN_PUBLIC_URL"
 if [[ "$ADMIN_HTTPS" == "1" ]]; then
-  echo "HTTPS 已配置；证书自动续期已交由所选反向代理/Certbot 管理。"
+  echo "HTTPS 已配置。"
+  case "$ADMIN_RENEWAL_MODE" in
+    caddy) echo "证书由 Caddy 自动管理并自动续期。" ;;
+    certbot) echo "证书由 Certbot 自动管理；续期定时器已启用，续期成功后会 reload 所选反向代理。" ;;
+    external) echo "复用了现有证书；续期仍由原签发/管理工具负责，请确认原续期任务有效。" ;;
+  esac
   echo "请确认云厂商安全组及系统防火墙已放行 HTTPS 对外端口。"
+  echo "若证书使用 HTTP-01 验证/续期，还必须放行公网 TCP 80；Caddy 也可能使用 TCP 443 的 TLS-ALPN 验证。"
 else
   if [[ "$ADMIN_BIND" == "0.0.0.0" ]]; then
     echo "警告：当前为公网 HTTP 明文连接，密码和会话 Cookie 不加密。"
