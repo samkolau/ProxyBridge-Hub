@@ -302,11 +302,11 @@ if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
 print(version)
 PY
 )"
-SINGBOX_ARCHIVE="sing-box-\${SINGBOX_VERSION}-linux-\${SINGBOX_ARCH}.tar.gz"
-SINGBOX_URL="https://github.com/SagerNet/sing-box/releases/download/v\${SINGBOX_VERSION}/\${SINGBOX_ARCHIVE}"
+SINGBOX_ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}.tar.gz"
+SINGBOX_URL="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/${SINGBOX_ARCHIVE}"
 if ! curl --fail --location --silent --show-error --connect-timeout 10 --max-time 180 --retry 2 \
   "$SINGBOX_URL" -o "$SINGBOX_STAGE/$SINGBOX_ARCHIVE"; then
-  echo "错误：下载 sing-box \${SINGBOX_VERSION}（linux-\${SINGBOX_ARCH}）失败。" >&2
+  echo "错误：下载 sing-box ${SINGBOX_VERSION}（linux-${SINGBOX_ARCH}）失败。" >&2
   exit 1
 fi
 mkdir "$SINGBOX_STAGE/extracted"
