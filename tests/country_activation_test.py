@@ -65,6 +65,7 @@ class CountryActivationTests(unittest.TestCase):
                 CREATE TABLE country_selections(group_id INTEGER, node_id INTEGER, selected_at TEXT);
                 CREATE TABLE proxy_endpoints(
                     id INTEGER PRIMARY KEY, group_id INTEGER, protocol TEXT,
+                    listen_host TEXT NOT NULL DEFAULT '127.0.0.1',
                     listen_port INTEGER, enabled INTEGER, internal_enabled INTEGER,
                     internal_port INTEGER, external_enabled INTEGER, external_port INTEGER,
                     updated_at TEXT
