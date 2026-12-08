@@ -153,7 +153,7 @@ start = int(sys.argv[1])
 for port in list(range(start, start + 18)) + [5000]:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        host = "127.0.0.1" if port == 5000 else "0.0.0.0"
+        host = "0.0.0.0"
         sock.bind((host, port))
     except OSError as exc:
         raise SystemExit(f"TCP 端口 {port} 当前无法绑定：{exc}")
@@ -167,34 +167,43 @@ rollback() {
   trap - ERR
   set +e
 
+  if [[ "$rc" -eq 0 ]]; then rc=1; fi
+  trap - ERR INT TERM
+  set +e
+
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
   for file in "${CREATED_FILES[@]}"; do
     rm -f -- "$file" || rollback_failed=1
+    if [[ -e "$file" || -L "$file" ]]; then rollback_failed=1; fi
   done
   if [[ "$PREFIX_CREATED" -eq 1 ]]; then
     rm -rf -- "$PREFIX" || rollback_failed=1
+    if [[ -e "$PREFIX" || -L "$PREFIX" ]]; then rollback_failed=1; fi
   fi
   if [[ "$STATE_DIR_CREATED" -eq 1 ]]; then
     rmdir "$STATE_DIR" 2>/dev/null || rollback_failed=1
+    if [[ -e "$STATE_DIR" || -L "$STATE_DIR" ]]; then rollback_failed=1; fi
   fi
   if [[ "$USER_CREATED" -eq 1 ]]; then
     userdel multicountry >/dev/null 2>&1 || rollback_failed=1
+    if id multicountry >/dev/null 2>&1; then rollback_failed=1; fi
   fi
   if [[ "$GROUP_CREATED" -eq 1 ]]; then
     groupdel multicountry >/dev/null 2>&1 || rollback_failed=1
+    if getent group multicountry >/dev/null 2>&1; then rollback_failed=1; fi
   fi
   if [[ "$SYSTEMD_RELOAD_NEEDED" -eq 1 ]]; then
     systemctl daemon-reload || rollback_failed=1
   fi
 
   if [[ "$rollback_failed" -eq 0 ]]; then
-    echo "回滚完成：只清理了本次安装器创建的文件；没有启停任何服务，也没有修改 Apache。" >&2
+    echo "回滚核验通过：本次创建的文件、目录和账户已清理；没有启停任何服务，也没有修改 Apache。" >&2
   else
-    echo "警告：回滚过程中有清理步骤失败，请检查上方错误。没有尝试重启或停止任何服务。" >&2
+    echo "严重警告：回滚核验未通过。请检查上方错误和残留对象；安装器没有尝试重启或停止任何服务。" >&2
   fi
   exit "$rc"
 }
-trap rollback ERR
+trap rollback ERR INT TERM
 
 if [[ "$NEED_GROUP_CREATE" -eq 1 ]]; then
   groupadd --system multicountry
@@ -253,6 +262,9 @@ CREATED_FILES+=("$SUDOERS_FILE")
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
 multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z], $GATEWAY_HELPER sync-all, $GATEWAY_HELPER refresh-all
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-set [A-Z][A-Z] socks5 [0-9]*, $GATEWAY_HELPER endpoint-set [A-Z][A-Z] http [0-9]*
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] socks5 disable
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http enable, $GATEWAY_HELPER endpoint-state [A-Z][A-Z] http disable
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
