@@ -163,6 +163,43 @@ def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
             ) from exc
 
 
+def restore_country_service_state(
+    country: str, was_active: bool, was_enabled: bool, previous_endpoints: list[dict]
+) -> None:
+    code = normalize_country(country)
+    service = f"{SERVICE_PREFIX}{code}.service"
+
+    def checked(*args: str, fallback: str) -> None:
+        result = run_systemctl(*args)
+        if result.returncode:
+            detail = (result.stderr or result.stdout or fallback).strip()
+            raise RuntimeError(detail)
+
+    active = run_systemctl("is-active", "--quiet", service).returncode == 0
+    if was_active:
+        if active:
+            checked("restart", service, fallback=f"{code} 原服务恢复重启失败")
+        else:
+            checked("start", service, fallback=f"{code} 原服务恢复启动失败")
+    elif active:
+        checked("stop", service, fallback=f"{code} 回滚后停止新服务失败")
+
+    enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    if was_enabled and not enabled:
+        checked("enable", service, fallback=f"{code} 恢复开机启动状态失败")
+    elif not was_enabled and enabled:
+        checked("disable", service, fallback=f"{code} 恢复禁用状态失败")
+
+    final_active = run_systemctl("is-active", "--quiet", service).returncode == 0
+    final_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    if final_active != was_active:
+        raise RuntimeError(f"{code} 网关 active 状态未恢复到变更前状态")
+    if final_enabled != was_enabled:
+        raise RuntimeError(f"{code} 网关 enabled 状态未恢复到变更前状态")
+    if was_active and previous_endpoints:
+        verify_country_listeners(code, previous_endpoints)
+
+
 def endpoint_rows_from_connection(conn: sqlite3.Connection) -> list[dict]:
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
@@ -179,9 +216,8 @@ def apply_endpoint_transaction(
     country: str, protocol: str, action: str, value: int | None = None
 ) -> None:
     """
-    Apply one endpoint change as a compensating transaction across SQLite,
-    generated country config and the country-specific systemd service.
-    The shared sing-box and other countries' gateways are never restarted.
+    Coordinate one endpoint update across SQLite, generated country config,
+    and only that country's systemd service using verified compensation.
     """
     code = normalize_country(country)
     if protocol not in ("socks5", "http"):
@@ -191,10 +227,20 @@ def apply_endpoint_transaction(
     if action == "set" and (value is None or not 1 <= int(value) <= 65535):
         raise ValueError("端口范围必须是 1-65535")
 
+    service = f"{SERVICE_PREFIX}{code}.service"
+    service_was_active = run_systemctl(
+        "is-active", "--quiet", service
+    ).returncode == 0
+    service_was_enabled = run_systemctl(
+        "is-enabled", "--quiet", service
+    ).returncode == 0
+
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     old_row = None
     old_values = None
+    aggregate = None
+    candidate_config = {"endpoints": []}
     try:
         conn.execute("BEGIN IMMEDIATE")
         old_row = conn.execute("""
@@ -229,21 +275,15 @@ def apply_endpoint_transaction(
         listen_host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
         validate_endpoint_conflicts(candidate_rows, listen_host)
 
-        aggregate = None
         if AGGREGATE_CONFIG.is_file():
             aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
             candidate_config = build_country_config(code, aggregate, candidate_rows, mode)
             path = GATEWAY_DIR / f"{code}.json"
             previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-            gateway_active = run_systemctl(
-                "is-active", "--quiet", f"{SERVICE_PREFIX}{code}.service"
-            ).returncode == 0
             probe_new_ports(
                 candidate_config["endpoints"],
-                previous_config if gateway_active else None,
+                previous_config if service_was_active else None,
             )
-        else:
-            candidate_config = {"endpoints": []}
 
         conn.commit()
     except Exception:
@@ -254,14 +294,24 @@ def apply_endpoint_transaction(
 
     try:
         sync_country(code)
-        singbox_active = run_systemctl(
-            "is-active", "--quiet", "multicountry-singbox.service"
-        ).returncode == 0
-        if aggregate is not None and singbox_active:
-            verify_country_listeners(code, candidate_config["endpoints"])
-        print(f"{code} {protocol} 入口操作 {action} 已完成并通过运行状态检查。")
+        if aggregate is not None:
+            path = GATEWAY_DIR / f"{code}.json"
+            if not path.is_file():
+                raise RuntimeError(f"{code} 国家网关配置文件未生成")
+            expected = (
+                json.dumps(candidate_config, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8")
+            if path.read_bytes() != expected:
+                raise RuntimeError(f"{code} 国家网关配置与数据库变更不一致")
+            singbox_active = run_systemctl(
+                "is-active", "--quiet", "multicountry-singbox.service"
+            ).returncode == 0
+            if singbox_active:
+                verify_country_listeners(code, candidate_config["endpoints"])
+        print(f"{code} {protocol} 入口操作 {action} 已完成并通过配置/服务检查。")
     except Exception as apply_error:
         rollback_errors = []
+        database_restored = False
         try:
             with sqlite3.connect(DB_PATH, timeout=15) as rollback_conn:
                 rollback_conn.execute("BEGIN IMMEDIATE")
@@ -274,31 +324,62 @@ def apply_endpoint_transaction(
                     old_values["listen_port"], int(old_row["id"]),
                 ))
                 rollback_conn.commit()
+                restored_row = rollback_conn.execute("""
+                    SELECT enabled, listen_host, listen_port
+                    FROM proxy_endpoints WHERE id=?
+                """, (int(old_row["id"]),)).fetchone()
+                if restored_row is None or (
+                    int(restored_row["enabled"]),
+                    str(restored_row["listen_host"]),
+                    restored_row["listen_port"],
+                ) != (
+                    old_values["enabled"],
+                    old_values["listen_host"],
+                    old_values["listen_port"],
+                ):
+                    raise RuntimeError("数据库回滚后复核值不一致")
+                database_restored = True
         except Exception as exc:
             rollback_errors.append(f"数据库回滚失败：{exc}")
 
-        if not rollback_errors:
+        if database_restored:
             try:
                 sync_country(code)
-                if aggregate is not None:
-                    restored = json.loads(
-                        (GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8")
-                    ) if (GATEWAY_DIR / f"{code}.json").is_file() else {"endpoints": []}
-                    singbox_active = run_systemctl(
-                        "is-active", "--quiet", "multicountry-singbox.service"
-                    ).returncode == 0
-                    if singbox_active:
-                        verify_country_listeners(code, restored.get("endpoints", []))
             except Exception as exc:
-                rollback_errors.append(f"配置/服务回滚失败：{exc}")
+                rollback_errors.append(f"国家配置重新同步失败：{exc}")
+
+            if aggregate is not None:
+                try:
+                    restored_rows = load_endpoint_rows()
+                    restored_config = build_country_config(
+                        code, aggregate, restored_rows, load_mode()
+                    )
+                    path = GATEWAY_DIR / f"{code}.json"
+                    expected = (
+                        json.dumps(restored_config, ensure_ascii=False, indent=2) + "\n"
+                    ).encode("utf-8")
+                    if not path.is_file() or path.read_bytes() != expected:
+                        raise RuntimeError("恢复后的国家配置与数据库内容不一致")
+                except Exception as exc:
+                    rollback_errors.append(f"国家配置回滚核验失败：{exc}")
+
+            try:
+                previous_endpoints = []
+                if aggregate is not None:
+                    previous_endpoints = restored_config.get("endpoints", [])
+                restore_country_service_state(
+                    code, service_was_active, service_was_enabled, previous_endpoints
+                )
+            except Exception as exc:
+                rollback_errors.append(f"国家网关服务回滚失败：{exc}")
 
         if rollback_errors:
             raise RuntimeError(
-                f"入口应用失败：{apply_error}；且回滚未能完全确认："
+                f"入口应用失败：{apply_error}；回滚未能完全确认："
                 + "；".join(rollback_errors)
             ) from apply_error
         raise RuntimeError(
-            f"入口应用失败，数据库、国家配置和对应网关已执行补偿回滚：{apply_error}"
+            f"入口应用失败；数据库、国家配置和该国服务状态已恢复并复核：{apply_error}"
         ) from apply_error
 
 
