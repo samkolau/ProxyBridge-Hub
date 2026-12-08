@@ -600,16 +600,20 @@ def main():
     global TIMER_WAS_ENABLED
     parser = argparse.ArgumentParser()
     parser.add_argument("--admin-port", type=int)
+    parser.add_argument("--proxy-start-port", type=int)
+    parser.add_argument("--external-proxy-start-port", type=int)
     parser.add_argument("--result-file")
     parser.add_argument("--rollback-result")
     args = parser.parse_args()
     if args.rollback_result:
         rollback_from_result(Path(args.rollback_result))
         return
-    if not args.admin_port or not args.result_file:
-        parser.error("--admin-port and --result-file are required")
+    if not args.admin_port or not args.proxy_start_port or not args.external_proxy_start_port or not args.result_file:
+        parser.error("--admin-port, proxy start ports and --result-file are required")
     global ADMIN_PORT
     ADMIN_PORT = args.admin_port
+    RESERVED_PROXY_RANGES = (range(args.proxy_start_port, args.proxy_start_port + 18),
+                             range(args.external_proxy_start_port, args.external_proxy_start_port + 18))
 
     print("\nWeb 管理后台访问方式：")
     print("  1) 公网 HTTP 直连（密码认证，但登录密码和 Cookie 会以明文传输）")
@@ -649,6 +653,8 @@ def main():
         if not port_text.isdigit() or not 1 <= int(port_text) <= 65535 or int(port_text) == 80:
             raise RuntimeError("HTTPS 端口必须是 1-65535 的整数，且不能使用 HTTP-01 验证专用的 80 端口。")
         port = int(port_text)
+        if port == ADMIN_PORT or any(port in reserved for reserved in RESERVED_PROXY_RANGES):
+            raise RuntimeError("HTTPS 对外端口不能与管理后台后端端口或内部/外部代理入口端口段重叠。")
         servers = detect_servers()
         active = [name for name, is_active in servers if is_active]
         installed = [name for name, _ in servers]
