@@ -609,7 +609,7 @@ def node_check_history_api():
             pid = int(pid_path.read_text(encoding="ascii").strip())
             os.kill(pid, 0)
             # 避免 PID 被系统复用后误判为检测任务仍在运行。
-            command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\x00", b" ").decode("utf-8", "replace")
+            command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
             running = str(MAIN_SCRIPT) in command_line and "node" in command_line
         except (ValueError, ProcessLookupError, FileNotFoundError, PermissionError, OSError):
             running = False
