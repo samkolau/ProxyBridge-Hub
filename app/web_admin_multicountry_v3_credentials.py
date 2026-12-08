@@ -7,7 +7,7 @@ sing-box 节点管理后台 - 只读版
 
 功能：
 1. 节点仪表盘
-2. 国家分类详情页
+2. 国家/地区分类详情页
 3. 节点出口国家与分类匹配情况
 4. 当前选择节点
 5. SOCKS5 / HTTP 入口状态
@@ -182,7 +182,7 @@ def require_admin_login():
         return redirect(url_for("admin_login", next=request.path))
 
 # ============================================================
-# ISO 国家数据：中文名称、英文名称、国家代码
+# ISO 国家数据：中文名称、英文名称、国家/地区代码
 # ============================================================
 
 COUNTRY_LOCALE = Locale.parse("zh_Hans_CN")
@@ -348,7 +348,7 @@ def get_dashboard_data():
                 END
         """).fetchall()
 
-        # 未分类节点：只显示尚未归入任何国家分类的节点
+        # 未分类节点：只显示尚未归入任何国家/地区分类的节点
         unclassified_nodes = conn.execute(
             """
             SELECT
@@ -544,7 +544,7 @@ def manually_assign_unclassified_node(node_id):
     try:
         group_id = int(request.form.get("group_id", "0"))
     except (TypeError, ValueError):
-        flash("请选择有效的国家分类。", "error")
+        flash("请选择有效的国家/地区分类。", "error")
         return redirect(url_for("dashboard"))
 
     conn = sqlite3.connect(str(DB_PATH), timeout=30)
@@ -561,9 +561,9 @@ def manually_assign_unclassified_node(node_id):
         if node is None or node["status"] != "active" or not node["exit_ip"]:
             flash("只能手动归类已成功取得出口 IP 的节点。", "error")
         elif node["country_code"]:
-            flash("该节点已识别出口国家，请使用自动归类或国家详情页移动分类。", "error")
+            flash("该节点已识别出口国家，请使用自动归类或国家/地区详情页移动分类。", "error")
         elif group is None:
-            flash("目标国家分类不存在。", "error")
+            flash("目标国家/地区分类不存在。", "error")
         else:
             conn.execute("UPDATE nodes SET group_id=? WHERE id=?", (group_id, node_id))
             conn.commit()
@@ -572,7 +572,7 @@ def manually_assign_unclassified_node(node_id):
             )
             flash(
                 f"节点 #{node_id} 已手动归入 {group['name']} ({group['country_code']})。"
-                "实际出口国家仍标记为未知。",
+                "实际出口国家/地区仍标记为未知。",
                 "success",
             )
     except Exception as exc:
@@ -586,11 +586,11 @@ def manually_assign_unclassified_node(node_id):
 @app.route("/nodes/auto-group", methods=["POST"])
 def auto_group_nodes_web():
     success, message = run_node_command("node", "auto-group", timeout=120)
-    append_node_check_history("批量创建国家分类并归类成功节点\\n" + message)
+    append_node_check_history("批量创建国家/地区分类并归类成功节点\\n" + message)
     if success:
-        flash("批量国家分类处理完成：" + message, "success")
+        flash("批量国家/地区分类处理完成：" + message, "success")
     else:
-        flash("批量国家分类处理失败：" + message, "error")
+        flash("批量国家/地区分类处理失败：" + message, "error")
     # 允许从添加节点页调用，避免操作后跳离检测记录页面。
     if request.form.get("return_to") == "add_nodes":
         return redirect(url_for("add_nodes_page"))
@@ -694,7 +694,7 @@ def sync_country_gateway(country_code):
     """同步并仅重启指定国家的 gateway 实例。"""
     code = str(country_code).upper()
     if not re.fullmatch(r"[A-Z]{2}", code):
-        return False, "国家代码无效"
+        return False, "国家/地区代码无效"
     if not GATEWAY_HELPER.exists():
         return False, "国家网关控制程序不存在，请重新运行升级程序"
     try:
@@ -713,7 +713,7 @@ def sync_country_gateway(country_code):
 def activate_country_gateway(country_code):
     code = str(country_code).upper()
     if not re.fullmatch(r"[A-Z]{2}", code):
-        return False, "国家代码无效"
+        return False, "国家/地区代码无效"
     if not GATEWAY_HELPER.exists():
         return False, "国家网关控制程序不存在，请重新部署项目文件"
     try:
@@ -756,7 +756,7 @@ def run_endpoint_transaction(command, country_code, protocol, value=None):
     code = str(country_code).upper()
     protocol = str(protocol).lower()
     if not re.fullmatch(r"[A-Z]{2}", code):
-        return False, "国家代码无效"
+        return False, "国家/地区代码无效"
     if protocol not in ("socks5", "http"):
         return False, "代理协议无效"
     if command not in ("endpoint-set", "endpoint-state"):
@@ -844,7 +844,7 @@ def get_country_detail(group_id):
         for row in node_rows:
             item = dict(row)
 
-            # country_code 是节点检测出口 IP 后得到的 GeoIP 国家代码
+            # country_code 是节点检测出口 IP 后得到的 GeoIP 国家/地区代码
             actual_code = (item.get("country_code") or "").upper()
             expected_code = (country.get("country_code") or "").upper()
 
@@ -925,7 +925,7 @@ def delete_country_node(group_id, node_id):
         None,
     )
     if node is None:
-        flash("该节点不属于当前国家分类，未执行删除。", "error")
+        flash("该节点不属于当前国家/地区分类，未执行删除。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     conn = open_writable_db()
@@ -936,7 +936,7 @@ def delete_country_node(group_id, node_id):
         ).fetchone()
         if selected:
             flash(
-                f"节点 #{node_id} 仍是某个国家当前使用的出口。请先到对应国家详情页取消选择，再删除。",
+                f"节点 #{node_id} 仍是某个国家当前使用的出口。请先到对应国家/地区详情页取消选择，再删除。",
                 "error",
             )
             return redirect(url_for("country_detail", group_id=group_id))
@@ -1128,12 +1128,12 @@ def select_country_node(group_id, node_id):
     )
 
     if node is None:
-        flash("该节点不属于当前国家分类。", "error")
+        flash("该节点不属于当前国家/地区分类。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     if not node["selectable"]:
         flash(
-            "该节点不符合选择条件：必须可用、已启用、具有出口 IP，且出口国家匹配。",
+            "该节点不符合选择条件：必须可用、已启用、具有出口 IP，且出口国家/地区匹配。",
             "error",
         )
         return redirect(url_for("country_detail", group_id=group_id))
@@ -1180,7 +1180,7 @@ def check_country_node(group_id, node_id):
     )
 
     if node is None:
-        flash("该节点不属于当前国家分类。", "error")
+        flash("该节点不属于当前国家/地区分类。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     success, message = run_node_command(
@@ -1219,7 +1219,7 @@ def check_country_node(group_id, node_id):
 
 
 # ============================================================
-# 移动节点到实际出口国家分类
+# 移动节点到实际出口国家/地区/地区分类
 # ============================================================
 
 @app.route(
@@ -1239,7 +1239,7 @@ def move_country_node(group_id, node_id):
     )
 
     if node is None:
-        flash("该节点不属于当前国家分类。", "error")
+        flash("该节点不属于当前国家/地区分类。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     if node["status"] != "active":
@@ -1249,13 +1249,13 @@ def move_country_node(group_id, node_id):
     actual_code = (node.get("country_code") or "").upper()
 
     if not actual_code:
-        flash("节点没有可识别的实际出口国家，不能移动。", "error")
+        flash("节点没有可识别的实际出口国家/地区，不能移动。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     try:
         target_group_id = int(request.form.get("target_group_id", ""))
     except (TypeError, ValueError):
-        flash("目标国家分类无效。", "error")
+        flash("目标国家/地区分类无效。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     target = next(
@@ -1267,7 +1267,7 @@ def move_country_node(group_id, node_id):
     )
 
     if target is None:
-        flash("找不到指定的目标国家分类。", "error")
+        flash("找不到指定的目标国家/地区分类。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     if target["id"] == group_id:
@@ -1275,7 +1275,7 @@ def move_country_node(group_id, node_id):
         return redirect(url_for("country_detail", group_id=group_id))
 
     if (target["country_code"] or "").upper() != actual_code:
-        flash("目标分类国家代码与节点实际出口国家不一致，拒绝移动。", "error")
+        flash("目标分类国家/地区代码与节点实际出口国家/地区不一致，拒绝移动。", "error")
         return redirect(url_for("country_detail", group_id=group_id))
 
     success, message = run_node_command(
@@ -1348,7 +1348,7 @@ def unselect_country_node(group_id):
 
 
 # ============================================================
-# 国家分类管理
+# 国家/地区分类管理
 # ============================================================
 
 @app.route("/group/add", methods=["POST"])
@@ -1359,13 +1359,13 @@ def web_add_country_group():
     country = pycountry.countries.get(alpha_2=code)
 
     if not country:
-        flash("请选择有效的国家，不能手动输入无效国家代码。", "error")
+        flash("请选择有效的国家，不能手动输入无效国家/地区代码。", "error")
         return redirect(url_for("dashboard"))
 
-    # 名称由国家代码自动生成，不接受前端提交的国家名称。
+    # 名称由国家/地区代码自动生成，不接受前端提交的国家/地区名称。
     name = COUNTRY_NAMES_ZH.get(code) or country.name
 
-    # 检查是否已经存在相同国家代码的分类。
+    # 检查是否已经存在相同国家/地区代码的分类。
     conn = open_readonly_db()
 
     try:
@@ -1400,21 +1400,21 @@ def web_add_country_group():
     if success:
         endpoint_ok, endpoint_message = run_node_command("endpoint", "init")
         if endpoint_ok:
-            flash(f"国家分类 {name} ({code}) 创建成功，SOCKS5/HTTP 入口记录也已初始化。", "success")
+            flash(f"国家/地区分类 {name} ({code}) 创建成功，SOCKS5/HTTP 入口记录也已初始化。", "success")
         else:
-            flash(f"国家分类已创建，但入口初始化失败：{endpoint_message}", "error")
+            flash(f"国家/地区分类已创建，但入口初始化失败：{endpoint_message}", "error")
         app.logger.info(
-            "Web 新增国家分类：%s (%s)",
+            "Web 新增国家/地区分类：%s (%s)",
             name,
             code,
         )
     else:
-        flash(f"创建国家分类失败：{message}", "error")
+        flash(f"创建国家/地区分类失败：{message}", "error")
 
     return redirect(url_for("dashboard"))
 
 # ============================================================
-# 从未分类节点创建国家分类并归入
+# 从未分类节点创建国家/地区分类并归入
 # ============================================================
 
 @app.route(
@@ -1446,17 +1446,17 @@ def create_group_from_unclassified(node_id):
             abort(404)
 
         if node["group_id"] is not None:
-            flash("该节点已经属于某个国家分类。", "error")
+            flash("该节点已经属于某个国家/地区分类。", "error")
             return redirect(url_for("dashboard"))
 
         if node["status"] != "active":
-            flash("节点尚未成功检测，不能创建国家分类。", "error")
+            flash("节点尚未成功检测，不能创建国家/地区分类。", "error")
             return redirect(url_for("dashboard"))
 
         code = (node["country_code"] or "").strip().upper()
 
         if not re.fullmatch(r"[A-Z]{2}", code):
-            flash("节点没有有效的实际出口国家代码，不能创建分类。", "error")
+            flash("节点没有有效的实际出口国家/地区/地区代码，不能创建分类。", "error")
             return redirect(url_for("dashboard"))
 
         if not node["exit_ip"]:
@@ -1467,7 +1467,7 @@ def create_group_from_unclassified(node_id):
             node["country_name"] or code
         ).strip()
 
-        # 优先查找已有的同国家分类，避免重复创建。
+        # 优先查找已有的同国家/地区分类，避免重复创建。
         existing_group = conn.execute(
             """
             SELECT id, name, country_code
@@ -1507,7 +1507,7 @@ def create_group_from_unclassified(node_id):
 
         return redirect(url_for("dashboard"))
 
-    # 不存在分类：先创建国家分类。
+    # 不存在分类：先创建国家/地区分类。
     success, message = run_node_command(
         "group",
         "add",
@@ -1518,7 +1518,7 @@ def create_group_from_unclassified(node_id):
     )
 
     if not success:
-        flash(f"创建国家分类失败：{message}", "error")
+        flash(f"创建国家/地区分类失败：{message}", "error")
         return redirect(url_for("dashboard"))
 
     endpoint_ok, endpoint_message = run_node_command("endpoint", "init")
@@ -1569,7 +1569,7 @@ def create_group_from_unclassified(node_id):
         )
 
         app.logger.info(
-            "从未分类节点创建国家分类：node=%s country=%s group=%s",
+            "从未分类节点创建国家/地区分类：node=%s country=%s group=%s",
             node_id,
             code,
             new_group["id"],
@@ -1577,7 +1577,7 @@ def create_group_from_unclassified(node_id):
 
     else:
         flash(
-            f"国家分类已创建，但节点移动失败：{message}",
+            f"国家/地区分类已创建，但节点移动失败：{message}",
             "error",
         )
 
@@ -1633,14 +1633,14 @@ def web_delete_country_group(group_id):
             "success",
         )
         app.logger.warning(
-            "Web 删除国家分类：id=%s code=%s nodes=%s endpoints=%s",
+            "Web 删除国家/地区分类：id=%s code=%s nodes=%s endpoints=%s",
             group_id,
             group["country_code"],
             node_count,
             endpoint_count,
         )
     else:
-        flash(f"删除国家分类失败：{message}", "error")
+        flash(f"删除国家/地区分类失败：{message}", "error")
 
     return redirect(url_for("dashboard"))
 
@@ -2257,7 +2257,7 @@ a {
 <body>
 <header>
     <h2>添加节点</h2>
-    <div>粘贴分享链接，自动导入、检测出口并分配国家分类</div>
+    <div>粘贴分享链接，自动导入、检测出口并分配国家/地区分类</div>
 </header>
 
 <main>
@@ -2274,7 +2274,7 @@ a {
             支持协议：VLESS、VMess、Hysteria 2、Trojan、Shadowsocks。<br>
             每行一条分享链接。<br>
             SOCKS5 分享链接不支持导入。<br>
-            新节点会逐个检测出口 IP，并根据实际出口国家自动归类。<br>
+            新节点会逐个检测出口 IP，并根据实际出口国家/地区自动归类。<br>
             如果相同节点已存在，数据库不会重复新增；已有节点若检测失败或未识别国家，会自动重新检测。
         </div>
 
@@ -2306,7 +2306,7 @@ a {
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" style="background:#64748b">清空检测记录</button>
             </form>
-            <form method="post" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('将所有检测成功且尚未归类的节点，按实际出口国家自动创建分组并归类？');">
+            <form method="post" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('将所有检测成功且尚未归类的节点，按实际出口国家/地区自动创建分组并归类？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="return_to" value="add_nodes">
                 <button type="submit">一键归类成功节点</button>
@@ -2364,15 +2364,15 @@ DASHBOARD_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sing-box 节点管理后台</title>
+<title>多国家代理控制中心 | Multi-Country Proxy Control Center</title>
 """ + STYLE + """
 </head>
 <body>
 
 <header>
-    <h1>sing-box 节点管理后台</h1>
-    <p>本地管理面板 · 节点与代理入口管理 · 数据库：nodes.db</p>
-    <p>本地管理面板 · 节点与代理入口管理 · 数据库：nodes.db</p>
+    <h1>多国家代理控制中心</h1>
+    <p class="brand-subtitle">Multi-Country Proxy Control Center</p>
+    <p>节点管理 · 国家/地区出口 · 代理入口与实时监控</p>
 </header>
 
 <main>
@@ -2394,9 +2394,9 @@ DASHBOARD_HTML = """
             <ol style="padding-left:22px;margin:0;">
                 <li><strong>导入节点：</strong>进入“添加节点”，粘贴分享链接并提交。相同节点不会重复写入数据库；失败的旧节点会重新进入检测。</li>
                 <li><strong>检测节点：</strong>等待检测任务完成。检测结果和过程记录在“添加节点”页；可重测失败节点或全部节点。</li>
-                <li><strong>建立国家分类：</strong>按检测到的出口国家批量创建分类并归类；无法识别国家的节点保留待处理，可稍后重测或手动归类。</li>
-                <li><strong>选择国家出口：</strong>进入国家详情页，为每个国家选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
-                <li><strong>启动国家代理：</strong>进入国家详情页点击“一键启动此国家代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
+                <li><strong>建立国家/地区分类：</strong>按检测到的出口国家批量创建分类并归类；无法识别国家的节点保留待处理，可稍后重测或手动归类。</li>
+                <li><strong>选择国家/地区出口：</strong>进入国家/地区详情页，为每个国家/地区选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
+                <li><strong>启动国家代理：</strong>进入国家/地区详情页点击“一键启动此国家/地区代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
             </ol>
             <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
@@ -2417,7 +2417,7 @@ DASHBOARD_HTML = """
         </div>
 
         <div class="card">
-            <div class="label">国家分类</div>
+            <div class="label">国家/地区分类</div>
             <div class="number">{{ data.countries|length }}</div>
         </div>
 
@@ -2442,7 +2442,7 @@ DASHBOARD_HTML = """
         <h2>节点管理</h2>
         <div class="panel" style="padding:18px 20px;">
             <p style="margin:0 0 14px;color:var(--muted);">
-                添加新的代理节点，系统会自动检测出口 IP，并根据实际出口国家分配分类。
+                添加新的代理节点，系统会自动检测出口 IP，并根据实际出口国家/地区分配分类。
             </p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <a href="{{ url_for('add_nodes_page') }}" class="btn">+ 添加节点</a>
@@ -2505,7 +2505,7 @@ DASHBOARD_HTML = """
                         <th>节点 ID</th>
                         <th>节点名称</th>
                         <th>协议</th>
-                        <th>实际出口国家</th>
+                        <th>实际出口国家/地区</th>
                         <th>出口 IP</th>
                         <th>检测状态</th>
                         <th>处理</th>
@@ -2580,7 +2580,7 @@ DASHBOARD_HTML = """
                                     <form method="POST" action="{{ url_for('manually_assign_unclassified_node', node_id=item.id) }}" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <select name="group_id" required>
-                                            <option value="">手动选择国家分类</option>
+                                            <option value="">手动选择国家/地区分类</option>
                                             {% for group in data.countries %}
                                             <option value="{{ group.id }}">{{ group.name }} ({{ group.country_code }})</option>
                                             {% endfor %}
@@ -2616,7 +2616,7 @@ DASHBOARD_HTML = """
             <table>
                 <thead>
                     <tr>
-                        <th>国家</th>
+                        <th>国家/地区</th>
                         <th>节点 ID</th>
                         <th>节点名称</th>
                         <th>协议</th>
@@ -2651,16 +2651,16 @@ DASHBOARD_HTML = """
 
 
     <section class="section">
-        <h2>国家分类管理与节点分布</h2>
+        <h2>国家/地区分类管理与节点分布</h2>
         <div style="margin:0 0 12px;">
-            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家，将所有检测成功且尚未归类的节点批量归入对应国家分类？不存在的国家分类会自动创建。');">
+            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家/地区，将所有检测成功且尚未归类的节点批量归入对应国家/地区分类？不存在的国家/地区分类会自动创建。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit">批量创建国家分类并归类成功节点</button>
+                <button type="submit">批量创建国家/地区分类并归类成功节点</button>
             </form>
         </div>
 
         <div class="form-panel">
-            <h3 style="margin-top:0">新增国家分类</h3>
+            <h3 style="margin-top:0">新增国家/地区分类</h3>
 
             <form
                 method="POST"
@@ -2675,7 +2675,7 @@ DASHBOARD_HTML = """
 
                 <div class="form-row">
                     <div class="form-field" style="position:relative;flex:1;min-width:260px">
-                        <label for="country-search">搜索国家或 ISO 代码</label>
+                        <label for="country-search">搜索国家/地区或 ISO 代码</label>
 
                         <input
                             type="text"
@@ -2883,7 +2883,7 @@ DASHBOARD_HTML = """
             </script>
 
             <p class="management-note">
-                国家代码使用两个英文字母，例如 TH、JP、US。
+                国家/地区代码使用两个英文字母，例如 TH、JP、US。
                 新建分类不会自动导入或移动节点。
             </p>
         </div>
@@ -2892,8 +2892,8 @@ DASHBOARD_HTML = """
             <table>
                 <thead>
                     <tr>
-                        <th>国家代码</th>
-                        <th>国家名称</th>
+                        <th>国家/地区代码</th>
+                        <th>国家/地区名称</th>
                         <th>节点总数</th>
                         <th>可用节点</th>
                         <th>当前选择节点</th>
@@ -2936,7 +2936,7 @@ DASHBOARD_HTML = """
                         </td>
                     </tr>
                 {% else %}
-                    <tr><td colspan="7" class="empty">尚未创建国家分类</td></tr>
+                    <tr><td colspan="7" class="empty">尚未创建国家/地区分类</td></tr>
                 {% endfor %}
                 </tbody>
             </table>
@@ -2973,7 +2973,7 @@ DASHBOARD_HTML = """
             <table>
                 <thead>
                     <tr>
-                        <th>国家</th>
+                        <th>国家/地区</th>
                         <th>协议</th>
                         <th>状态</th>
                         <th>监听地址</th>
@@ -3066,7 +3066,7 @@ DASHBOARD_HTML = """
       if (!rows.length) {
         box.innerHTML = '<div class="empty">当前没有活动连接</div>';
       } else {
-        let html = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:850px"><thead><tr><th>国家</th><th>账号</th><th>协议</th><th>上传速度</th><th>下载速度</th><th>本连接上传</th><th>本连接下载</th><th>连接开始</th></tr></thead><tbody>';
+        let html = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:850px"><thead><tr><th>国家/地区</th><th>账号</th><th>协议</th><th>上传速度</th><th>下载速度</th><th>本连接上传</th><th>本连接下载</th><th>连接开始</th></tr></thead><tbody>';
         for (const x of rows) {
           html += '<tr><td>' + esc(x.country_code) + '</td><td>' + esc(x.username) + '</td><td>' + esc(x.protocol) + '</td><td>' + fmt(x.upload_rate) + '/s</td><td>' + fmt(x.download_rate) + '/s</td><td>' + fmt(x.bytes_up) + '</td><td>' + fmt(x.bytes_down) + '</td><td>' + esc(x.started_at || '-') + '</td></tr>';
         }
@@ -3127,7 +3127,7 @@ FAILED_NODES_HTML = """
         <div class="panel" style="padding:18px">
             <h2>清理说明</h2>
             <p>当前{{ status_label }}：<strong>{{ nodes|length }}</strong> 条。</p>
-            <p>批量删除只处理状态为 <code>{{ status }}</code> 的节点，不会删除其他状态节点、国家分类、代理入口或检测日志。</p>
+            <p>批量删除只处理状态为 <code>{{ status }}</code> 的节点，不会删除其他状态节点、国家/地区分类、代理入口或检测日志。</p>
             <p>仍被国家当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
             {% if nodes|length > selected_count %}
             <form method="POST" action="{{ url_for('failed_nodes_page', status=status) }}"
@@ -3197,15 +3197,15 @@ COUNTRY_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ data.country.name }} - 节点详情</title>
+<title>{{ data.country.name }} - 国家/地区节点详情</title>
 """ + STYLE + """
 </head>
 <body>
 
 <header>
     <h1>{{ data.country.name }} 节点详情</h1>
-    <p>国家代码：{{ data.country.country_code }} · 节点与入口管理</p>
-    <p>该页面的账号仅属于 {{ data.country.country_code }} 国家入口</p>
+    <p>国家/地区代码：{{ data.country.country_code }} · 节点与入口管理</p>
+    <p>该页面的账号仅属于 {{ data.country.country_code }} 国家/地区入口</p>
 </header>
 
 <main>
@@ -3221,12 +3221,12 @@ COUNTRY_HTML = """
         </div>
 
         <div class="card">
-            <div class="label">出口国家匹配</div>
+            <div class="label">出口国家/地区匹配</div>
             <div class="number">{{ data.matched_count }}</div>
         </div>
 
         <div class="card">
-            <div class="label">出口国家不匹配</div>
+            <div class="label">出口国家/地区不匹配</div>
             <div class="number">{{ data.mismatched_count }}</div>
         </div>
 
@@ -3254,8 +3254,8 @@ COUNTRY_HTML = """
                         <th>节点名称</th>
                         <th>协议</th>
                         <th>出口 IP</th>
-                        <th>实际出口国家</th>
-                        <th>国家匹配</th>
+                        <th>实际出口国家/地区</th>
+                        <th>国家/地区匹配</th>
                         <th>检测状态</th>
                         <th>最近检测</th>
                         <th>启用状态</th>
@@ -3331,7 +3331,7 @@ COUNTRY_HTML = """
                                     <form
                                         method="POST"
                                         action="{{ url_for('unselect_country_node', group_id=data.country.id) }}"
-                                        onsubmit="return confirm('确定取消该国家的当前节点选择吗？');"
+                                        onsubmit="return confirm('确定取消该国家/地区的当前节点选择吗？');"
                                     >
                                         <input
                                             type="hidden"
@@ -3363,7 +3363,7 @@ COUNTRY_HTML = """
 
                                 {% endif %}
 
-                                <!-- 只有检测成功且出口国家不匹配时，才显示移动分类 -->
+                                <!-- 只有检测成功且出口国家/地区不匹配时，才显示移动分类 -->
                                 {% if item.status == 'active'
                                       and item.country_code
                                       and item.country_code != data.country.country_code %}
@@ -3373,7 +3373,7 @@ COUNTRY_HTML = """
                                         <form
                                             method="POST"
                                             action="{{ url_for('move_country_node', group_id=data.country.id, node_id=item.id) }}"
-                                            onsubmit="return confirm('确定将节点 #{{ item.id }} 移动到所选国家分类吗？');"
+                                            onsubmit="return confirm('确定将节点 #{{ item.id }} 移动到所选国家/地区分类吗？');"
                                         >
                                             <input
                                                 type="hidden"
@@ -3394,7 +3394,7 @@ COUNTRY_HTML = """
 
                                     {% else %}
 
-                                        <span class="status off">尚无对应国家分类</span>
+                                        <span class="status off">尚无对应国家/地区分类</span>
 
                                     {% endif %}
 
@@ -3416,7 +3416,7 @@ COUNTRY_HTML = """
                 </tbody>
             </table>
             {% else %}
-            <div class="empty">该国家分类下暂无节点</div>
+            <div class="empty">该国家/地区分类下暂无节点</div>
             {% endif %}
         </div>
     </section>
@@ -3426,14 +3426,14 @@ COUNTRY_HTML = """
         <h2>国家代理服务</h2>
         <div class="form-panel">
             {% if data.selected_node_id %}
-                <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家代理。</p>
+                <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家/地区代理。</p>
                 <form method="POST" action="{{ url_for('activate_country_proxy', group_id=data.country.id) }}"
                       onsubmit="return confirm('启动 {{ data.country.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本国家独立网关。其他国家已启用代理也会同步更新，可能出现短暂连接中断。');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit">一键启动此国家代理</button>
+                    <button type="submit">一键启动此国家/地区代理</button>
                 </form>
             {% else %}
-                <p class="management-note">请先在上方节点列表选择一个可用出口节点，再启动本国家代理。</p>
+                <p class="management-note">请先在上方节点列表选择一个可用出口节点，再启动本国家/地区代理。</p>
             {% endif %}
         </div>
     </section>
@@ -3525,7 +3525,7 @@ COUNTRY_HTML = """
             {% endfor %}
         {% else %}
             <div class="panel empty">
-                该国家尚未初始化代理入口。
+                该国家/地区尚未初始化代理入口。
                 <form method="POST" action="{{ url_for('web_init_country_endpoints', group_id=data.country.id) }}" style="margin-top:12px;">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit">初始化 SOCKS5 / HTTP 入口</button>
@@ -3539,7 +3539,7 @@ COUNTRY_HTML = """
         <h2>{{ data.country.name }} 代理账号</h2>
         <div class="panel" style="padding:18px 20px;margin-top:12px;">
             <h3>创建账号</h3>
-            <p style="color:var(--muted);font-size:13px;">国家已固定为 {{ data.country.country_code }}。创建成功后会一次性显示密码和代理复制地址。</p>
+            <p style="color:var(--muted);font-size:13px;">国家/地区已固定为 {{ data.country.country_code }}。创建成功后会一次性显示密码和代理复制地址。</p>
             <form method="POST" action="{{ url_for('country_account_add', group_id=data.country.id) }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <select name="protocol"><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select>
@@ -3567,7 +3567,7 @@ COUNTRY_HTML = """
                     <div class="empty">当前没有已启用且配置端口的 SOCKS5 / HTTP 入口。</div>
                     {% endfor %}
                 </div>
-                <p class="management-note" style="margin-bottom:0;">使用时将示例中的“账号”和“密码”替换为下方账号列表中的实际凭据。示例只显示已启用的入口，端口取自本国家当前配置。</p>
+                <p class="management-note" style="margin-bottom:0;">使用时将示例中的“账号”和“密码”替换为下方账号列表中的实际凭据。示例只显示已启用的入口，端口取自本国家/地区当前配置。</p>
             </div>
             <h3>账号列表</h3>
             {% if data.account_rows %}
@@ -3587,7 +3587,7 @@ COUNTRY_HTML = """
                     </td>
                 </tr>{% endfor %}</tbody>
             </table>
-            {% else %}<div class="empty">该国家暂时没有代理账号。</div>{% endif %}
+            {% else %}<div class="empty">该国家/地区暂时没有代理账号。</div>{% endif %}
             <p class="management-note">已有账号的密码无法从哈希中恢复。如需查看，请使用“改密并显示”或“随机重置并显示”。密码只显示一次，不会保存在账号列表中。</p>
         </div>
     </section>
@@ -3716,7 +3716,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
             f"本次提交：{valid_count} 条链接\n"
             f"新增节点：{len(new_nodes)} 条\n"
             f"重复或已存在：{max(0, duplicates_or_existing)} 条\n"
-            f"自动分配国家分类：{assigned} 条\n"
+            f"自动分配国家/地区分类：{assigned} 条\n"
             f"检测失败：{failed} 条\n"
             f"暂未归类：{unclassified} 条"
         )
@@ -3942,12 +3942,12 @@ small{color:#667085}.uri{font-family:ui-monospace,monospace;font-size:13px}
 </style><div class="wrap">
 <h2>代理凭据已生成</h2>
 <p class="warn">请立即复制并妥善保存。出于安全考虑，密码只在本页面显示一次；离开或刷新后无法再次查看，只能重置密码。</p>
-<div class="row"><b>国家：</b>{{ country_name }} ({{ country_code }})</div>
+<div class="row"><b>国家/地区：</b>{{ country_name }} ({{ country_code }})</div>
 <div class="row"><b>协议：</b>{{ protocol|upper }}</div>
 <div class="row"><b>用户名：</b><div class="value"><input id="username" readonly value="{{ username }}"><button onclick="copyValue('username')">复制用户名</button></div></div>
 <div class="row"><b>密码：</b><div class="value"><input id="password" readonly value="{{ password }}"><button onclick="copyValue('password')">复制密码</button></div></div>
-{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">当前访问模式下无法生成完整代理地址。请确认该国家对应协议的代理入口已启用并配置端口；如果当前为外部访问模式，还需要先在首页“代理访问范围”设置公网 IP/域名，然后再次重置密码生成地址。</p>{% endif %}
-<p><a class="btn" href="{{ back_url }}">返回国家详情</a></p>
+{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">当前访问模式下无法生成完整代理地址。请确认该国家/地区对应协议的代理入口已启用并配置端口；如果当前为外部访问模式，还需要先在首页“代理访问范围”设置公网 IP/域名，然后再次重置密码生成地址。</p>{% endif %}
+<p><a class="btn" href="{{ back_url }}">返回国家/地区详情</a></p>
 </div><script>async function copyValue(id){const e=document.getElementById(id);try{await navigator.clipboard.writeText(e.value);alert('已复制');}catch(err){e.focus();e.select();e.setSelectionRange(0,99999);const ok=document.execCommand('copy');alert(ok?'已复制':'复制失败，请手动复制');}}</script></html>"""
 
 
@@ -4084,7 +4084,7 @@ def admin_logout():
 
 @app.route("/accounts")
 def accounts_page():
-    # 旧入口保留兼容，但账号管理统一放在国家详情页。
+    # 旧入口保留兼容，但账号管理统一放在国家/地区详情页。
     return redirect(url_for("dashboard"))
 
 @app.route("/api/gateway/sessions")
