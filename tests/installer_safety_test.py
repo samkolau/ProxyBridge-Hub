@@ -26,7 +26,11 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('sed "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
         self.assertLess(
             self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
-            self.source.index('trap rollback ERR INT TERM'),
+            self.source.index("trap rollback EXIT"),
+        )
+        self.assertLess(
+            self.source.index("trap rollback EXIT"),
+            self.source.index("groupadd --system multicountry"),
         )
 
     def test_admin_port_is_configurable_and_loopback_only(self):
@@ -41,7 +45,12 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
 
     def test_failure_and_signals_enter_rollback(self):
-        self.assertIn("trap rollback ERR INT TERM", self.source)
+        self.assertIn("trap rollback EXIT", self.source)
+        self.assertIn("trap 'exit 130' INT", self.source)
+        self.assertIn("trap 'exit 143' TERM", self.source)
+        self.assertIn("trap - EXIT", self.source)
+        self.assertIn("trap '' INT TERM", self.source)
+        self.assertIn("trap - EXIT INT TERM", self.source)
         self.assertIn('if [[ -e "$file" || -L "$file" ]]; then rollback_failed=1; fi', self.source)
         self.assertIn('if id multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
         self.assertIn('if getent group multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
