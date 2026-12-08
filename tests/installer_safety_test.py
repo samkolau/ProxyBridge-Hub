@@ -65,6 +65,13 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"', self.source)
         self.assertLess(self.source.index("releases/latest/download/GeoLite2-Country.mmdb"), self.source.index('if [[ -z "$GEOIP_SOURCE" ]]'))
 
+    def test_singbox_is_installed_and_validated_during_first_setup(self):
+        self.assertIn("https://api.github.com/repos/SagerNet/sing-box/releases/latest", self.source)
+        self.assertIn('SINGBOX_ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}.tar.gz"', self.source)
+        self.assertIn('install -o root -g multicountry -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"', self.source)
+        self.assertIn('runuser -u multicountry -- "$PREFIX/bin/sing-box" version', self.source)
+        self.assertIn('SINGBOX_STAGE=""', self.source)
+
     def test_systemd_is_only_reloaded_to_register_units(self):
         commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
         self.assertTrue(commands)
