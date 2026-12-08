@@ -175,7 +175,7 @@ def check_csrf_token():
 
 @app.before_request
 def require_admin_login():
-    if request.endpoint in ("admin_login", "favicon") or request.endpoint is None:
+    if request.endpoint in ("admin_login", "admin_healthz", "favicon") or request.endpoint is None:
         return None
     if not session.get("admin_authenticated"):
         return redirect(url_for("admin_login", next=request.path))
@@ -3089,6 +3089,12 @@ def add_nodes_page():
                 pass
 
     return redirect(url_for("add_nodes_page"))
+
+@app.route("/healthz")
+def admin_healthz():
+    """Unauthenticated local readiness endpoint for systemd and reverse-proxy health checks."""
+    return {"status": "ok"}, 200
+
 
 @app.route("/admin")
 @app.route("/admin/")
