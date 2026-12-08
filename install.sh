@@ -278,7 +278,7 @@ GEOIP_SOURCE=""
 validate_geoip_mmdb() {
   local candidate="$1"
   [[ -s "$candidate" ]] || return 1
-  runuser -u multicountry -- "$PREFIX/venv/bin/python" - "$candidate" <<'PY'
+  "$PREFIX/venv/bin/python" - "$candidate" <<'PY'
 import sys
 import maxminddb
 reader = maxminddb.open_database(sys.argv[1])
