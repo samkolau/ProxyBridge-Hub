@@ -191,8 +191,13 @@ def port_available_for_server(port, server):
     raise RuntimeError("HTTPS 端口 {} 已被其他程序占用：{}。请选择其他端口。".format(port, listeners))
 
 
+def config_host(host):
+    return "[" + host + "]" if ":" in host else host
+
+
 def existing_vhost_uses(server, host, port):
     import re
+    host = config_host(host)
     root = {"apache": Path("/etc/apache2"), "nginx": Path("/etc/nginx"),
             "caddy": Path("/etc/caddy")}[server]
     if not root.is_dir():
@@ -320,6 +325,7 @@ def apache_has_listen(port):
 
 
 def apache_setup(host, port, cert, key, webroot):
+    host = config_host(host)
     conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
     if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
         raise RuntimeError("Apache 缺少 a2enmod/a2enconf，无法安全配置。")
@@ -361,6 +367,7 @@ Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 
 
 def nginx_setup(host, port, cert, key, webroot):
+    host = config_host(host)
     conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin.conf")
     content = """# Managed by Multi-country Proxy Manager. Do not edit by hand.
 server {{
@@ -415,7 +422,8 @@ def caddy_setup(host, port, email, cert_pair):
         tls = "tls {} {}".format(cert_pair[0], cert_pair[1])
     else:
         tls = "tls {}".format(email)
-    address = host if port == 443 else "{}:{}".format(host, port)
+    address_host = config_host(host)
+    address = address_host if port == 443 else "{}:{}".format(address_host, port)
     body = """# Managed by Multi-country Proxy Manager.
 {address} {{
     {tls}
