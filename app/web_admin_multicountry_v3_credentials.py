@@ -1219,7 +1219,7 @@ def check_country_node(group_id, node_id):
 
 
 # ============================================================
-# 移动节点到实际出口国家/地区/地区分类
+# 移动节点到实际出口国家/地区分类
 # ============================================================
 
 @app.route(
@@ -1456,7 +1456,7 @@ def create_group_from_unclassified(node_id):
         code = (node["country_code"] or "").strip().upper()
 
         if not re.fullmatch(r"[A-Z]{2}", code):
-            flash("节点没有有效的实际出口国家/地区/地区代码，不能创建分类。", "error")
+            flash("节点没有有效的实际出口国家/地区代码，不能创建分类。", "error")
             return redirect(url_for("dashboard"))
 
         if not node["exit_ip"]:
@@ -2302,7 +2302,7 @@ a {
         <h3>检测任务与过程记录</h3>
         <p class="notice">这里保留导入检测、失败节点重测和全部节点重测的输出。清空这里只会清理过程记录，不会删除 nodes.db 中的节点。</p>
         <div class="actions" style="flex-wrap:wrap;margin-bottom:12px;">
-            <form method="post" action="{{ url_for('check_pending_nodes_web') }}" onsubmit="return confirm('重新检测所有 pending / failed 或缺少出口国家信息的节点？');">
+            <form method="post" action="{{ url_for('check_pending_nodes_web') }}" onsubmit="return confirm('重新检测所有 pending / failed 或缺少出口国家/地区信息的节点？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit">重新检测未成功节点</button>
             </form>
@@ -2372,13 +2372,13 @@ DASHBOARD_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>多国家/地区代理控制中心 | Multi-Country Proxy Control Center</title>
+<title>多国家代理控制中心 | Multi-Country Proxy Control Center</title>
 """ + STYLE + """
 </head>
 <body>
 
 <header>
-    <h1>多国家/地区代理控制中心</h1>
+    <h1>多国家代理控制中心</h1>
     <p class="brand-subtitle">Multi-Country Proxy Control Center</p>
     <p>节点管理 · 国家/地区出口 · 代理入口与实时监控</p>
 </header>
@@ -2404,7 +2404,7 @@ DASHBOARD_HTML = """
                 <li><strong>检测节点：</strong>等待检测任务完成。检测结果和过程记录在“添加节点”页；可重测失败节点或全部节点。</li>
                 <li><strong>建立国家/地区分类：</strong>按检测到的出口国家/地区批量创建分类并归类；无法识别出口国家/地区的节点保留待处理，可稍后重测或手动归类。</li>
                 <li><strong>选择国家/地区出口：</strong>进入国家/地区详情页，为每个国家/地区选择一个可用节点，并设置 SOCKS5 / HTTP 端口及是否启用。</li>
-                <li><strong>启动国家/地区代理：</strong>进入国家/地区详情页点击“一键启动此国家/地区代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家或切换出口节点时自动同步。</li>
+                <li><strong>启动国家/地区代理：</strong>进入国家/地区详情页点击“一键启动此国家/地区代理”，系统自动分配入口端口、生成全局配置并启动服务；新增国家/地区或切换出口节点时自动同步。</li>
             </ol>
             <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
@@ -2661,7 +2661,7 @@ DASHBOARD_HTML = """
     <section class="section">
         <h2>国家/地区分类管理与节点分布</h2>
         <div style="margin:0 0 12px;">
-            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家/地区/地区，将所有检测成功且尚未归类的节点批量归入对应国家/地区分类？不存在的国家/地区分类会自动创建。');">
+            <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家/地区，将所有检测成功且尚未归类的节点批量归入对应国家/地区分类？不存在的国家/地区分类会自动创建。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit">批量创建国家/地区分类并归类成功节点</button>
             </form>
@@ -3136,7 +3136,7 @@ FAILED_NODES_HTML = """
             <h2>清理说明</h2>
             <p>当前{{ status_label }}：<strong>{{ nodes|length }}</strong> 条。</p>
             <p>批量删除只处理状态为 <code>{{ status }}</code> 的节点，不会删除其他状态节点、国家/地区分类、代理入口或检测日志。</p>
-            <p>仍被国家/地区当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家的当前节点选择。</p>
+            <p>仍被国家/地区当前出口选择引用的节点会自动跳过（当前：{{ selected_count }} 条），需要先取消对应国家/地区的当前节点选择。</p>
             {% if nodes|length > selected_count %}
             <form method="POST" action="{{ url_for('failed_nodes_page', status=status) }}"
                   onsubmit="return confirm('确定从 nodes.db 永久删除全部 {{ nodes|length - selected_count }} 条未被当前出口选择引用的{{ status_label }}吗？此操作无法撤销。');">
@@ -3436,7 +3436,7 @@ COUNTRY_HTML = """
             {% if data.selected_node_id %}
                 <p>当前出口节点：<strong>#{{ data.selected_node_id }}</strong>。点击后会自动初始化入口、分配 SOCKS5 / HTTP 端口、生成最新全局配置并启动本国家/地区代理。</p>
                 <form method="POST" action="{{ url_for('activate_country_proxy', group_id=data.country.id) }}"
-                      onsubmit="return confirm('启动 {{ data.country.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本国家独立网关。其他国家已启用代理也会同步更新，可能出现短暂连接中断。');">
+                      onsubmit="return confirm('启动 {{ data.country.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本国家/地区独立网关。其他国家/地区已启用代理也会同步更新，可能出现短暂连接中断。');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit">一键启动此国家/地区代理</button>
                 </form>
