@@ -51,11 +51,24 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn('"--email", email', self.source)
         self.assertIn("IP 证书需要 Certbot 5.4.0 或更新版本", self.source)
 
+    def test_email_is_described_as_acme_contact_not_guaranteed_expiry_mail(self):
+        self.assertIn("ACME 账户联系及证书服务商的重要通知", self.source)
+        self.assertIn("Let's Encrypt 已停止发送到期提醒邮件", self.source)
+        self.assertIn("不是后台登录账号", self.source)
+
+    def test_existing_nginx_vhost_can_use_certbot_nginx_plugin(self):
+        self.assertIn("def ensure_certbot_nginx_plugin():", self.source)
+        self.assertIn('challenge_method == "nginx"', self.source)
+        self.assertIn('"--nginx", "-d", host', self.source)
+        self.assertIn('existing_vhost_uses("nginx", host, 80)', self.source)
+
     def test_certificate_renewal_reload_hook_and_timer_are_configured(self):
         self.assertIn('"/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin"', self.source)
         self.assertIn('systemctl reload {}', self.source)
         self.assertIn('systemctl", "enable", "--now", CERTBOT_TIMER', self.source)
         self.assertIn('CERTBOT_TIMER = "certbot.timer"', self.source)
+        self.assertIn('def request_cert(host, email, is_ip, webroot, server, challenge_method="webroot"):', self.source)
+        self.assertIn('signal.signal(signal.SIGTERM, handle_signal)', self.source)
         self.assertIn("Caddy's native ACME client renews DNS-name certificates automatically", self.source)
         self.assertIn('"renewal_mode":renewal_mode', self.source)
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
