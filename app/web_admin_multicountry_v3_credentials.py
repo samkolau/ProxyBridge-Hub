@@ -457,6 +457,35 @@ def sync_country_gateway(country_code):
         app.logger.exception("同步国家网关失败：%s", code)
         return False, str(exc)
 
+def run_endpoint_transaction(command, country_code, protocol, value=None):
+    """通过 root-owned controller 原子协调数据库、配置与单国 gateway。"""
+    code = str(country_code).upper()
+    protocol = str(protocol).lower()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return False, "国家代码无效"
+    if protocol not in ("socks5", "http"):
+        return False, "代理协议无效"
+    if command not in ("endpoint-set", "endpoint-state"):
+        return False, "入口操作无效"
+    if not GATEWAY_HELPER.exists():
+        return False, "国家网关控制程序不存在，请重新安装项目文件"
+    args = ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), command, code, protocol]
+    if value is not None:
+        args.append(str(value))
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=150, check=False,
+        )
+        detail = "\\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return result.returncode == 0, detail or (
+            "入口事务完成" if result.returncode == 0 else "入口事务失败"
+        )
+    except Exception as exc:
+        app.logger.exception("国家入口事务执行失败：%s/%s", code, protocol)
+        return False, str(exc)
+
 
 # ============================================================
 # 国家详情数据
@@ -1255,45 +1284,23 @@ def web_set_endpoint_port(group_id, protocol):
         )
         return redirect(url_for("country_detail", group_id=group_id))
 
-    success, message = run_node_command(
-        "endpoint",
-        "set",
-        "--country",
+    success, message = run_endpoint_transaction(
+        "endpoint-set",
         data["country"]["country_code"],
-        "--protocol",
         protocol,
-        "--port",
         port,
     )
 
     if success:
-        sync_ok, sync_message = sync_country_gateway(data["country"]["country_code"])
-        if not sync_ok:
-            old_port = endpoint.get("listen_port")
-            if old_port:
-                run_node_command(
-                    "endpoint", "set",
-                    "--country", data["country"]["country_code"],
-                    "--protocol", protocol, "--port", old_port,
-                )
-            else:
-                run_node_command(
-                    "endpoint", "clear",
-                    "--country", data["country"]["country_code"],
-                    "--protocol", protocol,
-                )
-            sync_country_gateway(data["country"]["country_code"])
-            flash(f"入口端口更新未能生效，已尝试恢复原设置：{sync_message}", "error")
-        else:
-            flash(f"{protocol.upper()} 入口端口已设置为 {port}。{sync_message}", "success")
-            app.logger.info(
-                "Web 修改代理入口端口：country=%s protocol=%s port=%s",
-                data["country"]["country_code"],
-                protocol,
-                port,
-            )
+        flash(f"{protocol.upper()} 入口端口已设置为 {port}。{message}", "success")
+        app.logger.info(
+            "Web 修改代理入口端口：country=%s protocol=%s port=%s",
+            data["country"]["country_code"],
+            protocol,
+            port,
+        )
     else:
-        flash(f"设置入口端口失败：{message}", "error")
+        flash(f"入口端口更新失败：{message}", "error")
 
     return redirect(url_for("country_detail", group_id=group_id))
 
@@ -1330,37 +1337,24 @@ def web_change_endpoint_state(group_id, protocol, action):
         )
         return redirect(url_for("country_detail", group_id=group_id))
 
-    success, message = run_node_command(
-        "endpoint",
-        action,
-        "--country",
+    success, message = run_endpoint_transaction(
+        "endpoint-state",
         data["country"]["country_code"],
-        "--protocol",
         protocol,
+        action,
     )
 
     if success:
-        sync_ok, sync_message = sync_country_gateway(data["country"]["country_code"])
-        if not sync_ok:
-            rollback_action = "disable" if action == "enable" else "enable"
-            run_node_command(
-                "endpoint", rollback_action,
-                "--country", data["country"]["country_code"],
-                "--protocol", protocol,
-            )
-            sync_country_gateway(data["country"]["country_code"])
-            flash(f"入口状态更新失败，已尝试恢复原状态：{sync_message}", "error")
-        else:
-            state_text = "启用" if action == "enable" else "停用"
-            flash(f"{protocol.upper()} 入口已{state_text}。{sync_message}", "success")
-            app.logger.info(
-                "Web 修改代理入口状态：country=%s protocol=%s action=%s",
-                data["country"]["country_code"],
-                protocol,
-                action,
-            )
+        state_text = "启用" if action == "enable" else "停用"
+        flash(f"{protocol.upper()} 入口已{state_text}。{message}", "success")
+        app.logger.info(
+            "Web 修改代理入口状态：country=%s protocol=%s action=%s",
+            data["country"]["country_code"],
+            protocol,
+            action,
+        )
     else:
-        flash(f"修改入口状态失败：{message}", "error")
+        flash(f"入口状态更新失败：{message}", "error")
 
     return redirect(url_for("country_detail", group_id=group_id))
 
