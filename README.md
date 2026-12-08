@@ -129,3 +129,216 @@ bash -n install.sh
 ```
 
 The smoke and transaction tests use temporary databases, local test sockets, `example.invalid`, and documentation-only IP addresses. They do not contact real proxy nodes or invoke systemd. The installer syntax check does not execute the installer.
+
+
+## Web dashboard access: choose the deployment mode that fits your server
+
+The Web dashboard is a separate management interface. It is **not** the SOCKS5 / HTTP proxy endpoint. The dashboard is served by Gunicorn directly; it does not require a Flask development server on port 5000.
+
+### Fixed security and port model
+
+- Gunicorn binds to `127.0.0.1:<ADMIN_PORT>` only. The default installation port is `50100`; an installer-selected port is saved in the installed systemd unit.
+- The admin port is an internal backend port. It should not be opened to the public Internet in UFW, a cloud security group, or a router.
+- Apache (or another reverse proxy) is optional. When used, it accepts browser traffic on ports 80/443 and forwards it to the loopback Gunicorn listener. This is one application process behind one optional web front end, **not** a second Flask/Gunicorn instance.
+- Port `5000` is not part of this deployment and does not need to be opened or started.
+- The proxy gateway ports (default starting range `21001+`) are separate from the dashboard port. Do not confuse proxy-client ports with the admin web port.
+
+Choose one of the following access methods.
+
+### Option A — IP address only: SSH tunnel (recommended)
+
+Use this when the VPS has no domain name, when you do not control DNS, or when you want the dashboard private by default. No Apache, public HTTPS certificate, or extra public admin port is required.
+
+1. Install the project and choose the admin port during installation (default `50100`).
+2. Make sure the admin service is running:
+   `sudo systemctl enable --now multicountry-proxy-admin.service`
+3. On your own computer, open an SSH tunnel. Replace the placeholders with the port selected during installation and your VPS login details:
+
+   ```bash
+   ssh -N -L 50100:127.0.0.1:50100 <VPS_USER>@<VPS_IP>
+   ```
+
+   If you selected another admin port, replace both occurrences of `50100` with that port. Keep this SSH session open while using the dashboard.
+4. Open `http://127.0.0.1:50100/` in your local browser. The browser connects to your own computer; SSH carries the connection securely to the VPS loopback listener.
+5. Close the SSH session when you finish. The dashboard is then no longer reachable through that tunnel.
+
+If local port 50100 is already occupied on your computer, choose another local-side port. For example, `ssh -N -L 18843:127.0.0.1:50100 <VPS_USER>@<VPS_IP>` and browse to `http://127.0.0.1:18843/`. The remote port remains the actual admin port.
+
+**Do not** browse to `http://<VPS_IP>:50100/` from the Internet or open the admin port in a firewall. The service is intentionally bound to loopback.
+
+### Option B — Domain name + HTTPS with Apache (recommended for convenient browser access)
+
+Use this when you own a domain or subdomain and want to open the dashboard directly as `https://admin.example.com/`. Apache terminates HTTPS on port 443 and reverse-proxies requests to the existing Gunicorn listener on `127.0.0.1:<ADMIN_PORT>`.
+
+#### Before configuring Apache
+
+1. Create a DNS `A` record for the chosen hostname pointing to the VPS public IPv4 address. If using IPv6, ensure the `AAAA` record also points to a working IPv6 service; remove stale records.
+2. Wait for DNS propagation and verify that the hostname resolves to this VPS.
+3. Confirm that inbound TCP 80 and 443 are allowed by the provider firewall/security group and the host firewall, if one is active. Do not open the admin backend port.
+4. Check existing Apache sites and listeners before changing anything:
+
+   ```bash
+   sudo ss -lntp | grep -E ':(80|443)\\b' || true
+   sudo apachectl -S
+   sudo ls -l /etc/apache2/sites-enabled/
+   sudo grep -RInE 'ServerName|ServerAlias|ProxyPass|<VirtualHost' /etc/apache2/sites-enabled/ /etc/apache2/conf-enabled/ 2>/dev/null
+   ```
+
+5. If Apache is already serving other websites, **do not replace or disable their virtual-host files**. Add a new hostname-specific site file. If ports 80/443 are already owned by another web server, do not start a second listener; configure the existing front end instead.
+
+#### Ubuntu / Debian: enable the required Apache modules
+
+If Apache is already installed, enable the proxy, HTTP proxy, headers, and TLS modules:
+
+```bash
+sudo a2enmod proxy proxy_http headers ssl
+sudo apachectl configtest
+```
+
+If Apache is not installed and this VPS is intended to use Apache, install it first:
+
+```bash
+sudo apt update
+sudo apt install apache2
+sudo a2enmod proxy proxy_http headers ssl
+```
+
+Do not install Apache just to use the project. SSH tunneling (Option A) works without it.
+
+#### Create a dedicated HTTP virtual host
+
+Replace `admin.example.com` with your hostname and `50100` with the admin port selected at installation. Create a new file; do not overwrite `000-default.conf` or another site's configuration:
+
+```bash
+sudo nano /etc/apache2/sites-available/multicountry-proxy-admin.conf
+```
+
+Use this configuration:
+
+```apache
+<VirtualHost *:80>
+    ServerName admin.example.com
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "http"
+
+    ProxyPass        / http://127.0.0.1:50100/
+    ProxyPassReverse / http://127.0.0.1:50100/
+
+    ErrorLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-error.log
+    CustomLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-access.log combined
+</VirtualHost>
+```
+
+Enable only the new site and validate the complete Apache configuration:
+
+```bash
+sudo a2ensite multicountry-proxy-admin.conf
+sudo apachectl configtest
+```
+
+Only if the syntax check reports `Syntax OK`, reload Apache gracefully:
+
+```bash
+sudo systemctl reload apache2
+```
+
+At this point, the HTTP hostname should route to the dashboard. Do not leave the dashboard exposed over plain HTTP for normal use; continue with certificate setup below.
+
+#### Obtain and enable a Let's Encrypt certificate
+
+Install the Apache Certbot integration if it is not already installed:
+
+```bash
+sudo apt install certbot python3-certbot-apache
+```
+
+Request and install a certificate for the hostname:
+
+```bash
+sudo certbot --apache -d admin.example.com
+```
+
+Follow Certbot's prompts and select the HTTPS redirect option when offered. Certbot may create or adjust the SSL virtual-host configuration for this hostname. Review the resulting files; do not replace unrelated sites.
+
+Validate and reload:
+
+```bash
+sudo apachectl configtest
+sudo systemctl reload apache2
+sudo ss -lntp | grep -E ':(80|443)\\b' || true
+```
+
+Then visit `https://admin.example.com/`. Confirm that the browser shows a valid certificate and that login works.
+
+Check automatic renewal:
+
+```bash
+sudo certbot renew --dry-run
+sudo systemctl list-timers | grep -i certbot || true
+```
+
+The certificate must renew before expiry. Keep ports 80/443 reachable as required by the selected ACME challenge method.
+
+#### Apache reverse-proxy notes
+
+- Apache listens publicly on 80/443; Gunicorn remains on `127.0.0.1:<ADMIN_PORT>`. Do not change Gunicorn to `0.0.0.0`.
+- Do not add `Listen 18443` or expose 18443 just because another deployment uses that number. Use the actual admin port shown by `systemctl cat multicountry-proxy-admin.service` and `ss -lntp`.
+- Do not create a second Gunicorn process or a second Flask server on port 5000.
+- `ProxyRequests Off` is intentional: this is a reverse proxy for one fixed backend, not an open forward proxy. Apache's `ProxyPass` / `ProxyPassReverse` directives provide the reverse-proxy mapping. See the [Apache mod_proxy documentation](https://httpd.apache.org/docs/2.4/mod/mod_proxy.html).
+- If the dashboard is behind a URL prefix instead of its own hostname, do not assume that changing `ProxyPass` alone is sufficient. The application must also support that URL prefix. A dedicated hostname mapped at `/` is the recommended configuration.
+- If Apache already has a default site or serves other domains, keep those sites intact. Add a separate `ServerName` virtual host and test with `apachectl configtest` before every reload.
+- If port 443 is already used by another web server or load balancer, configure that existing TLS endpoint to proxy to `127.0.0.1:<ADMIN_PORT>`; do not make Apache compete for the same port.
+
+### Option C — Domain name, but no Apache
+
+A domain name alone does not provide HTTPS. You can still use the SSH tunnel method (Option A) and use the domain name instead of the IP in the SSH command:
+
+```bash
+ssh -N -L 50100:127.0.0.1:50100 <VPS_USER>@admin.example.com
+```
+
+Then browse to `http://127.0.0.1:50100/`.
+
+If you want direct browser access without SSH, deploy a maintained HTTPS reverse proxy or load balancer (for example, an existing Caddy, HAProxy, or provider-managed TLS endpoint) and forward only to `127.0.0.1:<ADMIN_PORT>`. Follow that product's TLS, access-control, and upgrade guidance. Do not expose the plain HTTP Gunicorn port.
+
+### Option D — Public access by IP address only
+
+A public IP address does not automatically provide a trusted HTTPS certificate. The recommended method remains SSH tunneling (Option A).
+
+If you operate a private CA or have a publicly trusted certificate valid for the IP address, you may terminate TLS at a properly configured reverse proxy and forward to the loopback admin port. Otherwise, a self-signed certificate will trigger browser trust warnings and requires deliberate client-side trust configuration. Do not solve this by exposing the admin backend over plain HTTP.
+
+### Troubleshooting and verification
+
+Run these checks on the VPS. Substitute the actual admin port:
+
+```bash
+sudo systemctl status multicountry-proxy-admin.service --no-pager
+sudo ss -lntp | grep -E ':(50100)\\b' || true
+curl -I http://127.0.0.1:50100/healthz
+sudo apachectl -S
+sudo apachectl configtest
+```
+
+Expected architecture:
+
+```text
+Browser
+  |
+  | HTTPS :443 (domain + Apache mode)
+  v
+Apache TLS virtual host
+  |
+  | HTTP over loopback
+  v
+Gunicorn / Web dashboard
+127.0.0.1:<ADMIN_PORT>
+
+SSH tunnel mode:
+Local browser -> 127.0.0.1:<LOCAL_PORT>
+             -> encrypted SSH tunnel
+             -> VPS 127.0.0.1:<ADMIN_PORT>
+```
+
+The dashboard login still applies in every mode. HTTPS protects credentials and browser traffic in transit; it does not replace the dashboard's authentication. For an Internet-facing management page, also use a strong unique administrator password, keep the OS and Apache patched, and consider an IP allowlist or VPN restriction where practical.
