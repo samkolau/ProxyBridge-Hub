@@ -155,6 +155,30 @@ class NodeAutoGroupingTests(unittest.TestCase):
         self.assertIn('request.form.get("return_to") == "add_nodes"', self.app_source)
 
 
+class ProxyConnectionExamplesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+
+    def test_examples_follow_access_mode_and_real_enabled_ports(self):
+        self.assertIn('host = "172.17.0.1" if mode == "internal" else _public_proxy_host()', self.app_source)
+        self.assertIn('if not endpoint.get("enabled") or not port', self.app_source)
+        self.assertIn('f"{protocol}://账号:密码@{host}:{int(port)}"', self.app_source)
+        self.assertIn('外部设备和 VPS 本机均可使用下方公网地址连接', self.app_source)
+        self.assertIn('仅供本机 VPS 上能够访问 Docker 网桥地址的容器/服务使用', self.app_source)
+
+    def test_country_account_examples_poll_for_access_mode_changes(self):
+        self.assertIn('@app.route("/api/country/<int:group_id>/proxy-examples")', self.app_source)
+        self.assertIn('id="proxy-connection-examples"', self.app_source)
+        self.assertIn('window.setInterval(refreshExamples, 2000)', self.app_source)
+        self.assertIn('proxy_examples_api=url_for("country_proxy_examples_api"', self.app_source)
+
+    def test_newly_shown_credentials_use_the_current_access_mode_host(self):
+        uri_builder = self.app_source.split("def _build_proxy_uri(", 1)[1].split("@app.route", 1)[0]
+        self.assertIn('mode = _read_access_mode()', uri_builder)
+        self.assertIn('"172.17.0.1" if mode == "internal" else _public_proxy_host()', uri_builder)
+
+
 class CountryGroupingDashboardLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
