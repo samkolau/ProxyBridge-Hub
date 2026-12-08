@@ -467,7 +467,11 @@ visudo -cf "$SUDOERS_FILE" >/dev/null
 
 SYSTEMD_RELOAD_NEEDED=1
 CREATED_FILES+=("$ADMIN_UNIT")
-sed "s/__ADMIN_PORT__/$ADMIN_PORT/g" "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
+sed -e "s/__ADMIN_PORT__/$ADMIN_PORT/g" \
+  -e "s/__ADMIN_BIND__/127.0.0.1/g" \
+  -e "s/__ADMIN_HTTPS__/0/g" \
+  -e "s/__TRUST_PROXY_HEADERS__/0/g" \
+  "$ROOT/systemd/proxy-admin.service" > "$ADMIN_UNIT"
 chmod 0644 "$ADMIN_UNIT"
 CREATED_FILES+=("$SINGBOX_UNIT")
 install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
