@@ -45,7 +45,7 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn('systemctl reload {}', self.source)
         self.assertIn('systemctl", "enable", "--now", CERTBOT_TIMER', self.source)
         self.assertIn('CERTBOT_TIMER = "certbot.timer"', self.source)
-        self.assertIn("Caddy's native ACME client renews certificates automatically", self.source)
+        self.assertIn("Caddy's native ACME client renews DNS-name certificates automatically", self.source)
 
     def test_existing_web_server_configuration_is_not_overwritten(self):
         self.assertIn("拒绝覆盖已有配置文件", self.source)
