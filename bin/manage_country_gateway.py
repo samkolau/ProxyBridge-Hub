@@ -330,6 +330,7 @@ def apply_endpoint_transaction(
         database_restored = False
         try:
             with sqlite3.connect(DB_PATH, timeout=15) as rollback_conn:
+                rollback_conn.row_factory = sqlite3.Row
                 rollback_conn.execute("BEGIN IMMEDIATE")
                 rollback_conn.execute("""
                     UPDATE proxy_endpoints
