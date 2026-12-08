@@ -3529,7 +3529,7 @@ small{color:#667085}.uri{font-family:ui-monospace,monospace;font-size:13px}
 <div class="row"><b>协议：</b>{{ protocol|upper }}</div>
 <div class="row"><b>用户名：</b><div class="value"><input id="username" readonly value="{{ username }}"><button onclick="copyValue('username')">复制用户名</button></div></div>
 <div class="row"><b>密码：</b><div class="value"><input id="password" readonly value="{{ password }}"><button onclick="copyValue('password')">复制密码</button></div></div>
-{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">尚未设置公网 IP/域名，暂时无法生成完整代理地址。请返回首页“代理访问范围”设置公网连接地址，之后可以再次重置密码生成地址。</p>{% endif %}
+{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">当前访问模式下无法生成完整代理地址。请确认该国家对应协议的代理入口已启用并配置端口；如果当前为外部访问模式，还需要先在首页“代理访问范围”设置公网 IP/域名，然后再次重置密码生成地址。</p>{% endif %}
 <p><a class="btn" href="{{ back_url }}">返回国家详情</a></p>
 </div><script>async function copyValue(id){const e=document.getElementById(id);try{await navigator.clipboard.writeText(e.value);alert('已复制');}catch(err){e.focus();e.select();e.setSelectionRange(0,99999);const ok=document.execCommand('copy');alert(ok?'已复制':'复制失败，请手动复制');}}</script></html>"""
 
