@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Root-owned controller for one isolated country gateway instance."""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import grp
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+PREFIX = Path("/opt/multicountry-proxy")
+DB_PATH = PREFIX / "data" / "nodes.db"
+CONFIG_DIR = PREFIX / "config"
+AGGREGATE_CONFIG = CONFIG_DIR / "gateway-endpoints.json"
+GATEWAY_DIR = CONFIG_DIR / "gateways"
+MODE_FILE = Path("/var/lib/multicountry-proxy/access-mode.json")
+SERVICE_PREFIX = "multicountry-gateway@"
+INTERNAL_HOST = "172.17.0.1"
+PUBLIC_HOST = "0.0.0.0"
+
+
+def normalize_country(value: str) -> str:
+    code = str(value).upper()
+    if len(code) != 2 or not code.isalpha():
+        raise ValueError("国家代码必须是两个英文字母")
+    return code
+
+
+def hosts_overlap(a: str, b: str) -> bool:
+    """Whether two IPv4 TCP listeners on the same port overlap."""
+    a = str(a or "127.0.0.1")
+    b = str(b or "127.0.0.1")
+    if a == b or a == "0.0.0.0" or b == "0.0.0.0":
+        return True
+    try:
+        return ipaddress.ip_address(a) == ipaddress.ip_address(b)
+    except ValueError:
+        return False
+
+
+def validate_endpoint_conflicts(rows: list[dict], listen_host: str) -> None:
+    active = []
+    for row in rows:
+        if not row.get("enabled"):
+            continue
+        port = int(row.get("listen_port") or 0)
+        protocol = row.get("protocol")
+        code = normalize_country(row.get("country_code", ""))
+        if protocol not in ("socks5", "http") or not 1 <= port <= 65535:
+            raise ValueError(f"{code} 的启用入口配置无效")
+        for other in active:
+            if port == other["port"] and hosts_overlap(listen_host, other["host"]):
+                raise ValueError(
+                    f"端口冲突：{code}/{protocol} 与 "
+                    f"{other['country']}/{other['protocol']} 都使用 {listen_host}:{port}"
+                )
+        active.append({
+            "country": code, "protocol": protocol,
+            "port": port, "host": listen_host,
+        })
+
+
+def load_mode() -> str:
+    try:
+        mode = json.loads(MODE_FILE.read_text(encoding="utf-8")).get("mode", "internal")
+    except (OSError, ValueError, TypeError):
+        mode = "internal"
+    if mode not in ("internal", "public"):
+        raise ValueError("访问模式配置无效")
+    return mode
+
+
+def load_endpoint_rows() -> list[dict]:
+    if not DB_PATH.is_file():
+        raise FileNotFoundError(f"节点数据库不存在：{DB_PATH}")
+    uri = DB_PATH.as_uri() + "?mode=ro"
+    with sqlite3.connect(uri, uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""
+            SELECT UPPER(g.country_code) AS country_code,
+                   e.protocol, e.enabled, e.listen_host, e.listen_port
+            FROM proxy_endpoints e
+            JOIN country_groups g ON g.id=e.group_id
+            ORDER BY UPPER(g.country_code), e.protocol
+        """).fetchall()
+    return [dict(row) for row in rows]
+
+
+def atomic_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_name, 0o640)
+        os.chown(temp_name, -1, grp.getgrnam("multicountry").gr_gid)
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def run_systemctl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["/usr/bin/systemctl", *args],
+        text=True, capture_output=True, timeout=45,
+    )
+
+
+def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
+    old = {
+        (str(item.get("listen_host", "")), int(item.get("listen_port", 0)))
+        for item in (previous or {}).get("endpoints", [])
+    }
+    for item in endpoints:
+        host = str(item["listen_host"])
+        port = int(item["listen_port"])
+        if (host, port) in old:
+            continue
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind((host, port))
+        except OSError as exc:
+            raise RuntimeError(f"代理端口 {host}:{port} 无法绑定，可能已被其他服务占用：{exc}") from exc
+        finally:
+            sock.close()
+
+
+def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: str) -> dict:
+    code = normalize_country(country)
+    upstream = aggregate.get("upstreams", {}).get(code)
+    if not isinstance(upstream, dict):
+        raise RuntimeError(
+            f"没有 {code} 的 sing-box 内部上游；请先在 Web 后台生成全国家代理配置"
+        )
+    host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+    endpoints = []
+    for row in rows:
+        if str(row.get("country_code", "")).upper() != code or not row.get("enabled"):
+            continue
+        protocol = row.get("protocol")
+        port = int(row.get("listen_port") or 0)
+        if protocol not in ("socks5", "http") or not 1 <= port <= 65535:
+            raise ValueError(f"{code} 存在无效的启用入口")
+        endpoints.append({
+            "country_code": code,
+            "protocol": protocol,
+            "listen_host": host,
+            "listen_port": port,
+        })
+    endpoints.sort(key=lambda item: (item["listen_port"], item["protocol"]))
+    return {
+        "country_code": code,
+        "endpoints": endpoints,
+        "upstreams": {code: upstream},
+    }
+
+
+def sync_country(country: str) -> None:
+    code = normalize_country(country)
+    if not AGGREGATE_CONFIG.is_file():
+        raise RuntimeError("尚未生成全国家代理配置，请先在 Web 后台点击“生成代理配置”")
+    aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
+    rows = load_endpoint_rows()
+    mode = load_mode()
+    host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+    validate_endpoint_conflicts(rows, host)
+    updated = build_country_config(code, aggregate, rows, mode)
+
+    path = GATEWAY_DIR / f"{code}.json"
+    previous_bytes = path.read_bytes() if path.exists() else None
+    previous = json.loads(previous_bytes.decode("utf-8")) if previous_bytes else None
+    endpoints = updated["endpoints"]
+    probe_new_ports(endpoints, previous)
+
+    service = f"{SERVICE_PREFIX}{code}.service"
+    was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
+    was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
+    started_by_us = False
+
+    try:
+        atomic_json(path, updated)
+        if not endpoints:
+            if was_active:
+                result = run_systemctl("stop", service)
+                if result.returncode:
+                    raise RuntimeError((result.stderr or result.stdout or "停止国家网关失败").strip())
+            print(f"{code} 当前没有启用的外部入口；仅更新该国配置。")
+            return
+
+        if was_active:
+            result = run_systemctl("restart", service)
+        elif was_enabled:
+            result = run_systemctl("start", service)
+            started_by_us = result.returncode == 0
+        else:
+            print(f"{code} 配置已更新；该国家网关尚未启用 systemd，保持停止状态。")
+            return
+
+        if result.returncode or run_systemctl("is-active", "--quiet", service).returncode != 0:
+            detail = (result.stderr or result.stdout or "国家网关启动/重启失败").strip()
+            raise RuntimeError(detail)
+        print(f"{code} 国家网关已按新入口配置更新。")
+    except Exception:
+        if previous_bytes is None:
+            path.unlink(missing_ok=True)
+        else:
+            fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.rollback.", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(previous_bytes)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(temp_name, 0o640)
+                os.chown(temp_name, -1, grp.getgrnam("multicountry").gr_gid)
+                os.replace(temp_name, path)
+            finally:
+                try:
+                    os.unlink(temp_name)
+                except FileNotFoundError:
+                    pass
+        if was_active:
+            run_systemctl("restart", service)
+        elif started_by_us:
+            run_systemctl("stop", service)
+        raise
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("此命令必须通过受限 sudo 规则以 root 运行。", file=sys.stderr)
+        return 2
+    parser = argparse.ArgumentParser(description="Manage one isolated country gateway")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sync = sub.add_parser("sync-country")
+    sync.add_argument("country")
+    args = parser.parse_args()
+    try:
+        if args.command == "sync-country":
+            sync_country(args.country)
+        return 0
+    except Exception as exc:
+        print(f"国家网关更新失败：{exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
