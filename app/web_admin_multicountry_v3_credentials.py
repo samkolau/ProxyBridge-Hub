@@ -884,7 +884,8 @@ def get_country_detail(group_id):
                    n.name AS node_name, n.protocol AS node_protocol,
                    n.exit_ip, n.status AS node_status, n.enabled AS node_enabled,
                    n.country_code AS node_country_code,
-                   g.country_code AS group_country_code
+                   g.country_code AS group_country_code,
+                   n.group_id AS node_group_id
             FROM upstream_profiles p
             JOIN nodes n ON n.id=p.node_id
             WHERE p.group_id=?
@@ -920,6 +921,7 @@ def get_country_detail(group_id):
                 and bool(profile["exit_ip"])
                 and bool(profile["node_country_code"])
                 and profile["node_country_code"].upper() == profile["group_country_code"].upper()
+                and profile["node_group_id"] == profile["group_id"]
             )
             upstream_profiles.append(profile)
 
@@ -3663,6 +3665,7 @@ COUNTRY_HTML = """
                 <button type="submit" {% if not data.profile_nodes %}disabled{% endif %}>保存上游</button>
             </form>
             <p class="management-note">当前原始节点：#{{ profile.node_id }} {{ profile.node_name }} · {{ profile.node_protocol|upper }} · {{ profile.exit_ip }}</p>
+            <p class="management-note">绑定账号：{{ profile.account_count }} · 在线连接：{{ profile.active_connections }} · 累计上传：{{ profile.bytes_up|filesizeformat }} · 累计下载：{{ profile.bytes_down|filesizeformat }}</p>
             {% if not profile.profile_key.startswith('default-') %}
             <form method="POST" action="{{ url_for('country_upstream_delete', group_id=data.country.id, profile_key=profile.profile_key) }}" style="margin-top:8px;" onsubmit="return confirm('确定删除 {{ profile.name }}？绑定账号必须先迁移到其他上游。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -4246,7 +4249,17 @@ def country_detail(group_id):
 
         profile_names = {p["profile_key"]: p["name"] for p in data["upstream_profiles"]}
         default_profile_key = f"default-{data['country']['id']}"
-        default_profile_name = profile_names.get(default_profile_key, "未分配")
+        fallback_profile = next(
+            (p for p in data["valid_upstream_profiles"] if p["profile_key"] == default_profile_key),
+            data["valid_upstream_profiles"][0] if data["valid_upstream_profiles"] else None,
+        )
+        fallback_profile_key = fallback_profile["profile_key"] if fallback_profile else default_profile_key
+        for profile in data["upstream_profiles"]:
+            profile.update({
+                "account_count": 0, "active_connections": 0,
+                "bytes_up": 0, "bytes_down": 0,
+            })
+        profile_stats = {p["profile_key"]: p for p in data["upstream_profiles"]}
         data["account_rows"] = []
         if ACCOUNT_DB_PATH.exists():
             gw = _load_gateway_module()
@@ -4256,8 +4269,14 @@ def country_detail(group_id):
                 if row["country_code"] == data["country"]["country_code"]
             ]
             for account in data["account_rows"]:
-                key = account.get("upstream_profile_key") or default_profile_key
-                account["upstream_profile_name"] = profile_names.get(key, default_profile_name)
+                key = account.get("upstream_profile_key") or fallback_profile_key
+                account["upstream_profile_name"] = profile_names.get(key, "上游不可用")
+                profile = profile_stats.get(key)
+                if profile is not None:
+                    profile["account_count"] += 1
+                    profile["active_connections"] += int(account.get("active_connections") or 0)
+                    profile["bytes_up"] += int(account.get("bytes_up") or 0)
+                    profile["bytes_down"] += int(account.get("bytes_down") or 0)
 
         access_mode = _read_access_mode()
         proxy_examples = _get_country_proxy_examples(data["country"]["country_code"], data.get("endpoints", []), access_mode)
@@ -4460,6 +4479,7 @@ def country_account_add(group_id):
                   AND n.status='active' AND n.enabled=1
                   AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
                   AND UPPER(n.country_code)=UPPER(g.country_code)
+                  AND n.group_id=g.id
             """, (profile_key, country["id"])).fetchone()
         finally:
             profile_conn.close()
@@ -4547,6 +4567,7 @@ def country_account_action(group_id, account_id, action):
                       AND n.status='active' AND n.enabled=1
                       AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
                       AND UPPER(n.country_code)=UPPER(g.country_code)
+                      AND n.group_id=g.id
                 """, (profile_key, country["id"])).fetchone()
             finally:
                 profile_conn.close()
