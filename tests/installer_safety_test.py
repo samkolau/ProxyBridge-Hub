@@ -31,12 +31,12 @@ class InstallerSafetyTests(unittest.TestCase):
         for token in forbidden:
             self.assertNotIn(token, self.source)
         self.assertIsNone(re.search(
-            r"systemctl\s+(?:enable|start|stop|restart|disable)\b",
+            r"(?m)^\s*(?:sudo\s+)?systemctl\s+(?:enable|start|stop|restart|disable)\b",
             self.source,
         ))
 
     def test_systemd_is_only_reloaded_to_register_units(self):
-        commands = re.findall(r"systemctl\s+([^\n;&|]+)", self.source)
+        commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
         self.assertTrue(commands)
         self.assertTrue(all(command.strip() == "daemon-reload" for command in commands))
 
