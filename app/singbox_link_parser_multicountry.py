@@ -2385,6 +2385,24 @@ def gateway_db_activate_country(args):
     return 0
 
 
+
+def gateway_db_validate_ports(args):
+    import sqlite3
+    code = args.country.upper()
+    conn = connect_db(args.db)
+    try:
+        rows = conn.execute("""
+            SELECT e.id, e.internal_port, e.external_port
+            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+            WHERE UPPER(g.country_code)=?
+        """, (code,)).fetchall()
+        if len(rows) != 2 or any(not row["internal_port"] or not row["external_port"] for row in rows):
+            raise RuntimeError(f"{code} 的内部/外部 SOCKS5 / HTTP 入口端口未能完整分配。")
+    finally:
+        conn.close()
+    return 0
+
+
 def gateway_db_list_endpoints(args):
     import sqlite3
     conn = connect_db(args.db)
@@ -2699,6 +2717,9 @@ def main():
     p_ga.add_argument("country")
     p_ga.add_argument("mode", choices=("internal", "public"))
     p_ga.set_defaults(func=gateway_db_activate_country)
+    p_gvp = gateway_db_sub.add_parser("validate-ports")
+    p_gvp.add_argument("country")
+    p_gvp.set_defaults(func=gateway_db_validate_ports)
     p_gl = gateway_db_sub.add_parser("list-endpoints")
     p_gl.set_defaults(func=gateway_db_list_endpoints)
     p_ge = gateway_db_sub.add_parser("endpoint-apply")
