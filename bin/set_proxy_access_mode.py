@@ -64,6 +64,10 @@ def apply(mode: str) -> None:
         pass
     if old not in ("internal", "public"):
         old = "internal"
+    if not (PREFIX / "config" / "sing-box-country-entrypoints.json").is_file():
+        atomic_mode(mode)
+        print(f"访问模式已保存为：{mode}。尚未生成代理配置，稍后同步国家网关时生效。")
+        return
     codes = countries()
     atomic_mode(mode)
     errors = sync_all(codes)
