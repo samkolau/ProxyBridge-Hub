@@ -178,7 +178,7 @@ Use this when you own a domain or subdomain and want to open the dashboard direc
 4. Check existing Apache sites and listeners before changing anything:
 
    ```bash
-   sudo ss -lntp | grep -E ':(80|443)\\b' || true
+   sudo ss -lntp | grep -E ':(80|443)\b' || true
    sudo apachectl -S
    sudo ls -l /etc/apache2/sites-enabled/
    sudo grep -RInE 'ServerName|ServerAlias|ProxyPass|<VirtualHost' /etc/apache2/sites-enabled/ /etc/apache2/conf-enabled/ 2>/dev/null
@@ -221,8 +221,6 @@ Use this configuration:
 
     ProxyRequests Off
     ProxyPreserveHost On
-    RequestHeader set X-Forwarded-Proto "http"
-
     ProxyPass        / http://127.0.0.1:50100/
     ProxyPassReverse / http://127.0.0.1:50100/
 
@@ -267,7 +265,7 @@ Validate and reload:
 ```bash
 sudo apachectl configtest
 sudo systemctl reload apache2
-sudo ss -lntp | grep -E ':(80|443)\\b' || true
+sudo ss -lntp | grep -E ':(80|443)\b' || true
 ```
 
 Then visit `https://admin.example.com/`. Confirm that the browser shows a valid certificate and that login works.
@@ -315,7 +313,7 @@ Run these checks on the VPS. Substitute the actual admin port:
 
 ```bash
 sudo systemctl status multicountry-proxy-admin.service --no-pager
-sudo ss -lntp | grep -E ':(50100)\\b' || true
+sudo ss -lntp | grep -E ':(50100)\b' || true
 curl -I http://127.0.0.1:50100/healthz
 sudo apachectl -S
 sudo apachectl configtest
