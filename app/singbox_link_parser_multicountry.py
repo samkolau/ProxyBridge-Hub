@@ -1594,6 +1594,13 @@ def init_proxy_endpoints(args):
             WHERE listen_port IS NOT NULL
         """).fetchall()
         used = {int(row["listen_port"]) for row in existing}
+        # Reserve every built-in country's configured pair before allocating
+        # dynamic ports, so alphabetic ordering cannot steal a later pair.
+        reserved = {
+            int(port)
+            for pair in COUNTRY_PORTS.values()
+            for port in pair
+        }
         settings_path = CONFIG_DIR / "endpoint-port-settings.json"
         try:
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -1613,7 +1620,7 @@ def init_proxy_endpoints(args):
             while next_port <= 65535:
                 candidate = next_port
                 next_port += 1
-                if candidate in used or not port_is_free(candidate):
+                if candidate in used or candidate in reserved or not port_is_free(candidate):
                     continue
                 used.add(candidate)
                 return candidate
