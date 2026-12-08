@@ -3256,14 +3256,14 @@ DASHBOARD_HTML = """
     </section>
 
     <section class="section">
-        <h2>代理访问范围</h2>
+        <h2>批量代理入口模式</h2>
         <div class="panel" style="padding:18px">
             {% if access_mode == "public" %}
                 <p><strong style="color:#b42318">当前：允许外部设备连接</strong></p>
-                <p>SOCKS5 / HTTP 入口监听在 0.0.0.0。所有连接仍必须通过账号密码认证。</p>
+                <p>批量模式：所有国家优先启用外部入口并关闭内部入口。国家详情页仍可单独调整，或同时开启两套入口。</p>
             {% else %}
                 <p><strong>当前：仅 VPS 内部使用</strong></p>
-                <p>入口仅监听 Docker 网桥地址 172.17.0.1，供本机 MPD-HLS 等容器访问，不直接对公网开放。</p>
+                <p>批量模式：所有国家优先启用内部入口并关闭外部入口。国家详情页仍可单独调整，或同时开启两套入口。</p>
             {% endif %}
             <p style="margin-top:10px;">公网连接地址（仅用于生成分享地址，不会自动开放监听）：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
             <form method="POST" action="{{ url_for('set_proxy_access_mode') }}" onsubmit="return confirm(this.mode.value === 'public' ? '确定开放公网代理入口？SOCKS5/HTTP 用户名密码认证本身不加密，公网链路存在被监听风险。请确认云安全组仅开放必要端口，并为每个账号设置独立强密码。' : '确定关闭公网监听并恢复仅 VPS 内部访问？');">
@@ -3276,7 +3276,7 @@ DASHBOARD_HTML = """
                     <button class="danger" type="submit">允许外部设备连接</button>
                 {% endif %}
             </form>
-            <p class="muted" style="margin-top:12px">切换时只会更新已启用国家/地区网关的监听范围，不会重启共享 sing-box。此开关不会自动修改云厂商安全组或 UFW。</p>
+            <p class="muted" style="margin-top:12px">这是全国家批量互斥切换快捷操作；如需某个国家内外同时运行，请进入该国家详情页，分别启用内部和外部入口。切换不会重启共享 sing-box，也不会自动修改云厂商安全组或 UFW。</p>
             <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
@@ -4229,7 +4229,7 @@ small{color:#667085}.uri{font-family:ui-monospace,monospace;font-size:13px}
 <div class="row"><b>协议：</b>{{ protocol|upper }}</div>
 <div class="row"><b>用户名：</b><div class="value"><input id="username" readonly value="{{ username }}"><button onclick="copyValue('username')">复制用户名</button></div></div>
 <div class="row"><b>密码：</b><div class="value"><input id="password" readonly value="{{ password }}"><button onclick="copyValue('password')">复制密码</button></div></div>
-{% if proxy_uri %}<div class="row"><b>代理地址：</b><div class="value"><input id="proxyuri" class="uri" readonly value="{{ proxy_uri }}"><button onclick="copyValue('proxyuri')">复制代理地址</button></div></div>{% else %}<p class="warn">当前访问模式下无法生成完整代理地址。请确认该国家/地区对应协议的代理入口已启用并配置端口；如果当前为外部访问模式，还需要先在首页“代理访问范围”设置公网 IP/域名，然后再次重置密码生成地址。</p>{% endif %}
+{% if proxy_uris.internal %}<div class="row"><b>内部代理地址：</b><div class="value"><input id="proxyuri-internal" class="uri" readonly value="{{ proxy_uris.internal }}"><button onclick="copyValue('proxyuri-internal')">复制内部地址</button></div></div>{% endif %}{% if proxy_uris.external %}<div class="row"><b>外部代理地址：</b><div class="value"><input id="proxyuri-external" class="uri" readonly value="{{ proxy_uris.external }}"><button onclick="copyValue('proxyuri-external')">复制外部地址</button></div></div>{% endif %}{% if not proxy_uris.internal and not proxy_uris.external %}<p class="warn">当前账号所属国家的 SOCKS5/HTTP 入口都未启用，或尚未配置外部连接地址。请到国家详情页启用入口并配置端口后，再重置密码生成地址。</p>{% endif %}
 <p><a class="btn" href="{{ back_url }}">返回国家/地区详情</a></p>
 </div><script>async function copyValue(id){const e=document.getElementById(id);try{await navigator.clipboard.writeText(e.value);alert('已复制');}catch(err){e.focus();e.select();e.setSelectionRange(0,99999);const ok=document.execCommand('copy');alert(ok?'已复制':'复制失败，请手动复制');}}</script></html>"""
 
@@ -4523,6 +4523,7 @@ def country_account_add(group_id):
             "country_name": country["name"], "country_code": country["country_code"],
             "protocol": protocol, "username": username, "password": password,
             "proxy_uri": _build_proxy_uri(country["country_code"], protocol, username, password),
+            "proxy_uris": _build_proxy_uris(country["country_code"], protocol, username, password),
             "back_url": url_for("country_detail", group_id=group_id) + "#country-accounts",
         })
         return redirect(url_for("credential_result", token=token))
@@ -4531,29 +4532,38 @@ def country_account_add(group_id):
         return redirect(url_for("country_detail", group_id=group_id) + "#country-accounts")
 
 
-def _build_proxy_uri(country_code, protocol, username, password):
-    mode = _read_access_mode()
-    host = "172.17.0.1" if mode == "internal" else _public_proxy_host()
-    if not host:
-        return ""
+def _build_proxy_uris(country_code, protocol, username, password):
     conn = open_readonly_db()
     try:
         row = conn.execute("""
-            SELECT
-                CASE WHEN ?='internal' THEN e.internal_port ELSE e.external_port END AS listen_port
+            SELECT internal_enabled, internal_port, external_enabled, external_port
             FROM proxy_endpoints e
             JOIN country_groups g ON g.id=e.group_id
             WHERE UPPER(g.country_code)=UPPER(?) AND e.protocol=?
-              AND CASE WHEN ?='internal' THEN e.internal_enabled ELSE e.external_enabled END=1
             LIMIT 1
-        """, (mode, country_code, protocol, mode)).fetchone()
+        """, (country_code, protocol)).fetchone()
     finally:
         conn.close()
-    if row is None or not row["listen_port"]:
-        return ""
+    if row is None:
+        return {"internal": "", "external": ""}
     safe_user = quote(username, safe="")
     safe_password = quote(password, safe="")
-    return f"{protocol}://{safe_user}:{safe_password}@{host}:{int(row['listen_port'])}"
+    result = {"internal": "", "external": ""}
+    if row["internal_enabled"] and row["internal_port"]:
+        result["internal"] = (
+            f"{protocol}://{safe_user}:{safe_password}@172.17.0.1:{int(row['internal_port'])}"
+        )
+    public_host = _public_proxy_host()
+    if row["external_enabled"] and row["external_port"] and public_host:
+        result["external"] = (
+            f"{protocol}://{safe_user}:{safe_password}@{public_host}:{int(row['external_port'])}"
+        )
+    return result
+
+
+def _build_proxy_uri(country_code, protocol, username, password):
+    mode = _read_access_mode()
+    return _build_proxy_uris(country_code, protocol, username, password).get(mode, "")
 
 
 @app.route("/country/<int:group_id>/accounts/<int:account_id>/<action>", methods=["POST"])
@@ -4616,6 +4626,7 @@ def country_account_action(group_id, account_id, action):
                 "protocol": account["protocol"], "username": account["username"],
                 "password": generated_password,
                 "proxy_uri": _build_proxy_uri(country["country_code"], account["protocol"], account["username"], generated_password),
+                "proxy_uris": _build_proxy_uris(country["country_code"], account["protocol"], account["username"], generated_password),
                 "back_url": url_for("country_detail", group_id=group_id) + "#country-accounts",
             })
             return redirect(url_for("credential_result", token=token))
