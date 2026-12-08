@@ -2206,50 +2206,7 @@ DASHBOARD_HTML = """
         </div>
     </section>
 
-    <section class="section">
-        <h2>国家分类与节点分布</h2>
-        <div class="panel table-wrap">
-            <table>
-                <thead>
-                    <tr>
-                        <th>国家代码</th>
-                        <th>国家名称</th>
-                        <th>节点总数</th>
-                        <th>可用节点</th>
-                        <th>当前选择节点</th>
-                        <th>详情</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for item in data.countries %}
-                    <tr>
-                        <td>{{ item.country_code }}</td>
-                        <td>
-                            <a class="country-link"
-                               href="{{ url_for('country_detail', group_id=item.id) }}">
-                                {{ item.name }}
-                            </a>
-                        </td>
-                        <td>{{ item.node_count }}</td>
-                        <td>{{ item.active_count or 0 }}</td>
-                        <td>
-                            {% if item.selected_node_id %}
-                                #{{ item.selected_node_id }}
-                            {% else %}
-                                <span class="status off">未选择</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            <a href="{{ url_for('country_detail', group_id=item.id) }}">
-                                查看节点
-                            </a>
-                        </td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </section>
+
 
     <section class="section">
         <h2>未分类节点</h2>
@@ -2408,7 +2365,7 @@ DASHBOARD_HTML = """
 
 
     <section class="section">
-        <h2>国家分类管理</h2>
+        <h2>国家分类管理与节点分布</h2>
         <div style="margin:0 0 12px;">
             <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口国家，将所有检测成功且尚未归类的节点批量归入对应国家分类？不存在的国家分类会自动创建。');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -2645,67 +2602,60 @@ DASHBOARD_HTML = """
             </p>
         </div>
 
-        <div class="panel table-wrap" style="margin-top:15px">
+        <div class="panel table-wrap">
             <table>
                 <thead>
                     <tr>
-                        <th>国家</th>
-                        <th>节点数量</th>
-                        <th>当前选择</th>
+                        <th>国家代码</th>
+                        <th>国家名称</th>
+                        <th>节点总数</th>
+                        <th>可用节点</th>
+                        <th>当前选择节点</th>
+                        <th>详情</th>
                         <th>操作</th>
                     </tr>
                 </thead>
-
                 <tbody>
                     {% for item in data.countries %}
                     <tr>
+                        <td>{{ item.country_code }}</td>
                         <td>
-                            <a
-                                class="country-link"
-                                href="{{ url_for('country_detail', group_id=item.id) }}"
-                            >
-                                {{ item.name }} ({{ item.country_code }})
+                            <a class="country-link"
+                               href="{{ url_for('country_detail', group_id=item.id) }}">
+                                {{ item.name }}
                             </a>
                         </td>
-
-                        <td>{{ item.node_count or 0 }}</td>
-
+                        <td>{{ item.node_count }}</td>
+                        <td>{{ item.active_count or 0 }}</td>
                         <td>
                             {% if item.selected_node_id %}
                                 #{{ item.selected_node_id }}
                             {% else %}
-                                未选择
+                                <span class="status off">未选择</span>
                             {% endif %}
                         </td>
-
                         <td>
-                            <form
-                                method="POST"
-                                action="{{ url_for('web_delete_country_group', group_id=item.id) }}"
-                                onsubmit="return confirm('确定删除 {{ item.name }} ({{ item.country_code }})？分类下的节点会保留并恢复为未分类，但当前选择记录和代理入口记录会删除。');"
-                            >
-                                <input
-                                    type="hidden"
-                                    name="csrf_token"
-                                    value="{{ csrf_token() }}"
-                                >
-                                <input
-                                    type="hidden"
-                                    name="confirm_delete"
-                                    value="yes"
-                                >
+                            <a href="{{ url_for('country_detail', group_id=item.id) }}">
+                                查看节点
+                            </a>
+                        </td>
+                        <td>
+                            <form method="POST"
+                                  action="{{ url_for('web_delete_country_group', group_id=item.id) }}"
+                                  onsubmit="return confirm('确定删除 {{ item.name }} ({{ item.country_code }})？分类下的节点会保留并恢复为未分类，但当前选择记录和代理入口记录会删除。');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="confirm_delete" value="yes">
                                 <button class="danger" type="submit">删除分类</button>
                             </form>
                         </td>
                     </tr>
-                    {% else %}
-                    <tr>
-                        <td colspan="4" class="empty">尚未创建国家分类</td>
-                    </tr>
-                    {% endfor %}
+                {% else %}
+                    <tr><td colspan="7" class="empty">尚未创建国家分类</td></tr>
+                {% endfor %}
                 </tbody>
             </table>
         </div>
+    </section>
     </section>
 
     <section class="section">
