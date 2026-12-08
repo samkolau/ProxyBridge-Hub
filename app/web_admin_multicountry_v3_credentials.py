@@ -1028,7 +1028,12 @@ def failed_nodes_page(status):
             """
             SELECT n.id, n.name, n.protocol, n.server, n.server_port,
                    n.exit_ip, n.country_code, n.country_name, n.checked_at,
-                   n.enabled, g.name AS group_name, g.country_code AS group_code
+                   n.enabled,
+                   EXISTS (
+                       SELECT 1 FROM country_selections cs
+                       WHERE cs.node_id=n.id
+                   ) AS is_selected,
+                   g.name AS group_name, g.country_code AS group_code
             FROM nodes n
             LEFT JOIN country_groups g ON g.id=n.group_id
             WHERE n.status=?
@@ -3155,14 +3160,14 @@ FAILED_NODES_HTML = """
                         <td>{{ item.group_name or '未分类' }}{% if item.group_code %} ({{ item.group_code }}){% endif %}</td>
                         <td>{{ item.checked_at or '-' }}</td>
                         <td>
-                            {% if item.id in [] %}
-                            {% endif %}
-                            {% if item.id %}
-                            <form method="POST" action="{{ url_for('delete_status_node', status=status, node_id=item.id) }}"
-                                  onsubmit="return confirm('确定永久删除节点 #{{ item.id }}？此操作无法撤销。');">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <button type="submit" class="danger">永久删除</button>
-                            </form>
+                            {% if item.is_selected %}
+                                <span class="status warn">当前出口，受保护</span>
+                            {% else %}
+                                <form method="POST" action="{{ url_for('delete_status_node', status=status, node_id=item.id) }}"
+                                      onsubmit="return confirm('确定永久删除节点 #{{ item.id }}？此操作无法撤销。');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="danger">永久删除</button>
+                                </form>
                             {% endif %}
                         </td>
                     </tr>
