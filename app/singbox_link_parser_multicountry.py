@@ -880,7 +880,7 @@ def check_pending_nodes(args):
     success_count = 0
     failed_count = 0
     for index, node_id in enumerate(node_ids, 1):
-        print(f"\\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
+        print(f"\n===== [{index}/{len(node_ids)}] 节点 #{node_id} =====", flush=True)
         result = check_one_node(argparse.Namespace(
             db=args.db,
             geoip=args.geoip,
@@ -893,7 +893,7 @@ def check_pending_nodes(args):
         else:
             failed_count += 1
 
-    print("\\n批量重新检测完成：")
+    print("\n批量重新检测完成：")
     print(f"成功：{success_count} 条")
     print(f"未成功：{failed_count} 条（记录保留，可再次检测）")
     return 0
