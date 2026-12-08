@@ -4,6 +4,7 @@ set -Eeuo pipefail
 PREFIX="/opt/multicountry-proxy"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="/usr/local/sbin/multicountry-set-proxy-access"
+GATEWAY_HELPER="/usr/local/sbin/multicountry-manage-country-gateway"
 STATE_DIR="/var/lib/multicountry-proxy"
 MODE_FILE="$STATE_DIR/access-mode.json"
 SUDOERS_FILE="/etc/sudoers.d/multicountry-proxy-access"
@@ -32,7 +33,7 @@ if [[ -d "$PREFIX" ]]; then
   PREFIX_EXISTED=1
   tar -czf "$BACKUP_DIR/prefix.tar.gz" -C /opt multicountry-proxy
 fi
-for file in /etc/systemd/system/proxy-admin.service /etc/systemd/system/multicountry-singbox.service /etc/systemd/system/multicountry-account-gateway.service "$SUDOERS_FILE" "$APACHE_SITE" "$HELPER" "$MODE_FILE" "$TLS_CERT" "$TLS_KEY"; do
+for file in /etc/systemd/system/proxy-admin.service /etc/systemd/system/multicountry-singbox.service /etc/systemd/system/multicountry-account-gateway.service /etc/systemd/system/multicountry-gateway@.service /etc/systemd/system/multicountry-gateway.target "$SUDOERS_FILE" "$APACHE_SITE" "$HELPER" "$MODE_FILE" "$TLS_CERT" "$TLS_KEY" "$GATEWAY_HELPER"; do
   if [[ -f "$file" ]]; then
     mkdir -p "$BACKUP_DIR$(dirname "$file")"
     cp -a "$file" "$BACKUP_DIR$file"
@@ -167,7 +168,7 @@ if ! id multicountry >/dev/null 2>&1; then
 fi
 install -d -o root -g multicountry -m 0750 "$PREFIX"
 install -d -o root -g multicountry -m 0750 "$STATE_DIR"
-install -d -o multicountry -g multicountry -m 0750 "$PREFIX/app" "$PREFIX/data" "$PREFIX/data/tmp" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin"
+install -d -o multicountry -g multicountry -m 0750 "$PREFIX/app" "$PREFIX/data" "$PREFIX/data/tmp" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin" "$PREFIX/config/gateways"
 cp -a "$ROOT/app/." "$PREFIX/app/"
 install -m 0644 "$ROOT/requirements.txt" "$PREFIX/requirements.txt"
 if [[ ! -e "$PREFIX/data/nodes.txt" ]]; then install -o multicountry -g multicountry -m 0600 "$ROOT/data/nodes.txt.example" "$PREFIX/data/nodes.txt"; fi
@@ -191,6 +192,7 @@ MULTICOUNTRY_DATA_DIR="$PREFIX/data" MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" MU
 install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"
 cat > "$SUDOERS_FILE" <<EOF
 multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
+multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER sync-country [A-Z][A-Z]
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
@@ -198,6 +200,9 @@ visudo -cf "$SUDOERS_FILE" >/dev/null
 install -m 0644 "$ROOT/systemd/proxy-admin.service" /etc/systemd/system/proxy-admin.service
 install -m 0644 "$ROOT/systemd/singbox.service" /etc/systemd/system/multicountry-singbox.service
 install -m 0644 "$ROOT/systemd/account-gateway.service" /etc/systemd/system/multicountry-account-gateway.service
+install -m 0644 "$ROOT/systemd/multicountry-gateway@.service" /etc/systemd/system/multicountry-gateway@.service
+install -m 0644 "$ROOT/systemd/multicountry-gateway.target" /etc/systemd/system/multicountry-gateway.target
+install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"
 chown -R multicountry:multicountry "$PREFIX/app" "$PREFIX/data" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs" "$PREFIX/bin"
 chmod 0750 "$PREFIX/secrets"
 chown root:root "$HELPER"
