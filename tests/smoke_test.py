@@ -286,6 +286,7 @@ def main():
         print("PASS: gateway process starts and binds both local test ports")
 
         # Pure-function tests for the new per-country gateway controller.
+        manager_path = ROOT / "bin" / "manage_country_gateway.py"
         manager_source = manager_path.read_text(encoding="utf-8")
         gateway_unit_source = (ROOT / "systemd" / "multicountry-gateway@.service").read_text(encoding="utf-8")
         installer_source = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -297,7 +298,6 @@ def main():
         assert "runuser -u multicountry -- env" in installer_source
         assert 'install -d -o root -g multicountry -m 0750 "$PREFIX/bin"' in installer_source
         assert "chown -R multicountry:multicountry \\\n  \"$PREFIX/app\" \"$PREFIX/data\" \"$PREFIX/config\" \"$PREFIX/secrets\" \"$PREFIX/logs\"" in installer_source
-        manager_path = ROOT / "bin" / "manage_country_gateway.py"
         manager_spec = importlib.util.spec_from_file_location("country_gateway_manager", manager_path)
         manager = importlib.util.module_from_spec(manager_spec)
         manager_spec.loader.exec_module(manager)
