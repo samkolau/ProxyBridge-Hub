@@ -266,6 +266,28 @@ def main():
         )
         assert country_cfg["endpoints"] == []
         assert set(country_cfg["upstreams"]) == {"JP"}
+        dual_country_cfg = manager.build_country_config(
+            "JP",
+            {"upstreams": {"JP": {"host": "127.0.0.1", "port": 24002, "username": "u", "password": "p"}}},
+            [{
+                "country_code": "JP", "protocol": "socks5",
+                "internal_enabled": 1, "internal_port": 51003,
+                "external_enabled": 1, "external_port": 57003,
+            }],
+            "internal",
+        )
+        assert {ep["access_mode"] for ep in dual_country_cfg["endpoints"]} == {"internal", "public"}
+        assert {ep["listen_host"] for ep in dual_country_cfg["endpoints"]} == {"172.17.0.1", "0.0.0.0"}
+        try:
+            manager.validate_endpoint_conflicts([{
+                "country_code": "JP", "protocol": "socks5",
+                "internal_enabled": 1, "internal_port": 51003,
+                "external_enabled": 1, "external_port": 51003,
+            }])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("internal/public wildcard port collision was not detected")
         try:
             manager.validate_endpoint_conflicts([
                 {"country_code": "JP", "protocol": "socks5", "enabled": 1, "listen_port": 23000},
