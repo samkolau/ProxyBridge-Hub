@@ -337,12 +337,12 @@ def sync_country(country: str) -> None:
     if legacy_active:
         raise RuntimeError(
             "检测到旧版全国家网关 multicountry-account-gateway.service 仍在运行。"
-            "请先安排停机窗口执行 systemctl disable --now multicountry-account-gateway.service，"
-            "再重新生成/同步国家网关配置。"
+            "请先安排停机窗口执行旧版服务迁移，再同步国家网关配置。"
         )
     if not AGGREGATE_CONFIG.is_file():
-        print(f"{code} 入口数据库已更新；尚未生成全国家代理配置，暂不启动或重启网关。")
+        print(f"{code} 尚未生成全国家代理配置；仅保存入口数据库，不启动网关。")
         return
+
     aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
     rows = load_endpoint_rows()
     mode = load_mode()
@@ -353,46 +353,51 @@ def sync_country(country: str) -> None:
     path = GATEWAY_DIR / f"{code}.json"
     previous_bytes = path.read_bytes() if path.exists() else None
     previous = json.loads(previous_bytes.decode("utf-8")) if previous_bytes else None
+    previous_endpoints = (previous or {}).get("endpoints", [])
     endpoints = updated["endpoints"]
     new_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     service = f"{SERVICE_PREFIX}{code}.service"
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
-    singbox_active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+    singbox_active = run_systemctl(
+        "is-active", "--quiet", "multicountry-singbox.service"
+    ).returncode == 0
+
+    def checked(*args: str, fallback: str) -> None:
+        result = run_systemctl(*args)
+        if result.returncode:
+            detail = (result.stderr or result.stdout or fallback).strip()
+            raise RuntimeError(detail)
 
     if previous_bytes == new_bytes:
         if not endpoints:
             if was_active:
-                run_systemctl("stop", service)
+                checked("stop", service, fallback=f"{code} 网关停止失败")
             if was_enabled:
-                run_systemctl("disable", service)
+                checked("disable", service, fallback=f"{code} 网关取消开机启动失败")
+            if run_systemctl("is-active", "--quiet", service).returncode == 0:
+                raise RuntimeError(f"{code} 网关执行 stop 后仍处于 active 状态")
         elif singbox_active and not was_active:
             if not was_enabled:
-                enabled = run_systemctl("enable", service)
-                if enabled.returncode:
-                    raise RuntimeError((enabled.stderr or enabled.stdout or "启用国家网关失败").strip())
-            started = run_systemctl("start", service)
-            if started.returncode or run_systemctl("is-active", "--quiet", service).returncode:
-                raise RuntimeError((started.stderr or started.stdout or "启动国家网关失败").strip())
-        print(f"{code} 配置没有变化；已检查该国网关运行状态。")
+                checked("enable", service, fallback=f"{code} 网关启用失败")
+            checked("start", service, fallback=f"{code} 网关启动失败")
+            verify_country_listeners(code, endpoints)
+        elif was_active:
+            verify_country_listeners(code, endpoints)
+        print(f"{code} 配置没有变化；该国网关状态检查通过。")
         return
 
     probe_new_ports(endpoints, previous if was_active else None)
-    started_by_us = False
-    enabled_by_us = False
-
     try:
         atomic_json(path, updated)
         if not endpoints:
             if was_active:
-                result = run_systemctl("stop", service)
-                if result.returncode:
-                    raise RuntimeError((result.stderr or result.stdout or "停止国家网关失败").strip())
+                checked("stop", service, fallback=f"{code} 网关停止失败")
             if was_enabled:
-                result = run_systemctl("disable", service)
-                if result.returncode:
-                    raise RuntimeError((result.stderr or result.stdout or "禁用国家网关失败").strip())
-            print(f"{code} 当前没有启用的外部入口；该国网关已停止并按需取消开机启动。")
+                checked("disable", service, fallback=f"{code} 网关取消开机启动失败")
+            if run_systemctl("is-active", "--quiet", service).returncode == 0:
+                raise RuntimeError(f"{code} 网关执行 stop 后仍处于 active 状态")
+            print(f"{code} 没有启用的外部入口；该国网关已停止。")
             return
 
         if not was_active and not singbox_active:
@@ -400,45 +405,69 @@ def sync_country(country: str) -> None:
             return
 
         if was_active:
-            result = run_systemctl("restart", service)
+            checked("restart", service, fallback=f"{code} 网关重启失败")
         else:
             if not was_enabled:
-                result = run_systemctl("enable", service)
-                if result.returncode:
-                    raise RuntimeError((result.stderr or result.stdout or "启用国家网关失败").strip())
-                enabled_by_us = True
-            result = run_systemctl("start", service)
-            started_by_us = result.returncode == 0
+                checked("enable", service, fallback=f"{code} 网关启用失败")
+            checked("start", service, fallback=f"{code} 网关启动失败")
+        verify_country_listeners(code, endpoints)
+        print(f"{code} 国家网关已按新入口配置更新，监听检查通过。")
+    except Exception as apply_error:
+        rollback_errors = []
+        try:
+            if previous_bytes is None:
+                path.unlink(missing_ok=True)
+                if path.exists():
+                    raise RuntimeError("新建的国家配置文件未能删除")
+            else:
+                atomic_json(path, previous)
+                if path.read_bytes() != previous_bytes:
+                    raise RuntimeError("恢复后的国家配置文件内容校验不一致")
+        except Exception as exc:
+            rollback_errors.append(f"国家配置回滚失败：{exc}")
 
-        if result.returncode or run_systemctl("is-active", "--quiet", service).returncode != 0:
-            detail = (result.stderr or result.stdout or "国家网关启动/重启失败").strip()
-            raise RuntimeError(detail)
-        print(f"{code} 国家网关已按新入口配置更新。")
-    except Exception:
-        if previous_bytes is None:
-            path.unlink(missing_ok=True)
-        else:
-            fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.rollback.", dir=str(path.parent))
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(previous_bytes)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.chmod(temp_name, 0o640)
-                os.chown(temp_name, -1, grp.getgrnam("multicountry").gr_gid)
-                os.replace(temp_name, path)
-            finally:
-                try:
-                    os.unlink(temp_name)
-                except FileNotFoundError:
-                    pass
-        if was_active:
-            run_systemctl("restart", service)
-        elif started_by_us:
-            run_systemctl("stop", service)
-        if enabled_by_us:
-            run_systemctl("disable", service)
-        raise
+        try:
+            currently_active = run_systemctl(
+                "is-active", "--quiet", service
+            ).returncode == 0
+            currently_enabled = run_systemctl(
+                "is-enabled", "--quiet", service
+            ).returncode == 0
+            if was_active:
+                if currently_active:
+                    checked("restart", service, fallback=f"{code} 旧配置网关重启失败")
+                else:
+                    checked("start", service, fallback=f"{code} 旧配置网关恢复启动失败")
+                if previous_endpoints:
+                    verify_country_listeners(code, previous_endpoints)
+            else:
+                if currently_active:
+                    checked("stop", service, fallback=f"{code} 回滚时停止新网关失败")
+                if was_enabled and not currently_enabled:
+                    checked("enable", service, fallback=f"{code} 恢复开机启动状态失败")
+                elif not was_enabled and currently_enabled:
+                    checked("disable", service, fallback=f"{code} 恢复禁用状态失败")
+            final_active = run_systemctl(
+                "is-active", "--quiet", service
+            ).returncode == 0
+            final_enabled = run_systemctl(
+                "is-enabled", "--quiet", service
+            ).returncode == 0
+            if final_active != was_active:
+                raise RuntimeError("网关 active 状态与变更前不一致")
+            if final_enabled != was_enabled:
+                raise RuntimeError("网关 enabled 状态与变更前不一致")
+        except Exception as exc:
+            rollback_errors.append(f"国家网关服务回滚失败：{exc}")
+
+        if rollback_errors:
+            raise RuntimeError(
+                f"{code} 网关应用失败：{apply_error}；回滚未能完全确认："
+                + "；".join(rollback_errors)
+            ) from apply_error
+        raise RuntimeError(
+            f"{code} 网关应用失败；国家配置和服务状态已恢复：{apply_error}"
+        ) from apply_error
 
 
 def sync_all() -> None:
