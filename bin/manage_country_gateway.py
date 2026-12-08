@@ -208,6 +208,11 @@ def sync_country(country: str) -> None:
             print(f"{code} 当前没有启用的外部入口；该国网关已停止并按需取消开机启动。")
             return
 
+        singbox_active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+        if not was_active and not singbox_active:
+            print(f"{code} 配置已更新；共享 sing-box 尚未运行，国家网关保持停止状态。")
+            return
+
         if was_active:
             result = run_systemctl("restart", service)
         else:
