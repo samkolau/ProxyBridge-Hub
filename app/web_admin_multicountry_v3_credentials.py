@@ -73,10 +73,12 @@ PORT = 5000
 
 app = Flask(__name__)
 
-# Apache 将 /admin/ 映射到 Flask 根路由，并通过可信的 X-Forwarded-Prefix
-# 告诉 Flask 外部挂载路径。仅信任本机 Apache 反代传入的头部。
-from werkzeug.middleware.proxy_fix import ProxyFix
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1, x_prefix=1)
+# 只有安装器明确配置了受信任的本机反向代理时才信任转发头。
+# 公网 HTTP 直连和 SSH/本机模式不能信任客户端自行伪造的 X-Forwarded-*。
+_trust_proxy_headers = os.environ.get("MULTICOUNTRY_TRUST_PROXY_HEADERS", "0").strip().lower() in ("1", "true", "yes", "on")
+if _trust_proxy_headers:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)
 
 # 首次启动时建立空白数据库；不会导入任何节点或创建默认账号。
 from initialize_database import initialize_nodes_db, initialize_account_db
