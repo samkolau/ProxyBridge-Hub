@@ -155,5 +155,24 @@ class NodeAutoGroupingTests(unittest.TestCase):
         self.assertIn('request.form.get("return_to") == "add_nodes"', self.app_source)
 
 
+class CountryGroupingDashboardLayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+
+    def test_country_distribution_and_management_share_one_section(self):
+        self.assertEqual(self.app_source.count('<h2>国家分类管理与节点分布</h2>'), 1)
+        self.assertNotIn('<h2>国家分类与节点分布</h2>', self.app_source)
+        self.assertNotIn('<h2>国家分类管理</h2>', self.app_source)
+
+    def test_merged_country_table_keeps_distribution_details_and_delete_action(self):
+        self.assertIn("<th>节点总数</th>", self.app_source)
+        self.assertIn("<th>可用节点</th>", self.app_source)
+        self.assertIn("<th>当前选择节点</th>", self.app_source)
+        self.assertIn("url_for('web_delete_country_group', group_id=item.id)", self.app_source)
+        self.assertIn("批量创建国家分类并归类成功节点", self.app_source)
+        self.assertIn("id=\"add-country-form\"", self.app_source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
