@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Transactional setup for the Web admin's four independent access modes.
+
+The helper only creates its own uniquely named configuration files. Existing
+Apache/Nginx/Caddy site files are never overwritten. ACME uses HTTP-01 on port
+80 for Apache/Nginx; Caddy manages its own ACME lifecycle.
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+STATE = Path("/var/lib/multicountry-proxy")
+ACME_ROOT = STATE / "acme-webroot"
+RESULT_KEYS = ("mode", "bind", "https", "trust_proxy", "public_url",
+               "proxy_server", "proxy_port", "host", "email", "cert", "key")
+
+
+def run(args, check=True):
+    return subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, check=check)
+
+
+def ask(prompt, default=""):
+    suffix = " [{}]".format(default) if default else ""
+    value = input(prompt + suffix + ": ").strip()
+    return value or default
+
+
+def valid_host(value, want_ip):
+    try:
+        address = ipaddress.ip_address(value)
+        return str(address) if want_ip else None
+    except ValueError:
+        if want_ip:
+            return None
+    value = value.rstrip(".").lower()
+    if len(value) > 253 or not value or any(
+        not part or len(part) > 63 or part.startswith("-") or part.endswith("-")
+        or not all(ch.isalnum() or ch == "-" for ch in part)
+        for part in value.split(".")
+    ):
+        return None
+    return value
+
+
+def certificate_matches(cert, key, host, is_ip):
+    if not cert.is_file() or not key.is_file():
+        return False
+    try:
+        dates = run(["openssl", "x509", "-in", str(cert), "-noout", "-checkend", "86400"], check=False)
+        if dates.returncode:
+            return False
+        flag = "-checkip" if is_ip else "-checkhost"
+        match = run(["openssl", "x509", "-in", str(cert), "-noout", flag, host], check=False)
+        if match.returncode:
+            return False
+        cert_pub = run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"]).stdout
+        key_pub = run(["openssl", "pkey", "-in", str(key), "-pubout"]).stdout
+        return cert_pub.strip() == key_pub.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def find_existing_certificate(host, is_ip):
+    roots = [Path("/etc/letsencrypt/live")]
+    candidates = []
+    for root in roots:
+        if root.is_dir():
+            candidates.extend(root.glob("*/fullchain.pem"))
+    for cert in candidates:
+        key = cert.with_name("privkey.pem")
+        if certificate_matches(cert, key, host, is_ip):
+            return cert, key
+    return None
+
+
+def ensure_acme_webroot():
+    challenge = ACME_ROOT / ".well-known" / "acme-challenge"
+    challenge.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE, 0o750)
+    os.chmod(ACME_ROOT, 0o755)
+    return ACME_ROOT
+
+
+def detect_servers():
+    found = []
+    checks = [
+        ("apache", "apache2", "/etc/apache2"),
+        ("nginx", "nginx", "/etc/nginx"),
+        ("caddy", "caddy", "/etc/caddy"),
+    ]
+    for name, binary, config in checks:
+        if shutil.which(binary) and Path(config).is_dir():
+            active = run(["systemctl", "is-active", binary], check=False).stdout.strip()
+            found.append((name, active == "active"))
+    return found
+
+
+def write_new(path, content):
+    path = Path(path)
+    if path.exists() or path.is_symlink():
+        raise RuntimeError("拒绝覆盖已有配置文件：{}".format(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, 0o644)
+    return path
+
+
+def apache_setup(host, port, cert, key, webroot):
+    conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
+    if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
+        raise RuntimeError("Apache 缺少 a2enmod/a2enconf，无法安全配置。")
+    content = """# Managed by Multi-country Proxy Manager. Do not edit by hand.
+Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
+<Directory "{webroot}/.well-known/acme-challenge/">
+    Options None
+    AllowOverride None
+    Require all granted
+</Directory>
+""".format(webroot=webroot)
+    if port != 443:
+        content += "Listen {}\\n".format(port)
+    content += """
+<VirtualHost *:{port}>
+    ServerName {host}
+    SSLEngine on
+    SSLCertificateFile "{cert}"
+    SSLCertificateKeyFile "{key}"
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass / http://127.0.0.1:{backend}/
+    ProxyPassReverse / http://127.0.0.1:{backend}/
+</VirtualHost>
+""".format(port=port, host=host, cert=cert, key=key, backend=ADMIN_PORT)
+    write_new(conf, content)
+    for module in ("ssl", "proxy", "proxy_http", "headers"):
+        result = run(["a2enmod", module], check=False)
+        if result.returncode:
+            raise RuntimeError("启用 Apache 模块 {} 失败：{}".format(module, result.stdout))
+    result = run(["a2enconf", "multicountry-proxy-admin"], check=False)
+    if result.returncode:
+        raise RuntimeError("启用 Apache 管理后台配置失败：{}".format(result.stdout))
+    test = run(["apache2ctl", "configtest"], check=False)
+    if test.returncode:
+        raise RuntimeError("Apache 配置检查失败：{}".format(test.stdout))
+    run(["systemctl", "reload", "apache2"])
+    return conf
+
+
+def nginx_setup(host, port, cert, key, webroot):
+    conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin.conf")
+    content = """# Managed by Multi-country Proxy Manager. Do not edit by hand.
+server {{
+    listen 80;
+    server_name {host};
+    location ^~ /.well-known/acme-challenge/ {{
+        root {webroot};
+        default_type text/plain;
+        try_files $uri =404;
+    }}
+}}
+server {{
+    listen {port} ssl;
+    server_name {host};
+    ssl_certificate {cert};
+    ssl_certificate_key {key};
+    location / {{
+        proxy_pass http://127.0.0.1:{backend};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }}
+}}
+""".format(host=host, port=port, cert=cert, key=key, backend=ADMIN_PORT, webroot=webroot)
+    write_new(conf, content)
+    test = run(["nginx", "-t"], check=False)
+    if test.returncode:
+        raise RuntimeError("Nginx 配置检查失败：{}".format(test.stdout))
+    run(["systemctl", "reload", "nginx"])
+    return conf
+
+
+def caddy_setup(host, port, email, cert_pair):
+    main = Path("/etc/caddy/Caddyfile")
+    include_dir = Path("/etc/caddy/sites-enabled")
+    conf = include_dir / "multicountry-proxy-admin.caddy"
+    if not main.is_file():
+        raise RuntimeError("没有找到现有 /etc/caddy/Caddyfile；拒绝猜测 Caddy 主配置。")
+    existing = main.read_text(encoding="utf-8")
+    import_line = "import sites-enabled/*.caddy"
+    if import_line not in existing:
+        backup = main.with_name("Caddyfile.multicountry-proxy-admin.bak")
+        if backup.exists():
+            raise RuntimeError("Caddyfile 备份文件已存在，拒绝覆盖：{}".format(backup))
+        shutil.copy2(main, backup)
+        main.write_text(existing.rstrip() + "\n\n" + import_line + "\n", encoding="utf-8")
+    include_dir.mkdir(parents=True, exist_ok=True)
+    if cert_pair:
+        tls = "tls {} {}".format(cert_pair[0], cert_pair[1])
+    else:
+        tls = "tls {}".format(email)
+    address = host if port == 443 else "{}:{}".format(host, port)
+    body = """# Managed by Multi-country Proxy Manager.
+{address} {{
+    {tls}
+    reverse_proxy 127.0.0.1:{backend}
+}}
+""".format(address=address, tls=tls, backend=ADMIN_PORT)
+    write_new(conf, body)
+    test = run(["caddy", "validate", "--config", str(main)], check=False)
+    if test.returncode:
+        raise RuntimeError("Caddy 配置检查失败：{}".format(test.stdout))
+    run(["systemctl", "reload", "caddy"])
+    return conf
+
+
+def request_cert(host, email, is_ip, webroot):
+    if not shutil.which("certbot"):
+        raise RuntimeError("未检测到 Certbot。请先安装 Certbot，再重新运行安装器；不会自动停止现有 Web 服务。")
+    version = run(["certbot", "--version"], check=False).stdout
+    if is_ip:
+        import re
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
+        if not found or tuple(map(int, found.groups())) < (5, 4, 0):
+            raise RuntimeError("IP 证书需要 Certbot 5.4.0 或更新版本（支持 webroot + --ip-address）。当前版本：{}".format(version.strip()))
+        args = ["certbot", "certonly", "--non-interactive", "--agree-tos",
+                "--email", email, "--webroot", "-w", str(webroot),
+                "--preferred-profile", "shortlived", "--ip-address", host]
+    else:
+        args = ["certbot", "certonly", "--non-interactive", "--agree-tos",
+                "--email", email, "--webroot", "-w", str(webroot), "-d", host]
+    result = run(args, check=False)
+    if result.returncode:
+        raise RuntimeError("证书自动申请失败：\n{}\n请确认域名/IP 指向本机，公网 TCP 80 可访问，且云安全组已放行。".format(result.stdout))
+    pair = find_existing_certificate(host, is_ip)
+    if not pair:
+        raise RuntimeError("Certbot 显示申请完成，但没有找到匹配域名/IP 且私钥配对的有效证书。")
+    return pair
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--admin-port", type=int, required=True)
+    parser.add_argument("--result-file", required=True)
+    args = parser.parse_args()
+    global ADMIN_PORT
+    ADMIN_PORT = args.admin_port
+
+    print("\nWeb 管理后台访问方式：")
+    print("  1) 公网 HTTP 直连（密码认证，但登录密码和 Cookie 会以明文传输）")
+    print("  2) 域名 HTTPS 反向代理（自动检测/复用现有 Web 服务）")
+    print("  3) 公网 IP HTTPS 反向代理（需要公网可路由 IP 和有效 IP 证书）")
+    print("  4) 仅本机访问（SSH 隧道或本机浏览器）")
+    mode = ask("请选择 1-4", "4")
+    if mode not in {"1", "2", "3", "4"}:
+        raise RuntimeError("访问方式输入无效。")
+
+    result = {"mode": mode, "bind": "127.0.0.1", "https": "0",
+              "trust_proxy": "0", "public_url": "http://127.0.0.1:{}/".format(ADMIN_PORT),
+              "proxy_server": "", "proxy_port": "", "host": "", "email": "",
+              "cert": "", "key": ""}
+    if mode == "1":
+        print("\n严重安全提示：公网 HTTP 不加密。管理员密码、会话 Cookie 和后台数据")
+        print("可能被链路上的网络运营者或攻击者窃听、篡改。仅建议临时或可信网络使用。")
+        confirm = ask("如仍要启用公网 HTTP，请输入 YES", "")
+        if confirm != "YES":
+            raise RuntimeError("未确认明文 HTTP 风险，安装已取消。")
+        result["bind"] = "0.0.0.0"
+        host = ask("用于访问后台的公网 IP 或域名（仅用于显示 URL，可留空）", "")
+        result["public_url"] = "http://{}:{}/".format(host, ADMIN_PORT) if host else "http://<VPS-IP>:{}".format(ADMIN_PORT)
+    elif mode in {"2", "3"}:
+        is_ip = mode == "3"
+        host = valid_host(ask("请输入要用于 HTTPS 访问的公网 IP" if is_ip else "请输入已解析到本 VPS 的域名", ""), is_ip)
+        if not host:
+            raise RuntimeError("输入的 IP/域名格式无效。")
+        email = ask("证书通知邮箱（证书到期、自动续期失败或安全问题时接收提醒；填写能联系到域名/IP 所有者的有效邮箱，不是后台登录账号）", "")
+        if "@" not in email or email.startswith("@") or email.endswith("@"):
+            raise RuntimeError("请填写有效的联系邮箱。")
+        port_text = ask("HTTPS 对外监听端口（默认 443；可自定义）", "443")
+        if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+            raise RuntimeError("HTTPS 端口必须是 1-65535 的整数。")
+        port = int(port_text)
+        servers = detect_servers()
+        active = [name for name, is_active in servers if is_active]
+        installed = [name for name, _ in servers]
+        if installed:
+            print("检测到 Web 服务：" + "、".join("{}{}".format(n, "（运行中）" if n in active else "（已安装）") for n in installed))
+        default_server = active[0] if active else (installed[0] if installed else "caddy")
+        server = ask("选择反向代理：1 Apache / 2 Nginx / 3 Caddy", {"apache":"1","nginx":"2","caddy":"3"}.get(default_server, "3"))
+        server = {"1":"apache", "2":"nginx", "3":"caddy"}.get(server)
+        if not server:
+            raise RuntimeError("反向代理选择无效。")
+        if server not in installed:
+            if server != "caddy":
+                raise RuntimeError("所选 {} 未安装。为避免擅自安装或改变系统 Web 服务，请先安装后重试。".format(server))
+            raise RuntimeError("Caddy 尚未安装。请先安装 Caddy 后重新运行安装器；不会擅自添加软件源或更改系统服务。")
+        if port != 443:
+            with socket.socket() as sock:
+                try:
+                    sock.bind(("0.0.0.0", port))
+                except OSError as exc:
+                    raise RuntimeError("HTTPS 端口 {} 已被占用或无法绑定：{}".format(port, exc))
+        pair = find_existing_certificate(host, is_ip)
+        if server == "caddy":
+            # Caddy's native ACME client renews certificates automatically.
+            if pair:
+                cert, key = pair
+            else:
+                cert, key = "", ""
+        else:
+            webroot = ensure_acme_webroot()
+            # Add a dedicated HTTP-01 challenge route before asking the CA.
+            if server == "apache":
+                challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
+                if challenge_conf.exists():
+                    raise RuntimeError("Apache ACME 配置已存在，拒绝覆盖。")
+                write_new(challenge_conf, """Alias /.well-known/acme-challenge/ "{}/.well-known/acme-challenge/"\n<Directory "{}/.well-known/acme-challenge/">\n    Options None\n    AllowOverride None\n    Require all granted\n</Directory>\n""".format(webroot, webroot))
+                run(["a2enconf", "multicountry-proxy-admin-acme"])
+                check = run(["apache2ctl", "configtest"], check=False)
+                if check.returncode:
+                    raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
+                run(["systemctl", "reload", "apache2"])
+            else:
+                challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
+                write_new(challenge_conf, """server {{\n    listen 80;\n    server_name {host};\n    location ^~ /.well-known/acme-challenge/ {{\n        root {root};\n        default_type text/plain;\n        try_files $uri =404;\n    }}\n}}\n""".format(host=host, root=webroot))
+                check = run(["nginx", "-t"], check=False)
+                if check.returncode:
+                    raise RuntimeError("Nginx ACME challenge 配置检查失败：{}".format(check.stdout))
+                run(["systemctl", "reload", "nginx"])
+            if not pair:
+                pair = request_cert(host, email, is_ip, webroot)
+            cert, key = map(str, pair)
+            # Persist a deploy hook so every successful renewal reloads only the selected proxy.
+            hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
+            if hook.exists():
+                raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
+            service = "apache2" if server == "apache" else "nginx"
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text("#!/bin/sh\nset -eu\nsystemctl reload {}\n".format(service), encoding="utf-8")
+            os.chmod(hook, 0o755)
+            run(["systemctl", "enable", "--now", "certbot.timer"], check=False)
+        if server == "apache":
+            config = apache_setup(host, port, cert, key, ACME_ROOT)
+        elif server == "nginx":
+            config = nginx_setup(host, port, cert, key, ACME_ROOT)
+        else:
+            config = caddy_setup(host, port, email, pair)
+        result.update({"bind":"127.0.0.1", "https":"1", "trust_proxy":"1",
+                       "public_url":"https://{}{}{}".format(host, "" if port == 443 else ":" + str(port), "/"),
+                       "proxy_server":server, "proxy_port":str(port), "host":host,
+                       "email":email, "cert":str(cert), "key":str(key)})
+    payload = {key: result[key] for key in RESULT_KEYS}
+    target = Path(args.result_file)
+    target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.chmod(target, 0o600)
+    print("\n管理后台访问模式配置完成：{}".format(result["public_url"]))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print("管理后台访问配置失败：{}".format(exc), file=sys.stderr)
+        raise SystemExit(1)
