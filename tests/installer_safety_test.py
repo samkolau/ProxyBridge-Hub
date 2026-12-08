@@ -20,10 +20,25 @@ class InstallerSafetyTests(unittest.TestCase):
     def test_venv_and_decimal_port_preflight_happen_before_install_changes(self):
         self.assertIn('python3 -m venv "$VENV_PREFLIGHT_DIR/check"', self.source)
         self.assertIn('PROXY_START_PORT=$((10#$PROXY_START_PORT))', self.source)
+        self.assertIn('ADMIN_PORT=$((10#$ADMIN_PORT))', self.source)
+        self.assertIn('"$ADMIN_PORT")', self.source)
+        self.assertIn('sed "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
+        self.assertIn('"$ADMIN_PORT"\n', self.source)
         self.assertLess(
             self.source.index('python3 -m venv "$VENV_PREFLIGHT_DIR/check"'),
             self.source.index('trap rollback ERR INT TERM'),
         )
+
+    def test_admin_port_is_configurable_and_loopback_only(self):
+        service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("__ADMIN_PORT__", service)
+        self.assertNotIn("127.0.0.1:5000", service)
+        self.assertIn("默认值：50100", self.source)
+        self.assertIn("sock.bind((" + '"127.0.0.1", admin_port' + "))", self.source)
+        self.assertIn("不能与代理入口端口范围重叠", self.source)
+        self.assertIn("installation-selected-admin-port", readme)
+        self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
 
     def test_failure_and_signals_enter_rollback(self):
         self.assertIn("trap rollback ERR INT TERM", self.source)
