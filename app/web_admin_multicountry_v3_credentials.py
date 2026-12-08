@@ -3828,12 +3828,12 @@ COUNTRY_HTML = """
         </div>
         <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
             <div id="proxy-connection-examples" data-api="{{ proxy_examples_api }}" style="padding:14px 16px;margin-bottom:16px;border:1px solid var(--border,#d0d5dd);border-radius:9px;background:var(--soft,#f8fafc);">
-                <h3 style="margin:0 0 8px;">连接地址示例 <span id="proxy-example-mode" class="status">{{ '仅内部使用' if access_mode == 'internal' else '允许外部访问' }}</span></h3>
+                <h3 style="margin:0 0 8px;">连接地址示例 <span id="proxy-example-mode" class="status">内外入口（独立开关）</span></h3>
                 <p id="proxy-example-description" class="management-note">{{ proxy_examples.description }}</p>
                 <div id="proxy-example-list">
                     {% for item in proxy_examples.examples %}
                     <div style="margin:8px 0;">
-                        <strong>{{ item.protocol|upper }}</strong>
+                        <strong>{{ item.label }} {{ item.protocol|upper }}</strong>
                         {% if item.uri %}
                         <code style="display:block;overflow-wrap:anywhere;margin-top:4px;">{{ item.uri }}</code>
                         {% else %}
@@ -3899,9 +3899,9 @@ COUNTRY_HTML = """
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const data = await response.json();
       description.textContent = data.description || '';
-      modeLabel.textContent = data.mode === 'public' ? '允许外部访问' : '仅内部使用';
+      modeLabel.textContent = '内外入口（独立开关）';
       list.innerHTML = (data.examples || []).length
-        ? data.examples.map(item => '<div style="margin:8px 0"><strong>' + esc(item.protocol.toUpperCase()) + '</strong><code style="display:block;overflow-wrap:anywhere;margin-top:4px">' + esc(item.uri || '尚未设置公网连接地址') + '</code></div>').join('')
+        ? data.examples.map(item => '<div style="margin:8px 0"><strong>' + esc(item.label || (item.access_mode === 'public' ? '外部' : '内部')) + ' ' + esc(item.protocol.toUpperCase()) + '</strong><code style="display:block;overflow-wrap:anywhere;margin-top:4px">' + esc(item.uri || '尚未设置公网连接地址') + '</code></div>').join('')
         : '<div class="empty">当前没有已启用且配置端口的 SOCKS5 / HTTP 入口。</div>';
     } catch (error) {
       // Keep the last server-rendered content and retry on the next poll.
