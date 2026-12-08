@@ -52,18 +52,21 @@ The installer asks for a starting port (default `21001`). The nine built-in coun
 
 ## First-run workflow
 
-1. Paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links into the Web UI. The app stores them in `data/nodes.txt`, stages each upload under `data/tmp/`, and imports them into the database.
-2. New nodes are detected sequentially using sing-box, curl, and GeoLite2. Duplicate links are not re-imported or automatically re-detected.
-3. If a node was imported while sing-box or GeoLite2 was unavailable, use **批量重新检测未成功节点** on the dashboard, or the **重新检测** action on an individual unclassified node. The batch runs in the background, processes one node at a time, and preserves failed node records so they can be retried. The equivalent CLI command is `/opt/multicountry-proxy/venv/bin/python /opt/multicountry-proxy/app/singbox_link_parser_multicountry.py --db /opt/multicountry-proxy/data/nodes.db --singbox /opt/multicountry-proxy/bin/sing-box node check-pending`.
-4. Create or use country groups and manually choose one active node per country.
-4. Initialize SOCKS5 / HTTP endpoint rows. Set or adjust ports and enable the protocols you need.
-5. Select **Generate all-country proxy configs**. This writes `config/sing-box-country-entrypoints.json` and `config/gateway-endpoints.json`.
-6. Start the shared sing-box service only after reviewing the generated config:
+Follow the numbered guide on the dashboard in order:
+
+1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
+2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
+3. On the dashboard, use **批量创建国家分类并归类成功节点**. Missing country groups are created automatically, and successful nodes with a recognized country are moved into the matching group. Nodes without a recognized country remain unclassified; you can retry detection or handle them manually.
+4. Open each country detail page, choose one active node for that country, initialize SOCKS5 / HTTP endpoint rows if needed, set ports, and enable only the protocols you intend to use.
+5. Return to the dashboard and select **生成全局代理配置**. This only writes the sing-box and gateway configuration files; it does not start or restart services.
+6. Start the shared sing-box service from SSH after reviewing the generated config:
    `sudo systemctl enable --now multicountry-singbox.service`
-7. Synchronize and start only the countries that have enabled external endpoints:
+7. Synchronize and start only countries with enabled external endpoints:
    `sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all`
-   This creates/enables `multicountry-gateway@CC.service` instances only for countries with active endpoints. Countries with no enabled external endpoints keep their private sing-box upstream but have no gateway listener.
-8. Use the dashboard's **代理访问范围** section to keep all country gateways internal or deliberately enable public access. A mode change rebinds the enabled country gateway instances; it does not restart sing-box.
+   Countries with no enabled external endpoints keep their private sing-box upstream but have no client-facing gateway listener.
+8. The dashboard's **代理访问范围** setting controls whether enabled gateways listen only on the VPS/Docker network or on all interfaces. Entering a public IP/domain only creates a shareable address; it does not open a listener or firewall. Public use additionally requires public mode, enabled endpoints, and the corresponding TCP ports allowed in the cloud firewall/UFW.
+
+The Web admin systemd unit intentionally retains `NoNewPrivileges=true`. Configuration generation therefore does not call `sudo` from the Web process; privileged service start/synchronization is a separate SSH step as shown above.
 
 ## Services
 
