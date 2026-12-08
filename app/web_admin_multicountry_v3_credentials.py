@@ -483,6 +483,7 @@ def start_pending_node_check_job(all_nodes=False):
     ]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
     try:
         with log_path.open("a", encoding="utf-8") as log_file:
             process = subprocess.Popen(
@@ -614,7 +615,7 @@ def node_check_history_api():
             os.kill(pid, 0)
             # 避免 PID 被系统复用后误判为检测任务仍在运行。
             command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-            running = str(MAIN_SCRIPT) in command_line and "node" in command_line
+            running = str(MAIN_SCRIPT) in command_line and any(token in command_line for token in ("node", "import"))
         except (ValueError, ProcessLookupError, FileNotFoundError, PermissionError, OSError):
             running = False
 
