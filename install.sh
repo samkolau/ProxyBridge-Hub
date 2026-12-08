@@ -21,13 +21,14 @@ PREFIX_CREATED=0
 STATE_DIR_CREATED=0
 SYSTEMD_RELOAD_NEEDED=0
 CREATED_FILES=()
+SINGBOX_STAGE=""
 
 if [[ "$EUID" -ne 0 ]]; then
   echo "请使用 sudo 执行：sudo bash install.sh" >&2
   exit 1
 fi
 
-for command_name in python3 systemctl visudo runuser install cp mktemp rm sed curl; do
+for command_name in python3 systemctl visudo runuser install cp mktemp rm sed curl tar; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "缺少必要命令：$command_name" >&2
     exit 1
@@ -203,6 +204,7 @@ rollback() {
   set +e
 
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
+  if [[ -n "${SINGBOX_STAGE:-}" && -d "$SINGBOX_STAGE" ]]; then rm -rf -- "$SINGBOX_STAGE" || rollback_failed=1; fi
   if [[ -n "${GEOIP_STAGE:-}" && -d "$GEOIP_STAGE" ]]; then rm -rf -- "$GEOIP_STAGE" || rollback_failed=1; fi
   for file in "${CREATED_FILES[@]}"; do
     rm -f -- "$file" || rollback_failed=1
@@ -267,6 +269,67 @@ install -o multicountry -g multicountry -m 0600 "$ROOT/data/nodes.txt.example" "
 
 python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install --disable-pip-version-check -r "$PREFIX/requirements.txt"
+
+# Install the latest stable official sing-box Linux release.
+SINGBOX_STAGE="$(mktemp -d)"
+SINGBOX_ARCH=""
+case "$(uname -m)" in
+  x86_64|amd64) SINGBOX_ARCH="amd64" ;;
+  aarch64|arm64) SINGBOX_ARCH="arm64" ;;
+  armv7l|armv7) SINGBOX_ARCH="armv7" ;;
+  armv6l|armv6) SINGBOX_ARCH="armv6" ;;
+  i386|i486|i586|i686) SINGBOX_ARCH="386" ;;
+  riscv64) SINGBOX_ARCH="riscv64" ;;
+  *) echo "不支持自动安装 sing-box 的 CPU 架构：$(uname -m)" >&2; exit 1 ;;
+esac
+
+echo
+echo "正在准备 sing-box（官方最新稳定版）……"
+SINGBOX_RELEASE_JSON="$SINGBOX_STAGE/release.json"
+if ! curl --fail --location --silent --show-error --connect-timeout 10 --max-time 60 --retry 2 \
+  "https://api.github.com/repos/SagerNet/sing-box/releases/latest" -o "$SINGBOX_RELEASE_JSON"; then
+  echo "错误：无法获取 sing-box 官方最新稳定版信息。" >&2
+  exit 1
+fi
+SINGBOX_VERSION="$(python3 - "$SINGBOX_RELEASE_JSON" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    release = json.load(f)
+tag = str(release.get("tag_name", "")).strip()
+version = tag[1:] if tag.startswith("v") else tag
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
+    raise SystemExit("sing-box GitHub Release 的版本标签无效。")
+print(version)
+PY
+)"
+SINGBOX_ARCHIVE="sing-box-\${SINGBOX_VERSION}-linux-\${SINGBOX_ARCH}.tar.gz"
+SINGBOX_URL="https://github.com/SagerNet/sing-box/releases/download/v\${SINGBOX_VERSION}/\${SINGBOX_ARCHIVE}"
+if ! curl --fail --location --silent --show-error --connect-timeout 10 --max-time 180 --retry 2 \
+  "$SINGBOX_URL" -o "$SINGBOX_STAGE/$SINGBOX_ARCHIVE"; then
+  echo "错误：下载 sing-box \${SINGBOX_VERSION}（linux-\${SINGBOX_ARCH}）失败。" >&2
+  exit 1
+fi
+mkdir "$SINGBOX_STAGE/extracted"
+if ! tar -xzf "$SINGBOX_STAGE/$SINGBOX_ARCHIVE" -C "$SINGBOX_STAGE/extracted" --strip-components=1; then
+  echo "错误：sing-box 压缩包解压失败。" >&2
+  exit 1
+fi
+if [[ ! -f "$SINGBOX_STAGE/extracted/sing-box" || ! -x "$SINGBOX_STAGE/extracted/sing-box" ]]; then
+  echo "错误：官方压缩包中没有可执行的 sing-box 文件。" >&2
+  exit 1
+fi
+if ! "$SINGBOX_STAGE/extracted/sing-box" version >/dev/null 2>&1; then
+  echo "错误：下载的 sing-box 无法在当前系统执行。" >&2
+  exit 1
+fi
+install -o root -g multicountry -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"
+if ! runuser -u multicountry -- "$PREFIX/bin/sing-box" version >/dev/null 2>&1; then
+  echo "错误：multicountry 用户无法执行已安装的 sing-box。" >&2
+  exit 1
+fi
+rm -rf -- "$SINGBOX_STAGE"
+SINGBOX_STAGE=""
+echo "sing-box 已安装：$PREFIX/bin/sing-box（版本：$SINGBOX_VERSION，架构：linux-$SINGBOX_ARCH）"
 
 # Prefer the latest P3TERX GeoLite2 Country release. If GitHub is unavailable
 # or the downloaded MMDB is invalid, use the copy bundled in data/.
