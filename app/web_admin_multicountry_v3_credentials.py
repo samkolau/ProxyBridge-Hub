@@ -1144,6 +1144,19 @@ def web_generate_proxy_configs():
     gateway_config = CONFIG_DIR / "gateway-endpoints.json"
     access_mode = _read_access_mode()
     gateway_listen = "0.0.0.0" if access_mode == "public" else "172.17.0.1"
+    tracked_files = (output, gateway_config, credentials, report)
+    previous_files = {
+        path: path.read_bytes() if path.exists() else None
+        for path in tracked_files
+    }
+
+    def restore_generated_files():
+        for path, content in previous_files.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(content)
+
     success, message = run_node_command(
         "entrypoints",
         "--output", output,
@@ -1181,8 +1194,21 @@ def web_generate_proxy_configs():
             flash("代理配置生成成功。" + ((" " + message) if message else ""), "success")
             app.logger.info("Web 生成代理配置：%s", output)
         else:
-            flash(f"代理配置已生成，但运行配置同步/共享 sing-box 更新失败：{message}", "error")
+            restore_generated_files()
+            recovery_message = ""
+            if previous_files[output] is not None and previous_files[gateway_config] is not None:
+                try:
+                    recovered = subprocess.run(
+                        ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-all"],
+                        capture_output=True, text=True, timeout=180, check=False,
+                    )
+                    if recovered.returncode:
+                        recovery_message = "；旧配置恢复后的服务回滚也未完全成功：" + (recovered.stderr or recovered.stdout or "").strip()
+                except Exception as exc:
+                    recovery_message = "；旧配置恢复后的服务回滚异常：" + str(exc)
+            flash(f"代理配置更新失败，已恢复之前的配置并尝试恢复服务：{message}{recovery_message}", "error")
     else:
+        restore_generated_files()
         flash(f"代理配置生成失败：{message}", "error")
     return redirect(url_for("dashboard"))
 
