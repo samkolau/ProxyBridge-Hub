@@ -2,6 +2,9 @@
 """Offline tests for one-click country proxy activation orchestration."""
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import sqlite3
 import tempfile
 import unittest
@@ -20,14 +23,46 @@ class CountryActivationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.db = self.root / "nodes.db"
+        self.config = self.root / "config"
+        self.config.mkdir()
         self.gateway_dir = self.root / "gateways"
         self.gateway_dir.mkdir()
+        self.secrets = self.root / "secrets"
+        self.secrets.mkdir()
+        self._old_constants = (MODULE.DB_PATH, MODULE.GATEWAY_DIR, MODULE.CONFIG_DIR, MODULE.DATA_DIR, MODULE.SECRETS_DIR)
+        MODULE.DB_PATH = self.db
+        MODULE.GATEWAY_DIR = self.gateway_dir
+        MODULE.CONFIG_DIR = self.config
+        MODULE.DATA_DIR = self.root
+        MODULE.SECRETS_DIR = self.secrets
+
+        def local_run_as_app(*args, timeout=180):
+            env = os.environ.copy()
+            env["MULTICOUNTRY_DATA_DIR"] = str(self.root)
+            env["MULTICOUNTRY_CONFIG_DIR"] = str(self.config)
+            env["MULTICOUNTRY_SECRETS_DIR"] = str(self.secrets)
+            script = Path(__file__).resolve().parents[1] / "app" / "singbox_link_parser_multicountry.py"
+            return subprocess.run([sys.executable, str(script), "--db", str(self.db), *map(str, args)],
+                                  text=True, capture_output=True, timeout=timeout, env=env, check=False)
+
+        def read_app_json(path, *, missing_ok=False):
+            try:
+                return json.loads(Path(path).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                if missing_ok:
+                    return None
+                raise
+
+        self.app_patch = patch.object(MODULE, "run_as_app", side_effect=local_run_as_app)
+        self.app_patch.start()
+        self.reader_patch = patch.object(MODULE, "read_app_json", side_effect=read_app_json)
+        self.reader_patch.start()
         with sqlite3.connect(self.db) as conn:
             conn.executescript("""
-                CREATE TABLE country_groups(id INTEGER PRIMARY KEY, name TEXT, country_code TEXT);
+                CREATE TABLE country_groups(id INTEGER PRIMARY KEY, name TEXT, country_code TEXT, created_at TEXT);
                 CREATE TABLE nodes(id INTEGER PRIMARY KEY, status TEXT, enabled INTEGER,
-                                   exit_ip TEXT, country_code TEXT);
-                CREATE TABLE country_selections(group_id INTEGER, node_id INTEGER);
+                                   exit_ip TEXT, country_code TEXT, group_id INTEGER);
+                CREATE TABLE country_selections(group_id INTEGER, node_id INTEGER, selected_at TEXT);
                 CREATE TABLE proxy_endpoints(
                     id INTEGER PRIMARY KEY, group_id INTEGER, protocol TEXT,
                     listen_port INTEGER, enabled INTEGER, internal_enabled INTEGER,
@@ -35,13 +70,16 @@ class CountryActivationTests(unittest.TestCase):
                     updated_at TEXT
                 );
                 INSERT INTO country_groups VALUES(1, 'Testland', 'AA');
-                INSERT INTO nodes VALUES(7, 'active', 1, '203.0.113.7', 'AA');
-                INSERT INTO country_selections VALUES(1, 7);
+                INSERT INTO nodes VALUES(7, 'active', 1, '203.0.113.7', 'AA', 1);
+                INSERT INTO country_selections VALUES(1, 7, datetime('now'));
                 INSERT INTO proxy_endpoints VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
                 INSERT INTO proxy_endpoints VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
             """)
 
     def tearDown(self):
+        self.reader_patch.stop()
+        self.app_patch.stop()
+        (MODULE.DB_PATH, MODULE.GATEWAY_DIR, MODULE.CONFIG_DIR, MODULE.DATA_DIR, MODULE.SECRETS_DIR) = self._old_constants
         self.temp.cleanup()
 
     def test_activate_preserves_independent_listener_states_and_starts_shared_core(self):
@@ -65,10 +103,7 @@ class CountryActivationTests(unittest.TestCase):
 
         with patch.multiple(
             MODULE,
-            DB_PATH=self.db,
-            GATEWAY_DIR=self.gateway_dir,
             migrate_legacy_gateway=lambda: calls.append(("migrate-legacy",)),
-            checked_app=lambda *args, **kwargs: "endpoint init OK",
             generate_global_config=lambda: calls.append(("generate-config",)),
             run_systemctl=fake_systemctl,
             sync_all=fake_sync_all,
@@ -93,9 +128,7 @@ class CountryActivationTests(unittest.TestCase):
     def test_missing_selected_node_does_not_start_or_migrate_services(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute("DELETE FROM country_selections")
-        with patch.multiple(MODULE, DB_PATH=self.db), patch.object(
-            MODULE, "migrate_legacy_gateway"
-        ) as migrate:
+        with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
             with self.assertRaisesRegex(RuntimeError, "尚未选择"):
                 MODULE.activate_country("AA")
             migrate.assert_not_called()
