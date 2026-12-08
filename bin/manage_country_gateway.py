@@ -182,6 +182,10 @@ def sync_country(country: str) -> None:
     previous_bytes = path.read_bytes() if path.exists() else None
     previous = json.loads(previous_bytes.decode("utf-8")) if previous_bytes else None
     endpoints = updated["endpoints"]
+    new_bytes = (json.dumps(updated, ensure_ascii=False, indent=2) + "\\n").encode("utf-8")
+    if previous_bytes == new_bytes:
+        print(f"{code} 配置没有变化，无需重启。")
+        return
     probe_new_ports(endpoints, previous)
 
     service = f"{SERVICE_PREFIX}{code}.service"
@@ -237,18 +241,53 @@ def sync_country(country: str) -> None:
         raise
 
 
+def sync_all() -> None:
+    uri = DB_PATH.resolve().as_uri() + "?mode=ro"
+    with sqlite3.connect(uri, uri=True) as conn:
+        codes = [str(row[0]).upper() for row in conn.execute(
+            "SELECT country_code FROM country_groups ORDER BY country_code"
+        )]
+    errors = []
+    for code in codes:
+        try:
+            sync_country(code)
+        except Exception as exc:
+            errors.append(f"{code}: {exc}")
+    if errors:
+        raise RuntimeError("；".join(errors))
+    print(f"已同步全部 {len(codes)} 个国家的独立网关配置。")
+
+
+def refresh_all() -> None:
+    sync_all()
+    active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+    if not active:
+        print("共享 sing-box 当前未运行；配置已更新，未自动启动。")
+        return
+    result = run_systemctl("restart", "multicountry-singbox.service")
+    if result.returncode or run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
+        raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
+    print("共享 sing-box 已重启；国家 gateway 仅在各自配置发生变化时才会重启。")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         print("此命令必须通过受限 sudo 规则以 root 运行。", file=sys.stderr)
         return 2
-    parser = argparse.ArgumentParser(description="Manage one isolated country gateway")
+    parser = argparse.ArgumentParser(description="Manage isolated country gateway instances")
     sub = parser.add_subparsers(dest="command", required=True)
     sync = sub.add_parser("sync-country")
     sync.add_argument("country")
+    sub.add_parser("sync-all")
+    sub.add_parser("refresh-all")
     args = parser.parse_args()
     try:
         if args.command == "sync-country":
             sync_country(args.country)
+        elif args.command == "sync-all":
+            sync_all()
+        elif args.command == "refresh-all":
+            refresh_all()
         return 0
     except Exception as exc:
         print(f"国家网关更新失败：{exc}", file=sys.stderr)
