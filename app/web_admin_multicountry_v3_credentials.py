@@ -1131,6 +1131,17 @@ def delete_country_node(group_id, node_id):
 
     conn = open_writable_db()
     try:
+        profile_refs = conn.execute(
+            "SELECT COUNT(*) FROM upstream_profiles WHERE node_id=?",
+            (node_id,),
+        ).fetchone()[0]
+        if profile_refs:
+            flash(
+                f"节点 #{node_id} 正被 {profile_refs} 个上游方案使用。请先修改这些上游方案所选节点，再删除原始节点。",
+                "error",
+            )
+            return redirect(url_for("country_detail", group_id=group_id))
+
         selected = conn.execute(
             "SELECT 1 FROM country_selections WHERE node_id=? LIMIT 1",
             (node_id,),
@@ -1814,9 +1825,28 @@ def web_delete_country_group(group_id):
             "SELECT COUNT(*) FROM proxy_endpoints WHERE group_id = ?",
             (group_id,),
         ).fetchone()[0]
+        profile_count = conn.execute(
+            "SELECT COUNT(*) FROM upstream_profiles WHERE group_id = ?",
+            (group_id,),
+        ).fetchone()[0]
 
     finally:
         conn.close()
+
+    if ACCOUNT_DB_PATH.exists():
+        gw = _load_gateway_module()
+        gw.init_db(ACCOUNT_DB_PATH)
+        with sqlite3.connect(str(ACCOUNT_DB_PATH)) as account_conn:
+            account_count = account_conn.execute(
+                "SELECT COUNT(*) FROM accounts WHERE country_code=?",
+                (group["country_code"],),
+            ).fetchone()[0]
+        if account_count:
+            flash(
+                f"该国家仍有 {account_count} 个代理账号，不能删除分类。请先迁移或删除这些账号。",
+                "error",
+            )
+            return redirect(url_for("dashboard"))
 
     success, message = run_node_command(
         "group",
@@ -1830,7 +1860,7 @@ def web_delete_country_group(group_id):
         flash(
             f"分类 {group['name']} ({group['country_code']}) 已删除。"
             f"原有 {node_count} 个节点已保留并恢复为未分类，"
-            f"{endpoint_count} 个代理入口记录已删除。",
+            f"{endpoint_count} 个代理入口记录、{profile_count} 个上游方案已删除。",
             "success",
         )
         app.logger.warning(
