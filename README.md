@@ -86,10 +86,12 @@ Then generate the all-country configs in the Web dashboard, start the shared sin
 
 ## Tests
 
-Run the offline smoke test with:
+Run the offline smoke and transaction regression tests with:
 
 ```bash
 python3 tests/smoke_test.py
+python3 -m unittest discover -s tests -p '*_test.py' -v
+bash -n install.sh
 ```
 
-It uses only `example.invalid` and documentation-only IP addresses and does not contact real proxy nodes.
+The smoke and transaction tests use temporary databases, local test sockets, `example.invalid`, and documentation-only IP addresses. They do not contact real proxy nodes or invoke systemd. The installer syntax check does not execute the installer.
