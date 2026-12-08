@@ -192,7 +192,7 @@ if (( EXTERNAL_PROXY_START_PORT < 1024 || EXTERNAL_PROXY_START_PORT > 65517 || P
   echo "外部端口起始值必须在 1024-65517，且与内部端口起始值相差 5000-10000。" >&2
   exit 1
 fi
-ADMIN_PORT="$(ask 'Web 管理后台本机端口（仅监听 127.0.0.1；默认值：50100）' '50100')"
+ADMIN_PORT="$(ask 'Web 管理后台后端端口（默认值：50100；仅公网 HTTP 模式会监听 0.0.0.0）' '50100')"
 if ! [[ "$ADMIN_PORT" =~ ^[0-9]+$ ]] || (( ${#ADMIN_PORT} > 5 )); then
   echo "管理后台端口必须是 1024-65535 范围内的十进制整数。" >&2
   exit 1
