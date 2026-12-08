@@ -82,7 +82,10 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('chmod 0440 "$SUDOERS_FILE"', self.source)
         self.assertIn('visudo -cf "$SUDOERS_FILE" >/dev/null', self.source)
         policy_lines = [line for line in self.source.splitlines() if line.startswith("multicountry ALL=(root) NOPASSWD:")]
-        self.assertEqual(len(policy_lines), 8)
+        self.assertEqual(len(policy_lines), 2)
+        self.assertIn("multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public", policy_lines)
+        self.assertIn("multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER", policy_lines)
+        self.assertFalse(any("*" in line for line in policy_lines))
         self.assertEqual(len(policy_lines), len(set(policy_lines)))
 
     def test_admin_autostart_is_explicitly_documented_without_starting_other_services(self):
