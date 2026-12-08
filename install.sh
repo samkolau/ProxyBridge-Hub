@@ -467,8 +467,10 @@ trap - ERR
 echo
 echo "安装文件已部署。"
 echo "应用目录：$PREFIX"
-echo "代理入口起始端口：$PROXY_START_PORT（每个国家分配两个连续 TCP 端口）"
-echo "初始访问模式：$INITIAL_MODE"
+echo "内部代理入口起始端口：$PROXY_START_PORT"
+echo "外部代理入口起始端口：$EXTERNAL_PROXY_START_PORT"
+echo "两组端口起始值间隔：$PORT_GAP"
+echo "首次一键启动国家代理时默认启用：$INITIAL_MODE"
 echo "Web 管理后台仅监听 127.0.0.1:$ADMIN_PORT。"
 echo "安装器没有配置或 reload Apache，也没有启用、启动、停止或重启任何服务。"
 echo
