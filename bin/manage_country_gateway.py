@@ -179,7 +179,8 @@ def sync_country(country: str) -> None:
             "再重新生成/同步国家网关配置。"
         )
     if not AGGREGATE_CONFIG.is_file():
-        raise RuntimeError("尚未生成全国家代理配置，请先在 Web 后台点击“生成代理配置”")
+        print(f"{code} 入口数据库已更新；尚未生成全国家代理配置，暂不启动或重启网关。")
+        return
     aggregate = json.loads(AGGREGATE_CONFIG.read_text(encoding="utf-8"))
     rows = load_endpoint_rows()
     mode = load_mode()
