@@ -638,7 +638,7 @@ def main():
             raise RuntimeError("输入的 IP/域名格式无效。")
         if is_ip and not ipaddress.ip_address(host).is_global:
             raise RuntimeError("不能为私有、保留或非公网 IP 申请公开 HTTPS 证书。")
-        email = ask("证书通知邮箱（证书到期、自动续期失败或安全问题时接收提醒；填写能联系到域名/IP 所有者的有效邮箱，不是后台登录账号）", "")
+        email = ask("证书联系邮箱（用于 ACME 账户联系及证书服务商的重要通知；填写能联系到域名/IP 所有者的有效邮箱，不是后台登录账号。注意：Let's Encrypt 已停止发送到期提醒邮件；自动续期由服务器任务负责，如需邮件告警还需配置 SMTP/监控）", "")
         if "@" not in email or email.startswith("@") or email.endswith("@"):
             raise RuntimeError("请填写有效的联系邮箱。")
         port_text = ask("HTTPS 对外监听端口（默认 443；可自定义）", "443")
