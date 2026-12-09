@@ -21,8 +21,13 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('python3 -m venv "$VENV_PREFLIGHT_DIR/check"', self.source)
         self.assertIn('PROXY_START_PORT=$((10#$PROXY_START_PORT))', self.source)
         self.assertIn('ADMIN_PORT=$((10#$ADMIN_PORT))', self.source)
-        self.assertIn('python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<\'PY\'', self.source)
-        self.assertIn("PORT_GAP < 5000 || PORT_GAP > 10000", self.source)
+        self.assertIn('python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" "$PORT_RANGE_SIZE" <<\'PY\'', self.source)
+        self.assertIn("PORT_RANGE_SIZE=600", self.source)
+        self.assertIn("PROXY_START_PORT > 64936", self.source)
+        self.assertIn("EXTERNAL_PROXY_START_PORT > 64936", self.source)
+        self.assertIn("range(start, start + range_size)", self.source)
+        self.assertIn("不能重叠", self.source)
+        self.assertNotIn("PORT_GAP < 5000", self.source)
         self.assertIn('-e "s/__ADMIN_PORT__/$ADMIN_PORT/g"', self.source)
         self.assertIn('-e "s/__ADMIN_BIND__/$ADMIN_BIND/g"', self.source)
         self.assertIn('-e "s/__ADMIN_HTTPS__/$ADMIN_HTTPS/g"', self.source)
@@ -43,6 +48,8 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("__ADMIN_PORT__", service)
         self.assertIn("__ADMIN_BIND__", service)
         self.assertNotIn("127.0.0.1:5000", service)
+        self.assertIn("默认值：30400", self.source)
+        self.assertIn("默认值：内部起始端口 + 601", self.source)
         self.assertIn("默认值：50100", self.source)
         self.assertIn('sock.bind(("0.0.0.0", admin_port))', self.source)
         self.assertIn("不能与内部或外部代理入口端口范围重叠", self.source)
@@ -218,6 +225,31 @@ class RegionGroupingDashboardLayoutTests(unittest.TestCase):
         self.assertIn("url_for('web_delete_region_group', group_id=item.id)", self.app_source)
         self.assertIn("批量创建地区分类并归类成功节点", self.app_source)
         self.assertIn("id=\"add-region-form\"", self.app_source)
+
+
+class PortRangeAndProtocolDocumentationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.parser_source = (ROOT / "app" / "singbox_link_parser_multiregion.py").read_text(encoding="utf-8")
+        cls.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        cls.readme_en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+
+    def test_default_ranges_reserve_600_non_overlapping_ports(self):
+        self.assertIn("DEFAULT_INTERNAL_START_PORT = 30400", self.parser_source)
+        self.assertIn("DEFAULT_EXTERNAL_START_PORT = 31001", self.parser_source)
+        self.assertIn("PORT_RANGE_SIZE = 600", self.parser_source)
+        self.assertIn("internal_start + PORT_RANGE_SIZE + 1", self.parser_source)
+        self.assertIn("internal_end < external_start or external_end < internal_start", self.parser_source)
+        self.assertIn("while internal_next <= internal_start + PORT_RANGE_SIZE - 1", self.parser_source)
+        self.assertIn("while external_next <= external_start + PORT_RANGE_SIZE - 1", self.parser_source)
+
+    def test_readmes_document_supported_import_schemes(self):
+        for protocol in ("VLESS", "VMess", "Trojan", "Shadowsocks", "Hysteria 2", "HTTP/HTTPS", "SOCKS/SOCKS5", "TUIC", "AnyTLS"):
+            self.assertIn(protocol, self.readme)
+            self.assertIn(protocol, self.readme_en)
+        for port_text in ("30400", "30999", "31001", "31600", "600"):
+            self.assertIn(port_text, self.readme)
+            self.assertIn(port_text, self.readme_en)
 
 
 if __name__ == "__main__":

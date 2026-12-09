@@ -10,6 +10,7 @@ GATEWAY_DIR="$STATE_DIR/gateways"
 MODE_FILE="$STATE_DIR/access-mode.json"
 SUDOERS_FILE="/etc/sudoers.d/multiregion-proxy-access"
 UNIT_DIR="/etc/systemd/system"
+PORT_RANGE_SIZE=600
 ADMIN_UNIT="$UNIT_DIR/multiregion-proxy-admin.service"
 SINGBOX_UNIT="$UNIT_DIR/multiregion-singbox.service"
 LEGACY_GATEWAY_UNIT="$UNIT_DIR/multiregion-account-gateway.service"
@@ -170,26 +171,32 @@ if [[ "$INITIAL_MODE" == "public" && ! -e "$MODE_FILE" ]]; then
   fi
 fi
 
-PROXY_START_PORT="$(ask '内部代理入口起始端口（每个地区分配 SOCKS5/HTTP 两个端口；默认值：21001）' '21001')"
+PROXY_START_PORT="$(ask '内部代理入口起始端口（每个地区分配 SOCKS5/HTTP 两个端口；预留 600 个端口；默认值：30400）' '30400')"
 if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#PROXY_START_PORT} > 5 )); then
-  echo "内部代理入口起始端口必须是 1024-59517 范围内的十进制整数。" >&2
+  echo "内部代理入口起始端口必须是 1024-64936 范围内的十进制整数，确保 600 个端口不超过 65535。" >&2
   exit 1
 fi
 PROXY_START_PORT=$((10#$PROXY_START_PORT))
-if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 59517 )); then
+if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 64936 )); then
   echo "内部代理入口起始端口必须在 1024-59517。" >&2
   exit 1
 fi
-DEFAULT_EXTERNAL_PORT=$((PROXY_START_PORT + 6000))
-EXTERNAL_PROXY_START_PORT="$(ask '外部代理入口起始端口（与内部端口段间隔 5000-10000；默认值：内部起始端口 + 6000）' "$DEFAULT_EXTERNAL_PORT")"
+DEFAULT_EXTERNAL_PORT=$((PROXY_START_PORT + PORT_RANGE_SIZE + 1))
+if (( DEFAULT_EXTERNAL_PORT > 64936 )); then
+  DEFAULT_EXTERNAL_PORT=$((PROXY_START_PORT - PORT_RANGE_SIZE - 1))
+fi
+EXTERNAL_PROXY_START_PORT="$(ask '外部代理入口起始端口（预留 600 个端口；须与内部端口段不重叠；默认值：内部起始端口 + 601）' "$DEFAULT_EXTERNAL_PORT")"
 if ! [[ "$EXTERNAL_PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#EXTERNAL_PROXY_START_PORT} > 5 )); then
-  echo "外部代理入口起始端口必须是 1024-65517 范围内的十进制整数。" >&2
+  echo "外部代理入口起始端口必须是 1024-64936 范围内的十进制整数，确保 600 个端口不超过 65535。" >&2
   exit 1
 fi
 EXTERNAL_PROXY_START_PORT=$((10#$EXTERNAL_PROXY_START_PORT))
-PORT_GAP=$((EXTERNAL_PROXY_START_PORT - PROXY_START_PORT))
-if (( EXTERNAL_PROXY_START_PORT < 1024 || EXTERNAL_PROXY_START_PORT > 65517 || PORT_GAP < 5000 || PORT_GAP > 10000 )); then
-  echo "外部端口起始值必须在 1024-65517，且与内部端口起始值相差 5000-10000。" >&2
+if (( EXTERNAL_PROXY_START_PORT < 1024 || EXTERNAL_PROXY_START_PORT > 64936 )); then
+  echo "外部代理入口起始端口必须在 1024-64936。" >&2
+  exit 1
+fi
+if (( PROXY_START_PORT < EXTERNAL_PROXY_START_PORT + PORT_RANGE_SIZE && EXTERNAL_PROXY_START_PORT < PROXY_START_PORT + PORT_RANGE_SIZE )); then
+  echo "内外代理端口段各预留 600 个 TCP 端口，两个范围不能重叠。" >&2
   exit 1
 fi
 ADMIN_PORT="$(ask 'Web 管理后台后端端口（默认值：50100；仅公网 HTTP 模式会监听 0.0.0.0）' '50100')"
@@ -202,21 +209,22 @@ if (( ADMIN_PORT < 1024 || ADMIN_PORT > 65535 )); then
   echo "管理后台端口必须在 1024-65535。" >&2
   exit 1
 fi
-if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + 18 )) || (( ADMIN_PORT >= EXTERNAL_PROXY_START_PORT && ADMIN_PORT < EXTERNAL_PROXY_START_PORT + 18 )); then
+if (( ADMIN_PORT >= PROXY_START_PORT && ADMIN_PORT < PROXY_START_PORT + PORT_RANGE_SIZE )) || (( ADMIN_PORT >= EXTERNAL_PROXY_START_PORT && ADMIN_PORT < EXTERNAL_PROXY_START_PORT + PORT_RANGE_SIZE )); then
   echo "管理后台端口不能与内部或外部代理入口端口范围重叠。" >&2
   exit 1
 fi
 
 # TCP bind probes are conservative and happen before any installation changes.
 # The admin probe uses all IPv4 interfaces so both public-direct and loopback modes are covered.
-python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" <<'PY'
+python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" "$PORT_RANGE_SIZE" <<'PY'
 import socket
 import sys
 
 starts = (int(sys.argv[1]), int(sys.argv[2]))
 admin_port = int(sys.argv[3])
+range_size = int(sys.argv[4])
 for start in starts:
-    for port in range(start, start + 18):
+    for port in range(start, start + range_size):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.bind(("0.0.0.0", port))
@@ -566,7 +574,9 @@ echo "安装文件已部署。"
 echo "应用目录：$PREFIX"
 echo "内部代理入口起始端口：$PROXY_START_PORT"
 echo "外部代理入口起始端口：$EXTERNAL_PROXY_START_PORT"
-echo "两组端口起始值间隔：$PORT_GAP"
+echo "内部代理入口范围：$PROXY_START_PORT-$((PROXY_START_PORT + PORT_RANGE_SIZE - 1))"
+echo "外部代理入口范围：$EXTERNAL_PROXY_START_PORT-$((EXTERNAL_PROXY_START_PORT + PORT_RANGE_SIZE - 1))"
+echo "每组代理入口预留端口数：$PORT_RANGE_SIZE"
 echo "首次一键启动地区代理时默认启用：$INITIAL_MODE"
 echo "Web 管理后台监听地址：$ADMIN_BIND:$ADMIN_PORT"
 echo "管理后台访问地址：$ADMIN_PUBLIC_URL"

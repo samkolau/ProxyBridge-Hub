@@ -3,7 +3,7 @@
 **多协议代理桥接与流量中转管理平台**  
 *Multi-Protocol Proxy Gateway*
 
-ProxyBridge Hub is a standalone Ubuntu multi-protocol proxy gateway for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each region, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
+ProxyBridge Hub is a standalone Ubuntu multi-protocol proxy gateway for managing upstreams from VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, TUIC, AnyTLS, HTTP/HTTPS, and SOCKS/SOCKS5 share links or proxy URIs. It also imports native sing-box JSON outbounds, organizes multiple selectable upstream profiles inside each region, and exposes authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
 
 ## Security model
 
@@ -37,7 +37,7 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 1. Extract the release archive on the Ubuntu server.
 2. Run `sudo bash install.sh`.
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite them.
-4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin backend port (default `50100`).
+4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `30400`), the external proxy start port (default internal + `601`, or `31001` with the default internal port), and the Web admin backend port (default `50100`). Each listener range reserves 600 TCP ports, and the internal and external ranges must not overlap.
 5. Set the Web administrator password when prompted (at least 12 characters).
 6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multiregion-proxy-admin.service`.
 7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 MMDB automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
@@ -73,13 +73,13 @@ Both helper files should be `root:root 755`; the sudoers file should be `root:ro
 
 ## Proxy port allocation
 
-The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per region in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New regions receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
+The installer reserves 600 TCP ports for each listener range. Defaults are internal `30400-30999` (start `30400`) and external `31001-31600` (start `31001`); port `31000` is left unused between them. Each region consumes two ports per range: one for SOCKS5 and one for HTTP. A 600-port range has capacity for 300 regions. Custom internal and external ranges must not overlap. The first nine common regions (US, JP, SG, HK, TW, AE, MY, BR, VN) receive their preferred ports; other regions are allocated free ports within the corresponding reserved range. Existing assigned ports are preserved when initializing endpoints. If a range is exhausted, initialization fails clearly instead of spilling into another port range.
 
 ## First-run workflow
 
 Follow the numbered guide on the dashboard in order:
 
-1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
+1. Open **添加节点** and import VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, HTTP/HTTPS, SOCKS/SOCKS5, TUIC, or AnyTLS share links, or upload native sing-box JSON containing outbounds. The app appends the imported nodes to `data/nodes.txt` and imports them into `nodes.db`.
 2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
 3. On the dashboard, use **批量创建地区分类并归类成功节点**. Missing region groups are created automatically, and successful nodes with a recognized region are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its region, the node remains a successful unclassified node and can be manually assigned to a region group; its actual region remains marked unknown.
 4. Open a region detail page. The home page continues to show one row per region; multiple upstreams are managed inside that region's **上游线路管理** tabs (上游1、上游2……). Add as many profiles as needed and select a successfully detected node for each. Different profiles may select the same original node.

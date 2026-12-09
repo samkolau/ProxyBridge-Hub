@@ -1524,32 +1524,36 @@ def build_config(parsed, listen="127.0.0.1", port=DEFAULT_TEST_PORT):
 
 
 
+DEFAULT_INTERNAL_START_PORT = 30400
+DEFAULT_EXTERNAL_START_PORT = 31001
+PORT_RANGE_SIZE = 600
+
 REGION_PORTS = {
-    "US": (21001, 21002),
-    "JP": (21003, 21004),
-    "SG": (21005, 21006),
-    "HK": (21007, 21008),
-    "TW": (21009, 21010),
-    "AE": (21011, 21012),
-    "MY": (21013, 21014),
-    "BR": (21015, 21016),
-    "VN": (21017, 21018),
+    "US": (30400, 30401),
+    "JP": (30402, 30403),
+    "SG": (30404, 30405),
+    "HK": (30406, 30407),
+    "TW": (30408, 30409),
+    "AE": (30410, 30411),
+    "MY": (30412, 30413),
+    "BR": (30414, 30415),
+    "VN": (30416, 30417),
 }
 
 
-def load_region_ports(setting_key="internal_start_port", default_start=21001):
+def load_region_ports(setting_key="internal_start_port", default_start=DEFAULT_INTERNAL_START_PORT):
     """Load a stable per-region port map for one listener range."""
     path = CONFIG_DIR / "endpoint-port-settings.json"
-    if not path.exists():
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if setting_key == "internal_start_port":
+            start = int(settings.get(setting_key, settings.get("start_port", default_start)))
+        else:
+            internal_start = int(settings.get("internal_start_port", settings.get("start_port", DEFAULT_INTERNAL_START_PORT)))
+            start = int(settings.get(setting_key, internal_start + PORT_RANGE_SIZE + 1))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
         start = default_start
-    else:
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8"))
-            fallback = settings.get("start_port", default_start) if setting_key == "internal_start_port" else default_start
-            start = int(settings.get(setting_key, fallback))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            start = default_start
-    if not 1024 <= start <= 65535 - (2 * len(REGION_PORTS) - 1):
+    if not 1024 <= start <= 65535 - PORT_RANGE_SIZE + 1:
         start = default_start
     return {
         code: (start + index * 2, start + index * 2 + 1)
@@ -1558,7 +1562,7 @@ def load_region_ports(setting_key="internal_start_port", default_start=21001):
 
 
 REGION_PORTS = load_region_ports()
-EXTERNAL_REGION_PORTS = load_region_ports("external_start_port", 27001)
+EXTERNAL_REGION_PORTS = load_region_ports("external_start_port", DEFAULT_EXTERNAL_START_PORT)
 
 
 
@@ -1775,17 +1779,19 @@ def init_proxy_endpoints(args):
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         settings = {}
-    internal_start = int(settings.get("internal_start_port", settings.get("start_port", 21001)))
-    external_start = int(settings.get("external_start_port", internal_start + 6000))
+    internal_start = int(settings.get("internal_start_port", settings.get("start_port", DEFAULT_INTERNAL_START_PORT)))
+    external_start = int(settings.get("external_start_port", internal_start + PORT_RANGE_SIZE + 1))
     initial_mode = settings.get("initial_mode", "internal")
     if initial_mode not in ("internal", "public"):
         initial_mode = "internal"
-    if not 1024 <= internal_start <= 65535 - (2 * len(REGION_PORTS) - 1):
-        raise ValueError("内部入口起始端口超出有效范围")
-    if not 1024 <= external_start <= 65535 - (2 * len(REGION_PORTS) - 1):
-        raise ValueError("外部入口起始端口超出有效范围")
-    if not 5000 <= abs(external_start - internal_start) <= 10000:
-        raise ValueError("内外入口起始端口必须相差 5000-10000")
+    if not 1024 <= internal_start <= 65535 - PORT_RANGE_SIZE + 1:
+        raise ValueError("内部入口起始端口超出有效范围（需预留 600 个端口）")
+    if not 1024 <= external_start <= 65535 - PORT_RANGE_SIZE + 1:
+        raise ValueError("外部入口起始端口超出有效范围（需预留 600 个端口）")
+    internal_end = internal_start + PORT_RANGE_SIZE - 1
+    external_end = external_start + PORT_RANGE_SIZE - 1
+    if not (internal_end < external_start or external_end < internal_start):
+        raise ValueError("内外入口各预留 600 个 TCP 端口，两个范围不能重叠")
 
     internal_map = {
         code: (internal_start + index * 2, internal_start + index * 2 + 1)
@@ -1795,19 +1801,19 @@ def init_proxy_endpoints(args):
         code: (external_start + index * 2, external_start + index * 2 + 1)
         for index, code in enumerate(REGION_PORTS)
     }
-    reserved = {
-        int(port)
-        for mapping in (internal_map, external_map)
-        for pair in mapping.values()
-        for port in pair
-    }
-
     try:
         conn.execute("BEGIN IMMEDIATE")
         groups = conn.execute("""
             SELECT id, region_code FROM region_groups
             ORDER BY UPPER(region_code), id
         """).fetchall()
+        active_region_codes = {str(group["region_code"]).upper() for group in groups}
+        reserved = {
+            int(port)
+            for code in active_region_codes
+            for mapping in (internal_map, external_map)
+            for port in mapping.get(code, ())
+        }
         existing = conn.execute("""
             SELECT internal_port, external_port, listen_port FROM proxy_endpoints
         """).fetchall()
@@ -1829,7 +1835,7 @@ def init_proxy_endpoints(args):
                     used.add(candidate)
                     return candidate
             if mode == "internal":
-                while internal_next <= 65535:
+                while internal_next <= internal_start + PORT_RANGE_SIZE - 1:
                     candidate = internal_next
                     internal_next += 1
                     if candidate in used or candidate in reserved or not port_is_free(candidate):
@@ -1837,14 +1843,14 @@ def init_proxy_endpoints(args):
                     used.add(candidate)
                     return candidate
             else:
-                while external_next <= 65535:
+                while external_next <= external_start + PORT_RANGE_SIZE - 1:
                     candidate = external_next
                     external_next += 1
                     if candidate in used or candidate in reserved or not port_is_free(candidate):
                         continue
                     used.add(candidate)
                     return candidate
-            raise RuntimeError(f"没有可用的{mode}代理 TCP 端口，请调整安装器端口范围。")
+            raise RuntimeError(f"预留的 600 个{mode}代理 TCP 端口已用完或均不可用，请调整端口范围。")
 
         for group in groups:
             code = str(group["region_code"]).upper()
