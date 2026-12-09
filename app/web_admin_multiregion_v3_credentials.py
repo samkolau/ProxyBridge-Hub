@@ -2436,7 +2436,7 @@ ADD_NODES_HTML = r"""
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>添加节点 - sing-box 节点管理后台</title>
+<title>添加节点 | ProxyBridge Hub</title>
 <style>
 body {
     font-family: Arial, "Microsoft YaHei", sans-serif;
@@ -2619,15 +2619,15 @@ DASHBOARD_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>多地区代理控制中心 | Multi-Region Proxy Control Center</title>
+<title>ProxyBridge Hub — Multi-Protocol Proxy Gateway</title>
 """ + STYLE + """
 </head>
 <body>
 
 <header>
-    <h1>多地区代理控制中心</h1>
-    <p class="brand-subtitle">Multi-Region Proxy Control Center</p>
-    <p>节点管理 · 地区出口 · 代理入口与实时监控</p>
+    <h1>多协议代理桥接与流量中转管理平台</h1>
+    <p class="brand-subtitle">ProxyBridge Hub — Multi-Protocol Proxy Gateway</p>
+    <p>多协议上游 · 统一代理入口 · 智能路由与流量管理</p>
 </header>
 
 <main>
@@ -3352,7 +3352,7 @@ FAILED_NODES_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ status_label }}管理</title>
+<title>{{ status_label }}管理 | ProxyBridge Hub</title>
 """ + STYLE + """
 </head>
 <body>
@@ -3452,7 +3452,7 @@ REGION_HTML = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ data.region.name }} - 地区节点详情</title>
+<title>{{ data.region.name }} - 地区节点详情 | ProxyBridge Hub</title>
 """ + STYLE + """
 </head>
 <body>
@@ -4226,7 +4226,7 @@ def _store_one_time_credentials(payload):
 
 CREDENTIAL_RESULT_HTML = r"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>代理凭据</title>
+<title>代理凭据 | ProxyBridge Hub</title>
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;background:#f4f6f8;margin:0;padding:24px;color:#17202a}
 .wrap{max-width:760px;margin:30px auto;background:#fff;padding:24px;border-radius:12px;box-shadow:0 4px 24px #0001}
@@ -4387,7 +4387,7 @@ def internal_error(error):
 # 管理员登录与地区账号管理
 # ============================================================
 
-ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录</title><style>body{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:white;padding:28px;border-radius:12px;width:min(360px,calc(100% - 48px));box-shadow:0 4px 24px #0001}input{box-sizing:border-box;width:100%;padding:11px;margin:10px 0;border:1px solid #ccd2d8;border-radius:7px}button{padding:10px 18px;border:0;border-radius:7px;background:#2457a7;color:white;width:100%}.err{color:#b42318}</style><div class="box"><h2>管理后台登录</h2>{% if error %}<p class="err">{{ error }}</p>{% endif %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="password" name="password" placeholder="管理员密码" required autofocus><button>登录</button></form></div></html>"""
+ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录 | ProxyBridge Hub</title><style>body{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:white;padding:28px;border-radius:12px;width:min(360px,calc(100% - 48px));box-shadow:0 4px 24px #0001}input{box-sizing:border-box;width:100%;padding:11px;margin:10px 0;border:1px solid #ccd2d8;border-radius:7px}button{padding:10px 18px;border:0;border-radius:7px;background:#2457a7;color:white;width:100%}.err{color:#b42318}</style><div class="box"><h2>ProxyBridge Hub</h2><p>多协议代理桥接与流量中转管理平台</p>{% if error %}<p class="err">{{ error }}</p>{% endif %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="password" name="password" placeholder="管理员密码" required autofocus><button>登录</button></form></div></html>"""
 
 
 @app.route("/login", methods=["GET", "POST"])
