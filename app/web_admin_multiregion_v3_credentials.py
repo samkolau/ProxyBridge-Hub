@@ -682,17 +682,13 @@ def get_dashboard_data():
                         THEN 1 ELSE 0
                     END
                 ) AS active_count,
-                cs.node_id AS selected_node_id
             FROM region_groups g
             LEFT JOIN nodes n
                 ON n.group_id = g.id
-            LEFT JOIN region_selections cs
-                ON cs.group_id = g.id
             GROUP BY
                 g.id,
                 g.name,
-                g.region_code,
-                cs.node_id
+                g.region_code
             ORDER BY g.region_code
         """).fetchall()
 
@@ -3634,7 +3630,6 @@ DASHBOARD_HTML = """
                         <th>地区名称</th>
                         <th>节点总数</th>
                         <th>可用节点</th>
-                        <th>当前选择节点</th>
                         <th>详情</th>
                         <th>操作</th>
                     </tr>
@@ -3652,13 +3647,6 @@ DASHBOARD_HTML = """
                         <td>{{ item.node_count }}</td>
                         <td>{{ item.active_count or 0 }}</td>
                         <td>
-                            {% if item.selected_node_id %}
-                                #{{ item.selected_node_id }}
-                            {% else %}
-                                <span class="status off">未选择</span>
-                            {% endif %}
-                        </td>
-                        <td>
                             <a href="{{ url_for('region_detail_by_code', region_code=item.region_code|lower) }}">
                                 查看节点
                             </a>
@@ -3674,7 +3662,7 @@ DASHBOARD_HTML = """
                         </td>
                     </tr>
                 {% else %}
-                    <tr><td colspan="7" class="empty">尚未创建地区分类</td></tr>
+                    <tr><td colspan="6" class="empty">尚未创建地区分类</td></tr>
                 {% endfor %}
                 </tbody>
             </table>
