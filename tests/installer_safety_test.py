@@ -199,16 +199,16 @@ class RegionGroupingDashboardLayoutTests(unittest.TestCase):
         cls.app_source = (ROOT / "app" / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
 
     def test_region_distribution_and_management_share_one_section(self):
-        self.assertEqual(self.app_source.count('<h2>地区/地区分类管理与节点分布</h2>'), 1)
-        self.assertNotIn('<h2>地区/地区分类与节点分布</h2>', self.app_source)
-        self.assertNotIn('<h2>地区/地区分类管理</h2>', self.app_source)
+        self.assertEqual(self.app_source.count('<h2>地区分类管理与节点分布</h2>'), 1)
+        self.assertNotIn('<h2>地区/分类与节点分布</h2>', self.app_source)
+        self.assertNotIn('<h2>地区分类管理</h2>', self.app_source)
 
     def test_merged_region_table_keeps_distribution_details_and_delete_action(self):
         self.assertIn("<th>节点总数</th>", self.app_source)
         self.assertIn("<th>可用节点</th>", self.app_source)
         self.assertIn("<th>当前选择节点</th>", self.app_source)
         self.assertIn("url_for('web_delete_region_group', group_id=item.id)", self.app_source)
-        self.assertIn("批量创建地区/地区分类并归类成功节点", self.app_source)
+        self.assertIn("批量创建地区分类并归类成功节点", self.app_source)
         self.assertIn("id=\"add-region-form\"", self.app_source)
 
 
