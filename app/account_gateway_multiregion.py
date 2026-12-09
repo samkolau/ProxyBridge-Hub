@@ -26,6 +26,7 @@ import sqlite3
 import struct
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -36,6 +37,16 @@ DEFAULT_DB = DATA_DIR / "account-gateway.db"
 CHUNK = 64 * 1024
 HASH_ROUNDS = 310_000
 STATS_INTERVAL = 1.0
+
+# Generous defaults for long-lived IPTV sessions; can be tuned after deployment.
+MAX_CONNECTIONS = 1024
+MAX_ACCOUNT_CONNECTIONS = 128
+SOCKS_AUTH_TIMEOUT = 15
+AUTH_FAILURE_WINDOW = 60
+AUTH_FAILURE_LIMIT = 20
+AUTH_BLOCK_SECONDS = 60
+AUTH_FAILURE_MAX_CLIENTS = 10000
+AUTH_HASH_CONCURRENCY = 4
 
 
 def now_text():
@@ -346,6 +357,9 @@ class Gateway:
         self.db = Path(args.db)
         self.active = {}       # account_id -> set(StreamWriter)
         self.sessions = {}     # session_id -> live session dict
+        self.connection_count = 0
+        self.auth_failures = {}  # client_ip -> [deque(failure_times), blocked_until, last_seen]
+        self.auth_semaphore = asyncio.Semaphore(AUTH_HASH_CONCURRENCY)
         self.config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
         self.upstreams = self.config.get("upstreams", {})
         self.endpoints = self.config.get("endpoints", [])
@@ -549,7 +563,85 @@ class Gateway:
             if not writers:
                 self.active.pop(account_id, None)
 
+    def admit_connection(self):
+        if self.connection_count >= MAX_CONNECTIONS:
+            return False
+        self.connection_count += 1
+        return True
+
+    def release_connection(self):
+        self.connection_count = max(0, self.connection_count - 1)
+
+    def account_connection_limit_reached(self, account):
+        return len(self.active.get(account["id"], ())) >= MAX_ACCOUNT_CONNECTIONS
+
+    @staticmethod
+    def client_ip(writer):
+        peer = writer.get_extra_info("peername")
+        return str(peer[0]) if isinstance(peer, tuple) and peer else "unknown"
+
+    def auth_rate_limited(self, client_ip):
+        now = time.monotonic()
+        state = self.auth_failures.get(client_ip)
+        if state is None:
+            return False
+        failures, blocked_until, _last_seen = state
+        if blocked_until > now:
+            return True
+        while failures and now - failures[0] > AUTH_FAILURE_WINDOW:
+            failures.popleft()
+        if not failures:
+            self.auth_failures.pop(client_ip, None)
+            return False
+        state[2] = now
+        return False
+
+    def record_auth_failure(self, client_ip):
+        now = time.monotonic()
+        state = self.auth_failures.get(client_ip)
+        if state is None:
+            if len(self.auth_failures) >= AUTH_FAILURE_MAX_CLIENTS:
+                for old_ip, old_state in list(self.auth_failures.items()):
+                    if now - old_state[2] > AUTH_FAILURE_WINDOW + AUTH_BLOCK_SECONDS:
+                        self.auth_failures.pop(old_ip, None)
+                if len(self.auth_failures) >= AUTH_FAILURE_MAX_CLIENTS:
+                    self.auth_failures.pop(next(iter(self.auth_failures)))
+            state = [deque(), 0.0, now]
+            self.auth_failures[client_ip] = state
+        failures, _blocked_until, _last_seen = state
+        while failures and now - failures[0] > AUTH_FAILURE_WINDOW:
+            failures.popleft()
+        failures.append(now)
+        state[2] = now
+        if len(failures) >= AUTH_FAILURE_LIMIT:
+            state[1] = now + AUTH_BLOCK_SECONDS
+            failures.clear()
+
+    def clear_auth_failures(self, client_ip):
+        self.auth_failures.pop(client_ip, None)
+
+    async def verify_client_account(self, writer, region_code, protocol, username, password):
+        client_ip = self.client_ip(writer)
+        if self.auth_rate_limited(client_ip):
+            return None
+        async with self.auth_semaphore:
+            account = await asyncio.to_thread(
+                verify_account, self.db, region_code, protocol, username, password
+            )
+        if account:
+            self.clear_auth_failures(client_ip)
+        else:
+            self.record_auth_failure(client_ip)
+        return account
+
     async def authenticate_socks(self, reader, writer, region_code):
+        # Bound the entire RFC 1929 exchange, including every credential field.
+        return await asyncio.wait_for(
+            self._authenticate_socks(reader, writer, region_code),
+            timeout=SOCKS_AUTH_TIMEOUT,
+        )
+
+    async def _authenticate_socks(self, reader, writer, region_code):
         head = await asyncio.wait_for(read_exact(reader, 2), timeout=10)
         if head[0] != 5:
             return None
@@ -566,12 +658,19 @@ class Gateway:
         username = (await read_exact(reader, ulen)).decode("utf-8", "strict")
         plen = (await read_exact(reader, 1))[0]
         password = (await read_exact(reader, plen)).decode("utf-8", "strict")
-        account = verify_account(self.db, region_code, "socks5", username, password)
+        account = await self.verify_client_account(writer, region_code, "socks5", username, password)
         writer.write(b"\x01\x00" if account else b"\x01\x01")
         await writer.drain()
         return account
 
     async def handle_socks(self, reader, writer, region_code):
+        if not self.admit_connection():
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
         session = None
         try:
             account = await self.authenticate_socks(reader, writer, region_code)
@@ -585,7 +684,11 @@ class Gateway:
                 writer.write(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
                 await writer.drain()
                 return
-            host, port = await read_socks_address(reader, atyp)
+            host, port = await asyncio.wait_for(read_socks_address(reader, atyp), timeout=15)
+            if self.account_connection_limit_reached(account):
+                writer.write(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00")
+                await writer.drain()
+                return
             session = self.register(account, "socks5", writer)
             try:
                 upstream = self.upstream_for(account)
@@ -607,6 +710,7 @@ class Gateway:
             print(f"[SOCKS 错误] {exc}")
         finally:
             self.unregister(session)
+            self.release_connection()
             writer.close()
             try:
                 await writer.wait_closed()
@@ -614,6 +718,13 @@ class Gateway:
                 pass
 
     async def handle_http(self, reader, writer, region_code):
+        if not self.admit_connection():
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
         session = None
         up_writer = None
         try:
@@ -640,9 +751,12 @@ class Gateway:
             except Exception:
                 await self.http_error(writer, 407, "Proxy Authentication Required", b"Invalid proxy credentials")
                 return
-            account = verify_account(self.db, region_code, "http", username, password)
+            account = await self.verify_client_account(writer, region_code, "http", username, password)
             if not account:
                 await self.http_error(writer, 407, "Proxy Authentication Required", b"Invalid proxy credentials")
+                return
+            if self.account_connection_limit_reached(account):
+                await self.http_error(writer, 429, "Too Many Requests", b"Account connection limit reached")
                 return
 
             if method.upper() == "CONNECT":
@@ -700,6 +814,7 @@ class Gateway:
                 await self.http_error(writer, 502, "Bad Gateway", b"Proxy upstream error")
         finally:
             self.unregister(session)
+            self.release_connection()
             if up_writer:
                 up_writer.close()
                 try:
