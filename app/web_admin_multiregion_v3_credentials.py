@@ -1291,7 +1291,7 @@ def get_region_detail(group_id):
 
         region_groups = [dict(row) for row in region_groups]
 
-node_rows = conn.execute("""
+        node_rows = conn.execute("""
             SELECT
                 id,
                 name,
@@ -1331,7 +1331,7 @@ node_rows = conn.execute("""
                 and actual_code == expected_code
             )
 
-item["selectable"] = (
+            item["selectable"] = (
                 item["status"] == "active"
                 and item["enabled"] == 1
                 and bool(item["exit_ip"])

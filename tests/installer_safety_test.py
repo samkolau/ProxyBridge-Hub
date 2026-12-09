@@ -214,7 +214,7 @@ class RegionGroupingDashboardLayoutTests(unittest.TestCase):
     def test_merged_region_table_keeps_distribution_details_and_delete_action(self):
         self.assertIn("<th>节点总数</th>", self.app_source)
         self.assertIn("<th>可用节点</th>", self.app_source)
-        self.assertIn("<th>当前选择节点</th>", self.app_source)
+        self.assertNotIn("<th>当前选择节点</th>", self.app_source)
         self.assertIn("url_for('web_delete_region_group', group_id=item.id)", self.app_source)
         self.assertIn("批量创建地区分类并归类成功节点", self.app_source)
         self.assertIn("id=\"add-region-form\"", self.app_source)
