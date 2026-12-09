@@ -60,8 +60,25 @@ class RegionActivationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as conn:
             conn.executescript("""
                 CREATE TABLE region_groups(id INTEGER PRIMARY KEY, name TEXT, region_code TEXT, created_at TEXT);
-                CREATE TABLE nodes(id INTEGER PRIMARY KEY, name TEXT, protocol TEXT NOT NULL, status TEXT, enabled INTEGER,
-                                   exit_ip TEXT, region_code TEXT, group_id INTEGER);
+                CREATE TABLE nodes(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fingerprint TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    protocol TEXT NOT NULL,
+                    server TEXT NOT NULL,
+                    server_port INTEGER NOT NULL,
+                    outbound_json TEXT NOT NULL,
+                    exit_ip TEXT,
+                    region_code TEXT,
+                    region_name TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    group_id INTEGER,
+                    checked_at TEXT,
+                    last_success_at TEXT,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL
+                );
                 CREATE TABLE region_selections(group_id INTEGER, node_id INTEGER, selected_at TEXT);
                 CREATE TABLE proxy_endpoints(
                     id INTEGER PRIMARY KEY, group_id INTEGER, protocol TEXT,
@@ -71,7 +88,16 @@ class RegionActivationTests(unittest.TestCase):
                     updated_at TEXT
                 );
                 INSERT INTO region_groups VALUES(1, 'Testland', 'AA', datetime('now'));
-                INSERT INTO nodes VALUES(7, 'Test node', 'vmess', 'active', 1, '203.0.113.7', 'AA', 1);
+                INSERT INTO nodes (
+                    id, fingerprint, name, protocol, server, server_port, outbound_json,
+                    exit_ip, region_code, region_name, status, enabled, group_id,
+                    checked_at, last_success_at, created_at, last_seen_at
+                ) VALUES (
+                    7, 'test-node-7', 'Test node', 'vmess', 'node.example', 443,
+                    '{"type":"vmess","server":"node.example","server_port":443}',
+                    '203.0.113.7', 'AA', 'Testland', 'active', 1, 1,
+                    datetime('now'), datetime('now'), datetime('now'), datetime('now')
+                );
                 INSERT INTO region_selections VALUES(1, 7, datetime('now'));
                 INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
                 INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
