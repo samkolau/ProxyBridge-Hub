@@ -162,7 +162,9 @@ class RegionActivationTests(unittest.TestCase):
                     group_id INTEGER,
                     name TEXT,
                     node_id INTEGER,
-                    enabled INTEGER
+                    enabled INTEGER,
+                    created_at TEXT,
+                    updated_at TEXT
                 )
             """)
             conn.execute(
