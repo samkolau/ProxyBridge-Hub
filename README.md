@@ -147,7 +147,7 @@ sudo /usr/local/sbin/multiregion-manage-region-gateway sync-all
 
 ## 服务说明
 
-- `multiregion-proxy-admin.service`：Gunicorn Web 管理后台。默认监听 `127.0.0.1:50100)；公网 HTTP 模式会按所选模式监听 `0.0.0.0`。
+- `multiregion-proxy-admin.service`：Gunicorn Web 管理后台。默认监听 `127.0.0.1:50100`；公网 HTTP 模式会按所选模式监听 `0.0.0.0`。
 - `multiregion-singbox.service`：共享 sing-box 进程，各地区上游入站仅绑定在 `127.0.0.1`。
 - `multiregion-gateway@CC.service`：每个地区独立的 SOCKS5 / HTTP 账号网关，例如 `multiregion-gateway@JP.service`。
 
