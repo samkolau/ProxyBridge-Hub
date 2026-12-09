@@ -147,6 +147,21 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertNotIn("region_selections", region_query)
         self.assertNotIn("selected_node_id", region_query)
 
+    def test_region_detail_hides_legacy_current_selection_column(self):
+        region_html = self.source.split("REGION_HTML =", 1)[1].split(
+            "# ============================================================\n# 地区详情数据", 1
+        )[0]
+        self.assertNotIn("<th>当前选择</th>", region_html)
+        self.assertNotIn("当前选择节点", region_html)
+        self.assertNotIn("item.selected", region_html)
+        self.assertNotIn("unselect_region_node", region_html)
+
+        detail_loader = self.source.split("def get_region_detail(group_id):", 1)[1].split(
+            "# ============================================================\n# 地区多上游方案管理", 1
+        )[0]
+        self.assertNotIn("region_selections", detail_loader)
+        self.assertNotIn("selected_node_id", detail_loader)
+
     def test_sidebar_links_target_existing_dashboard_sections(self):
         self.assertIn('href="/?view=regions"', self.source)
         self.assertIn('href="/?view=nodes"', self.source)
