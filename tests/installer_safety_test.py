@@ -39,14 +39,17 @@ class InstallerSafetyTests(unittest.TestCase):
     def test_admin_port_and_bind_address_are_installation_configurable(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme_en = (ROOT / "README.en.md").read_text(encoding="utf-8")
         self.assertIn("__ADMIN_PORT__", service)
         self.assertIn("__ADMIN_BIND__", service)
         self.assertNotIn("127.0.0.1:5000", service)
         self.assertIn("默认值：50100", self.source)
         self.assertIn('sock.bind(("0.0.0.0", admin_port))', self.source)
         self.assertIn("不能与内部或外部代理入口端口范围重叠", self.source)
-        self.assertIn("installation-selected bind address and port", readme)
+        self.assertIn("安装时可以修改", readme)
+        self.assertIn("installation-selected bind address and port", readme_en)
         self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme)
+        self.assertNotIn("ssh -L 5000:127.0.0.1:5000", readme_en)
         self.assertIn("admin_access_setup.py", self.source)
 
     def test_failure_and_signals_enter_rollback(self):
