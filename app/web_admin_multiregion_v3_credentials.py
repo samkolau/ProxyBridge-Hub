@@ -254,16 +254,22 @@ body {
     box-shadow: 12px 0 36px rgba(0,0,0,.12);
 }
 .pbh-brand {
-    display: flex;
-    align-items: center;
-    gap: 11px;
+    display: block;
     padding: 3px 9px 24px;
     color: #f5f8fc;
     text-decoration: none;
 }
+.pbh-brand-title-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+}
 .pbh-brand-mark {
     display: grid;
     place-items: center;
+    box-sizing: border-box;
+    flex: 0 0 37px;
     width: 37px;
     height: 37px;
     border-radius: 11px;
@@ -271,9 +277,10 @@ body {
     background: linear-gradient(145deg,#5ee3c6,#24ad9b);
     box-shadow: 0 6px 20px rgba(54,198,173,.2);
 }
-.pbh-brand-mark svg { width: 21px; height: 21px; }
-.pbh-brand-name { display:block; font-size:15px; font-weight:750; letter-spacing:.2px; }
-.pbh-brand-sub { display:block; margin-top:3px; color:#8496af; font-size:10px; letter-spacing:1.15px; }
+.pbh-brand-mark svg { display:block; flex:0 0 21px; width:21px; height:21px; }
+.pbh-brand-name { display:block; min-width:0; font-size:14px; line-height:1.4; font-weight:750; letter-spacing:.1px; }
+.pbh-brand-sub { display:block; margin-top:7px; color:#8496af; font-size:10px; line-height:1.45; letter-spacing:.8px; }
+.pbh-brand-desc { display:block; margin-top:3px; color:#71839b; font-size:10px; line-height:1.5; letter-spacing:0; }
 .pbh-nav-label {
     padding: 10px 10px 8px;
     color: #71839c;
@@ -428,29 +435,30 @@ def inject_admin_shell(response):
     nav = f"""
     <aside class="pbh-sidebar" id="pbh-sidebar">
       <a class="pbh-brand" href="/">
-        <span class="pbh-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.7 7.5 4.4 7.5-4.4M12 12v9"/></svg></span>
-        <span><span class="pbh-brand-name">多协议代理桥接与流量中转管理平台</span><span class="pbh-brand-sub">Multi-Protocol Proxy Gateway</span><span class="pbh-brand-sub">多协议上游 · 统一代理入口 · 智能路由与流量管理</span></span>
+        <span class="pbh-brand-title-row">
+          <span class="pbh-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.7 7.5 4.4 7.5-4.4M12 12v9"/></svg></span>
+          <span class="pbh-brand-name">多协议代理桥接与流量中转管理平台</span>
+        </span>
+        <span class="pbh-brand-sub">Multi-Protocol Proxy Gateway</span>
+        <span class="pbh-brand-desc">多协议上游 · 统一代理入口 · 智能路由与流量管理</span>
       </a>
       <div class="pbh-nav-label">工作台</div>
       <nav class="pbh-nav" aria-label="主导航">
         <a class="pbh-nav-link" data-nav="dashboard" href="/">
           <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>仪表盘
         </a>
-        <details class="pbh-nav-group" id="pbh-proxy-group" open>
-          <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></span>代理管理<span class="pbh-nav-chevron">›</span></summary>
+        <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
+        <details class="pbh-nav-group" id="pbh-node-group">
+          <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01M12 7h4M12 17h4"/></svg></span>节点管理<span class="pbh-nav-chevron">›</span></summary>
           <div class="pbh-subnav">
-            <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
-            <details class="pbh-nav-group pbh-nav-nested" id="pbh-node-group">
-              <summary><span class="pbh-nav-icon"></span>节点管理<span class="pbh-nav-chevron">›</span></summary>
-              <div class="pbh-subnav">
-                <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点概览</a>
-                <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
-                <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
-              </div>
-            </details>
-            <a class="pbh-nav-link" data-nav="regions" href="/?view=regions">地区与上游</a>
+            <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点概览</a>
+            <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
+            <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
           </div>
         </details>
+        <a class="pbh-nav-link" data-nav="regions" href="/?view=regions">
+          <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></span>地区与上游
+        </a>
         <a class="pbh-nav-link" data-nav="monitor" href="/?view=monitor">
           <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>连接监控
         </a>
@@ -550,8 +558,8 @@ def inject_admin_shell(response):
         if (selected) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
       });
-      if (["regions","nodes","add-nodes","active-nodes","failed-nodes"].includes(active)) {
-        document.getElementById("pbh-proxy-group")?.setAttribute("open", "");
+      if (["nodes","active-nodes","failed-nodes"].includes(active)) {
+        document.getElementById("pbh-node-group")?.setAttribute("open", "");
       }
       if (title) {
         const page = (document.title || "管理工作台").split(/[|—]/)[0].trim();
@@ -3107,12 +3115,6 @@ DASHBOARD_HTML = """
 """ + STYLE + """
 </head>
 <body>
-
-<header>
-    <h1>多协议代理桥接与流量中转管理平台</h1>
-    <p class="brand-subtitle">Multi-Protocol Proxy Gateway</p>
-    <p>多协议上游 · 统一代理入口 · 智能路由与流量管理</p>
-</header>
 
 <main>
 {% with messages = get_flashed_messages(with_categories=true) %}
