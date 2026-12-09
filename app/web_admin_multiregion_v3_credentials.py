@@ -3276,7 +3276,7 @@ DASHBOARD_HTML = """
         <div class="panel" id="gateway-monitor" style="padding:18px 20px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
                 <div><strong>当前代理连接</strong> <span id="gateway-connection-count" class="muted">正在读取…</span></div>
-                <div class="muted">仅此窗口每 3 秒更新 · <span id="gateway-monitor-updated">--</span></div>
+                <div class="muted">仅此窗口每 5 秒更新 · 离线账号保留 15 秒 · <span id="gateway-monitor-updated">--</span></div>
             </div>
             <div id="gateway-monitor-content" class="empty">正在读取网关连接数据…</div>
         </div>
@@ -3883,7 +3883,8 @@ DASHBOARD_HTML = """
     return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + ' ' + units[i];
   };
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  let emptyStreak = 0;
+  const RETAIN_MISSING_MS = 15000;
+  const accountCache = new Map();
   let monitorTimer = null;
   let monitorBusy = false;
 
@@ -3900,35 +3901,55 @@ DASHBOARD_HTML = """
       if (!Array.isArray(data.accounts)) {
         throw new Error('API 返回格式异常：缺少 accounts 数组');
       }
-      const rows = data.accounts;
-      const connections = Number(data.connection_count || 0);
 
-      if (!rows.length) {
-        emptyStreak += 1;
-        if (emptyStreak >= 3) {
-          if (box.dataset.hasData === '1' || box.dataset.emptyConfirmed !== '1') {
-            box.innerHTML = '<div class="empty">当前没有在线账号</div>';
-            box.dataset.emptyConfirmed = '1';
-          }
-          count.textContent = '（0 个账号 · 0 条连接）';
-          box.dataset.hasData = '';
-          updated.textContent = '连续 3 次未检测到在线连接 · ' + new Date().toLocaleTimeString();
-        } else {
-          if (box.dataset.hasData !== '1') {
-            box.innerHTML = '<div class="empty">暂时未检测到在线连接，确认中（' + emptyStreak + '/3）</div>';
-          }
-          updated.textContent = '暂时未检测到在线连接，确认中（' + emptyStreak + '/3）' +
-            (box.dataset.hasData === '1' ? '，保留上次有效数据' : '');
+      const now = Date.now();
+      const liveRows = data.accounts;
+      const liveKeys = new Set();
+      let liveConnections = 0;
+
+      for (const row of liveRows) {
+        const key = String(row.account_id ?? [row.region_code, row.username, row.protocol].join('|'));
+        liveKeys.add(key);
+        liveConnections += Number(row.active_connections || 0);
+        accountCache.set(key, {row: {...row}, lastSeen: now});
+      }
+
+      for (const [key, cached] of accountCache) {
+        if (!liveKeys.has(key) && now - cached.lastSeen >= RETAIN_MISSING_MS) {
+          accountCache.delete(key);
         }
+      }
+
+      const displayRows = [];
+      for (const [key, cached] of accountCache) {
+        if (liveKeys.has(key)) {
+          displayRows.push(cached.row);
+        } else {
+          displayRows.push({
+            ...cached.row,
+            active_connections: 0,
+            upload_rate: 0,
+            download_rate: 0
+          });
+        }
+      }
+      displayRows.sort((a, b) =>
+        String(a.region_code).localeCompare(String(b.region_code)) ||
+        String(a.username).localeCompare(String(b.username))
+      );
+
+      if (!displayRows.length) {
+        box.innerHTML = '<div class="empty">当前没有在线账号</div>';
+        count.textContent = '（0 个账号 · 0 条连接）';
+        box.dataset.hasData = '';
+        updated.textContent = '当前没有在线连接 · ' + new Date().toLocaleTimeString();
       } else {
-        emptyStreak = 0;
-        box.dataset.emptyConfirmed = '';
         const table = box.querySelector('table');
         if (!table) {
           box.innerHTML = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1050px"><thead><tr><th>地区</th><th>账号</th><th>协议</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>最早连接开始</th></tr></thead><tbody></tbody></table></div>';
         }
         const tbody = box.querySelector('tbody');
-        tbody.innerHTML = rows.map(x =>
+        tbody.innerHTML = displayRows.map(x =>
           '<tr><td>' + esc(x.region_code) +
           '</td><td>' + esc(x.username) +
           '</td><td>' + esc(x.protocol) +
@@ -3939,16 +3960,17 @@ DASHBOARD_HTML = """
           '</td><td>' + fmt(x.bytes_down) +
           '</td><td>' + esc(x.started_at || '-') + '</td></tr>'
         ).join('');
-        count.textContent = '（' + rows.length + ' 个账号 · ' + connections + ' 条连接）';
+        count.textContent = '（' + displayRows.length + ' 个账号 · ' + liveConnections + ' 条连接）';
         box.dataset.hasData = '1';
-        updated.textContent = '更新于 ' + new Date().toLocaleTimeString();
+        updated.textContent = '更新于 ' + new Date().toLocaleTimeString() +
+          (displayRows.length > liveRows.length ? ' · 暂时保留离线账号' : '');
       }
     } catch (e) {
       updated.textContent = '刷新失败，保留上次数据：' + e.message;
     } finally {
       monitorBusy = false;
       if (new URLSearchParams(window.location.search).get('view') === 'monitor') {
-        monitorTimer = window.setTimeout(refreshMonitor, 3000);
+        monitorTimer = window.setTimeout(refreshMonitor, 5000);
       }
     }
   }
