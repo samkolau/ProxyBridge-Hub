@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - solution-b
+      - main
   pull_request:
     branches:
       - solution-b
