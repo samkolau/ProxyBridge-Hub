@@ -965,7 +965,7 @@ def get_region_detail(group_id):
             nodes.append(item)
 
         profile_rows = conn.execute("""
-            SELECT p.profile_key, p.name, p.node_id, p.enabled,
+            SELECT p.profile_key, p.group_id, p.name, p.node_id, p.enabled,
                    n.name AS node_name, n.protocol AS node_protocol,
                    n.exit_ip, n.status AS node_status, n.enabled AS node_enabled,
                    n.region_code AS node_region_code,
@@ -1006,7 +1006,8 @@ def get_region_detail(group_id):
                 and profile["node_enabled"] == 1
                 and bool(profile["exit_ip"])
                 and bool(profile["node_region_code"])
-                and profile["node_region_code"].upper() == profile["group_region_code"].upper()
+                and (profile.get("node_region_code") or "").upper()
+                    == (profile.get("group_region_code") or "").upper()
                 and profile["node_group_id"] == profile["group_id"]
             )
             upstream_profiles.append(profile)
