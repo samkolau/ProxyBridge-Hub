@@ -24,6 +24,7 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('python3 - "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$ADMIN_PORT" "$PORT_RANGE_SIZE" <<\'PY\'', self.source)
         self.assertIn("PORT_RANGE_SIZE=600", self.source)
         self.assertIn("PROXY_START_PORT > 64936", self.source)
+        self.assertIn("内部代理入口起始端口必须在 1024-64936", self.source)
         self.assertIn("EXTERNAL_PROXY_START_PORT > 64936", self.source)
         self.assertIn("range(start, start + range_size)", self.source)
         self.assertIn("不能重叠", self.source)

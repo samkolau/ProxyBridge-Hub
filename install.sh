@@ -178,7 +178,7 @@ if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#PROXY_START_PORT} > 5 )); th
 fi
 PROXY_START_PORT=$((10#$PROXY_START_PORT))
 if (( PROXY_START_PORT < 1024 || PROXY_START_PORT > 64936 )); then
-  echo "内部代理入口起始端口必须在 1024-59517。" >&2
+  echo "内部代理入口起始端口必须在 1024-64936。" >&2
   exit 1
 fi
 DEFAULT_EXTERNAL_PORT=$((PROXY_START_PORT + PORT_RANGE_SIZE + 1))
