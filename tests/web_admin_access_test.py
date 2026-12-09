@@ -61,8 +61,9 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertNotIn("批量代理入口模式", self.source)
         self.assertNotIn("def set_proxy_access_mode():", self.source)
         self.assertNotIn(">设为当前</button>", self.source)
-        self.assertIn('id="proxy-public-address"', self.source)
-        self.assertIn("url_for('set_proxy_public_host')", self.source)
+        self.assertNotIn('id="proxy-public-address"', self.source)
+        self.assertNotIn("保存公网连接地址", self.source)
+        self.assertIn('id="admin-password"', self.source)
 
     def test_region_node_detection_and_delete_have_separate_columns(self):
         region_html = self.source.split('REGION_HTML =', 1)[1]
@@ -107,13 +108,30 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('action="{{ url_for(\'change_admin_password\') }}"', self.source)
         self.assertIn('管理员密码已修改，请使用新密码重新登录。', self.source)
 
+
+    def test_dashboard_sections_are_split_into_independent_views(self):
+        self.assertIn('dashboard: ["使用流程（请按顺序操作）", "代理入口概况"]', self.source)
+        self.assertIn('monitor: ["实时连接监控"]', self.source)
+        self.assertIn('nodes: ["节点检测状态"]', self.source)
+        self.assertIn('regions: ["未分类节点", "地区分类管理与节点分布"]', self.source)
+        self.assertIn('settings: ["系统设置"]', self.source)
+        self.assertIn('tablePanel.insertBefore(form, tablePanel.firstChild)', self.source)
+        self.assertIn('section.querySelector("h2")', self.source)
+
     def test_sidebar_links_target_existing_dashboard_sections(self):
-        self.assertIn('href="/#region-management"', self.source)
-        self.assertIn('href="/#node-management"', self.source)
-        self.assertIn('href="/#gateway-monitor"', self.source)
-        self.assertIn('href="/#proxy-public-address"', self.source)
+        self.assertIn('href="/?view=regions"', self.source)
+        self.assertIn('href="/?view=nodes"', self.source)
+        self.assertIn('href="/?view=monitor"', self.source)
+        self.assertIn('href="/?view=settings"', self.source)
         self.assertIn('id="region-management"', self.source)
         self.assertIn('id="node-management"', self.source)
+        self.assertIn('多协议代理桥接与流量中转管理平台', self.source)
+        self.assertIn('多协议上游 · 统一代理入口 · 智能路由与流量管理', self.source)
+        self.assertIn('pbh-connection-examples', self.source)
+        self.assertIn('color:#d8b4fe', self.source)
+        self.assertIn('当前选择节点', self.source)
+        self.assertIn('if (!keep.includes(name)) section.remove();', self.source)
+        self.assertIn('form[action*="auto-group"]', self.source)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
