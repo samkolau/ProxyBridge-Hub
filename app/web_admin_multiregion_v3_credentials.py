@@ -480,7 +480,7 @@ def inject_admin_shell(response):
         title.textContent = page || "管理工作台";
       }
       document.querySelectorAll("a").forEach(link => {
-        if ((link.textContent || "").trim().replace(/^←\s*/, "") === "返回仪表盘") {
+        if ((link.textContent || "").trim().replace(/^←\\s*/, "") === "返回仪表盘") {
           link.style.display = "none";
         }
       });
