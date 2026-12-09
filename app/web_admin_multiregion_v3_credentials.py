@@ -157,6 +157,32 @@ def _check_admin_password(password):
     )
     return hmac.compare_digest(candidate, bytes.fromhex(record["password_hash"]))
 
+def _atomic_write_private_file(path, content):
+    """Atomically replace a private credential file with mode 0600."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def _rotate_session_signing_key():
+    """Invalidate every existing admin session after a credential change."""
+    new_key = secrets.token_urlsafe(48)
+    _atomic_write_private_file(SESSION_KEY_PATH, new_key)
+    app.secret_key = new_key
+
+
 def get_csrf_token():
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
@@ -3670,8 +3696,9 @@ DASHBOARD_HTML = """
     </section>
 
     <section class="section" id="proxy-public-address">
-        <h2>公网连接地址</h2>
+        <h2>系统设置</h2>
         <div class="panel" style="padding:18px">
+            <h3>公网连接地址</h3>
             <p>当前配置：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
             <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -3679,6 +3706,24 @@ DASHBOARD_HTML = """
                 <button type="submit">保存公网连接地址</button>
             </form>
             <p class="muted" style="margin-top:12px">此地址用于生成外部代理连接示例，不会自动开放监听。请进入对应地区详情页，独立启用需要的内部或外部代理入口，并在云安全组/UFW 放行相应 TCP 端口。</p>
+        </div>
+
+        <div class="panel" id="admin-password" style="padding:18px;margin-top:15px">
+            <h3>修改管理员密码</h3>
+            <p class="muted">修改后将使所有已登录的管理员会话失效，需要使用新密码重新登录。</p>
+            <form method="POST" action="{{ url_for('change_admin_password') }}" style="display:grid;gap:10px;max-width:480px">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label>当前密码
+                    <input type="password" name="current_password" required autocomplete="current-password">
+                </label>
+                <label>新密码（至少 12 位）
+                    <input type="password" name="new_password" required minlength="12" autocomplete="new-password">
+                </label>
+                <label>确认新密码
+                    <input type="password" name="confirm_password" required minlength="12" autocomplete="new-password">
+                </label>
+                <button type="submit">修改管理员密码</button>
+            </form>
         </div>
     </section>
 
@@ -4611,6 +4656,55 @@ def credential_result(token):
     return response
 
 
+@app.route("/admin-password", methods=["POST"])
+def change_admin_password():
+    current_password = request.form.get("current_password", "")
+    new_password = request.form.get("new_password", "")
+    confirm_password = request.form.get("confirm_password", "")
+
+    if not _check_admin_password(current_password):
+        flash("当前管理员密码不正确。", "error")
+        return redirect(url_for("dashboard") + "#admin-password")
+    if len(new_password) < 12:
+        flash("新密码至少需要 12 位。", "error")
+        return redirect(url_for("dashboard") + "#admin-password")
+    if not hmac.compare_digest(new_password, confirm_password):
+        flash("两次输入的新密码不一致。", "error")
+        return redirect(url_for("dashboard") + "#admin-password")
+    if hmac.compare_digest(current_password, new_password):
+        flash("新密码不能与当前密码相同。", "error")
+        return redirect(url_for("dashboard") + "#admin-password")
+
+    old_record = _admin_auth_record()
+    if not old_record:
+        abort(503)
+    rounds = int(old_record.get("rounds", ADMIN_HASH_ROUNDS))
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", new_password.encode("utf-8"), salt, rounds)
+    updated_record = {
+        "version": int(old_record.get("version", 1)),
+        "salt": salt.hex(),
+        "password_hash": digest.hex(),
+        "rounds": rounds,
+    }
+    old_auth_content = ADMIN_AUTH_PATH.read_text(encoding="utf-8")
+    try:
+        _atomic_write_private_file(
+            ADMIN_AUTH_PATH,
+            json.dumps(updated_record, indent=2),
+        )
+        _rotate_session_signing_key()
+    except Exception:
+        # If session-key rotation fails, restore the previous credential record.
+        _atomic_write_private_file(ADMIN_AUTH_PATH, old_auth_content)
+        app.logger.exception("管理员密码修改失败")
+        flash("密码修改未完成，请稍后重试。", "error")
+        return redirect(url_for("dashboard") + "#admin-password")
+
+    session.clear()
+    return redirect(url_for("admin_login", changed="1"))
+
+
 @app.route("/proxy-public-host", methods=["POST"])
 def set_proxy_public_host():
     value = request.form.get("public_host", "").strip()
@@ -4739,7 +4833,7 @@ def internal_error(error):
 # 管理员登录与地区账号管理
 # ============================================================
 
-ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录 | ProxyBridge Hub</title><style>body{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:white;padding:28px;border-radius:12px;width:min(360px,calc(100% - 48px));box-shadow:0 4px 24px #0001}input{box-sizing:border-box;width:100%;padding:11px;margin:10px 0;border:1px solid #ccd2d8;border-radius:7px}button{padding:10px 18px;border:0;border-radius:7px;background:#2457a7;color:white;width:100%}.err{color:#b42318}</style><div class="box"><h2>ProxyBridge Hub</h2><p>多协议代理桥接与流量中转管理平台</p>{% if error %}<p class="err">{{ error }}</p>{% endif %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="password" name="password" placeholder="管理员密码" required autofocus><button>登录</button></form></div></html>"""
+ADMIN_LOGIN_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录 | ProxyBridge Hub</title><style>body{font-family:system-ui;background:#f4f6f8;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:white;padding:28px;border-radius:12px;width:min(360px,calc(100% - 48px));box-shadow:0 4px 24px #0001}input{box-sizing:border-box;width:100%;padding:11px;margin:10px 0;border:1px solid #ccd2d8;border-radius:7px}button{padding:10px 18px;border:0;border-radius:7px;background:#2457a7;color:white;width:100%}.err{color:#b42318}.ok{color:#16734a;background:#e9f8ef;padding:9px;border-radius:7px}</style><div class="box"><h2>ProxyBridge Hub</h2><p>多协议代理桥接与流量中转管理平台</p>{% if success %}<p class="ok">{{ success }}</p>{% endif %}{% if error %}<p class="err">{{ error }}</p>{% endif %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="password" name="password" placeholder="管理员密码" required autofocus autocomplete="current-password"><button>登录</button></form></div></html>"""
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -4747,6 +4841,7 @@ def admin_login():
     if not ADMIN_AUTH_PATH.exists():
         return "管理员密码尚未初始化。请在本机命令行运行：python web_admin_multiregion.py --init-admin", 503
     error = None
+    success = "管理员密码已修改，请使用新密码重新登录。" if request.args.get("changed") == "1" else None
     if request.method == "POST":
         now = time.time()
         key = request.remote_addr or "local"
@@ -4766,7 +4861,7 @@ def admin_login():
             failures += 1
             _login_failures[key] = (0, now + 300) if failures >= 5 else (failures, 0)
             error = "管理员密码错误。"
-    return render_template_string(ADMIN_LOGIN_HTML, error=error, csrf_token=get_csrf_token)
+    return render_template_string(ADMIN_LOGIN_HTML, error=error, success=success, csrf_token=get_csrf_token)
 
 @app.route("/logout", methods=["POST"])
 def admin_logout():
