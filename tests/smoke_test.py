@@ -31,7 +31,7 @@ def run(args, env):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="multicountry-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="multiregion-smoke-") as tmp:
         root = Path(tmp)
         data, config = root / "data", root / "config"
         data.mkdir(); config.mkdir()
@@ -47,16 +47,16 @@ def main():
             encoding="utf-8",
         )
         env = os.environ.copy()
-        env["MULTICOUNTRY_DATA_DIR"] = str(data)
-        env["MULTICOUNTRY_CONFIG_DIR"] = str(config)
-        parser = APP / "singbox_link_parser_multicountry.py"
+        env["MULTIREGION_DATA_DIR"] = str(data)
+        env["MULTIREGION_CONFIG_DIR"] = str(config)
+        parser = APP / "singbox_link_parser_multiregion.py"
 
         # Regression: parser default generated artifacts must live in writable config/,
         # never in the read-only application source directory.
         parser_source = parser.read_text(encoding="utf-8")
-        assert 'default=CONFIG_DIR / "sing-box-country-entrypoints.json"' in parser_source
+        assert 'default=CONFIG_DIR / "sing-box-region-entrypoints.json"' in parser_source
         assert 'default=CONFIG_DIR / "gateway-endpoints.json"' in parser_source
-        web_source = (APP / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        web_source = (APP / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
         assert 'import_dir = DATA_DIR / "tmp"' in web_source
         assert 'dir=str(import_dir)' in web_source
         assert 'dir=str(SCRIPT_DIR)' not in web_source
@@ -67,9 +67,9 @@ def main():
         # Re-importing an identical failed node must keep its database ID and
         # enqueue it for recheck instead of silently treating it as a no-op.
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE nodes SET status='failed',exit_ip=NULL,country_code=NULL,country_name=NULL WHERE id=1")
-            conn.execute("UPDATE nodes SET status='active',exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan' WHERE id=2")
-            conn.execute("UPDATE nodes SET status='active',exit_ip='192.0.2.30',country_code='JP',country_name='Japan' WHERE id=3")
+            conn.execute("UPDATE nodes SET status='failed',exit_ip=NULL,region_code=NULL,region_name=NULL WHERE id=1")
+            conn.execute("UPDATE nodes SET status='active',exit_ip='198.51.100.20',region_code='TW',region_name='Taiwan' WHERE id=2")
+            conn.execute("UPDATE nodes SET status='active',exit_ip='192.0.2.30',region_code='JP',region_name='Japan' WHERE id=3")
             conn.commit()
         duplicate_out = run([
             sys.executable, str(parser), "--db", str(db), "import",
@@ -82,17 +82,17 @@ def main():
             assert conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] == 3
 
         with sqlite3.connect(db) as conn:
-            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
-            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
-            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Taiwan','TW',datetime('now'))")
-            conn.execute("INSERT INTO country_groups(name,country_code,created_at) VALUES('Synthetic Japan','JP',datetime('now'))")
+            conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
+            conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
+            conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic Taiwan','TW',datetime('now'))")
+            conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic Japan','JP',datetime('now'))")
             gids = {
                 row[1]: row[0]
-                for row in conn.execute("SELECT id,country_code FROM country_groups")
+                for row in conn.execute("SELECT id,region_code FROM region_groups")
             }
-            conn.execute("UPDATE nodes SET exit_ip='203.0.113.10',country_code='TH',country_name='Thailand',status='active',group_id=? WHERE id=1", (gids["TH"],))
-            conn.execute("UPDATE nodes SET exit_ip='198.51.100.20',country_code='TW',country_name='Taiwan',status='active',group_id=? WHERE id=2", (gids["TW"],))
-            conn.execute("UPDATE nodes SET exit_ip='192.0.2.30',country_code='JP',country_name='Japan',status='active',group_id=? WHERE id=3", (gids["JP"],))
+            conn.execute("UPDATE nodes SET exit_ip='203.0.113.10',region_code='TH',region_name='Thailand',status='active',group_id=? WHERE id=1", (gids["TH"],))
+            conn.execute("UPDATE nodes SET exit_ip='198.51.100.20',region_code='TW',region_name='Taiwan',status='active',group_id=? WHERE id=2", (gids["TW"],))
+            conn.execute("UPDATE nodes SET exit_ip='192.0.2.30',region_code='JP',region_name='Japan',status='active',group_id=? WHERE id=3", (gids["JP"],))
             conn.commit()
 
         run([sys.executable, str(parser), "--db", str(db), "node", "select", "--id", "1"], env)
@@ -101,7 +101,7 @@ def main():
         # Two independent upstream profiles may intentionally select the same source node.
         with sqlite3.connect(db) as conn:
             jp_group = conn.execute(
-                "SELECT id FROM country_groups WHERE country_code='JP'"
+                "SELECT id FROM region_groups WHERE region_code='JP'"
             ).fetchone()[0]
             conn.execute("""
                 INSERT INTO upstream_profiles
@@ -111,35 +111,35 @@ def main():
             conn.commit()
 
         run([sys.executable, str(parser), "--db", str(db), "endpoint", "init"], env)
-        for country in ("JP", "TW"):
+        for region in ("JP", "TW"):
             for protocol in ("socks5", "http"):
                 run([sys.executable, str(parser), "--db", str(db), "endpoint", "disable",
-                     "--country", country, "--protocol", protocol], env)
+                     "--region", region, "--protocol", protocol], env)
         with sqlite3.connect(db) as conn:
-            us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US') ORDER BY protocol").fetchall()
-            th_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH') ORDER BY protocol").fetchall()
+            us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM region_groups WHERE region_code='US') ORDER BY protocol").fetchall()
+            th_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH') ORDER BY protocol").fetchall()
         assert {int(row[1]) for row in us_ports} == {32000, 32001}, us_ports
         # Countries outside the built-in port map must receive two unique
         # ports automatically; no manual port entry is needed in the UI.
         assert len(th_ports) == 2 and all(row[1] for row in th_ports), th_ports
         assert len({int(row[1]) for row in th_ports}) == 2, th_ports
         socks_port, http_port = free_port(), free_port()
-        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "socks5", "--port", str(socks_port)], env)
-        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--country", "TH", "--protocol", "http", "--port", str(http_port)], env)
-        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5"], env)
-        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "http"], env)
-        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--country", "TH", "--protocol", "socks5", "--mode", "public"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--region", "TH", "--protocol", "socks5", "--port", str(socks_port)], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "set", "--region", "TH", "--protocol", "http", "--port", str(http_port)], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--region", "TH", "--protocol", "socks5"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--region", "TH", "--protocol", "http"], env)
+        run([sys.executable, str(parser), "--db", str(db), "endpoint", "enable", "--region", "TH", "--protocol", "socks5", "--mode", "public"], env)
 
         # The root gateway helper delegates all nodes.db reads/writes to this
         # application-owned CLI; verify its snapshot/rollback contract.
         endpoint_rows = json.loads(run([
             sys.executable, str(parser), "--db", str(db), "gateway-db", "list-endpoints"
         ], env))
-        assert any(row["country_code"] == "TH" for row in endpoint_rows)
+        assert any(row["region_code"] == "TH" for row in endpoint_rows)
         with sqlite3.connect(db) as conn:
             old_internal_port = conn.execute("""
                 SELECT internal_port FROM proxy_endpoints
-                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH')
                   AND protocol='socks5'
             """).fetchone()[0]
         changed_port = free_port()
@@ -151,7 +151,7 @@ def main():
         with sqlite3.connect(db) as conn:
             assert conn.execute("""
                 SELECT internal_port FROM proxy_endpoints
-                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH')
                   AND protocol='socks5'
             """).fetchone()[0] == changed_port
         run([
@@ -161,29 +161,29 @@ def main():
         with sqlite3.connect(db) as conn:
             assert conn.execute("""
                 SELECT internal_port FROM proxy_endpoints
-                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH')
                   AND protocol='socks5'
             """).fetchone()[0] == old_internal_port
         with sqlite3.connect(db) as conn:
             us_ranges = conn.execute("""
                 SELECT internal_port, external_port
                 FROM proxy_endpoints
-                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='US')
+                WHERE group_id=(SELECT id FROM region_groups WHERE region_code='US')
                 ORDER BY protocol
             """).fetchall()
             th_listener_state = conn.execute("""
                 SELECT internal_enabled, external_enabled
                 FROM proxy_endpoints
-                WHERE group_id=(SELECT id FROM country_groups WHERE country_code='TH')
+                WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH')
                   AND protocol='socks5'
             """).fetchone()
         assert all(int(external) - int(internal) == 6000 for internal, external in us_ranges), us_ranges
         assert th_listener_state == (1, 1), th_listener_state
 
-        country_codes = json.loads(run([
+        region_codes = json.loads(run([
             sys.executable, str(parser), "--db", str(db), "gateway-db", "list-countries"
         ], env))
-        assert {"TH", "US", "TW", "JP"}.issubset(set(country_codes))
+        assert {"TH", "US", "TW", "JP"}.issubset(set(region_codes))
         with sqlite3.connect(db) as conn:
             original_mode_rows = conn.execute("""
                 SELECT id, enabled, internal_enabled, external_enabled, listen_host
@@ -210,7 +210,7 @@ def main():
             """).fetchall()
         assert restored_mode_rows == original_mode_rows
 
-        singbox_config = config / "sing-box-country-entrypoints.json"
+        singbox_config = config / "sing-box-region-entrypoints.json"
         gateway_config = config / "gateway-endpoints.json"
         run([sys.executable, str(parser), "--db", str(db), "entrypoints",
              "--output", str(singbox_config), "--report", str(config / "report.json"),
@@ -222,7 +222,7 @@ def main():
         assert len(gwc["endpoints"]) == 3
         th_socks_modes = {
             ep["access_mode"]: ep for ep in gwc["endpoints"]
-            if ep["country_code"] == "TH" and ep["protocol"] == "socks5"
+            if ep["region_code"] == "TH" and ep["protocol"] == "socks5"
         }
         assert set(th_socks_modes) == {"internal", "public"}, th_socks_modes
         assert th_socks_modes["internal"]["listen_host"] == "127.0.0.1"
@@ -246,7 +246,7 @@ def main():
         assert gwc_again["upstreams"] == first_upstreams
         assert {item["tag"]: item["listen_port"] for item in sb_again["inbounds"]} == first_internal_ports
 
-        spec = importlib.util.spec_from_file_location("gateway_module", APP / "account_gateway_multicountry.py")
+        spec = importlib.util.spec_from_file_location("gateway_module", APP / "account_gateway_multiregion.py")
         gateway_module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gateway_module)
         gateway_module.init_db(account_db)
@@ -259,7 +259,7 @@ def main():
         jp_account = gateway_module.verify_account(account_db, "JP", "socks5", "jp-profile-user", "fake-password-456")
         assert jp_account and jp_account["upstream_profile_key"] == "jp-upstream-2"
         resolver = gateway_module.Gateway(SimpleNamespace(
-            country="JP", db=str(account_db), config=str(gateway_config)
+            region="JP", db=str(account_db), config=str(gateway_config)
         ))
         selected_upstream = resolver.upstream_for(jp_account)
         assert selected_upstream["profile_name"] == "上游2"
@@ -273,13 +273,13 @@ def main():
         ]
         runtime_config["endpoints"] = [
             ep for ep in runtime_config["endpoints"]
-            if ep["country_code"] == "TH" and ep.get("access_mode") == "internal"
+            if ep["region_code"] == "TH" and ep.get("access_mode") == "internal"
         ]
         runtime_config["upstreams"] = {"TH": runtime_config["upstreams"]["TH"]}
         runtime_gateway = config / "gateway-loopback.json"
         runtime_gateway.write_text(json.dumps(runtime_config), encoding="utf-8")
-        proc = subprocess.Popen([sys.executable, str(APP / "account_gateway_multicountry.py"),
-                                 "--db", str(account_db), "serve", "--country", "TH", "--config", str(runtime_gateway)],
+        proc = subprocess.Popen([sys.executable, str(APP / "account_gateway_multiregion.py"),
+                                 "--db", str(account_db), "serve", "--region", "TH", "--config", str(runtime_gateway)],
                                 cwd=APP, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             ready = set()
@@ -307,7 +307,7 @@ def main():
         print("PASS: import 3 protocols (no live network probe)")
         print("PASS: re-importing an identical failed node queues the existing row without creating a duplicate")
         print("PASS: Web upload temp files and generated config defaults target writable data/config directories")
-        print("PASS: synthetic country classification and manual node selection")
+        print("PASS: synthetic region classification and manual node selection")
         print("PASS: SOCKS5/HTTP endpoint initialization, independent port ranges and simultaneous internal/public listeners")
         print("PASS: sing-box and gateway config generation; private sing-box bind")
         print("PASS: multiple upstream profiles can share one original node while receiving distinct private inbounds")
@@ -315,50 +315,50 @@ def main():
         print("PASS: account DB, password hash verification and wrong-password rejection")
         print("PASS: gateway process starts and binds both local test ports")
 
-        # Pure-function tests for the new per-country gateway controller.
-        manager_path = ROOT / "bin" / "manage_country_gateway.py"
+        # Pure-function tests for the new per-region gateway controller.
+        manager_path = ROOT / "bin" / "manage_region_gateway.py"
         manager_source = manager_path.read_text(encoding="utf-8")
         access_helper_source = (ROOT / "bin" / "set_proxy_access_mode.py").read_text(encoding="utf-8")
-        gateway_unit_source = (ROOT / "systemd" / "multicountry-gateway@.service").read_text(encoding="utf-8")
+        gateway_unit_source = (ROOT / "systemd" / "multiregion-gateway@.service").read_text(encoding="utf-8")
         installer_source = (ROOT / "install.sh").read_text(encoding="utf-8")
         assert "sqlite3" not in manager_source, "root helper must not import or access SQLite"
         assert "sqlite3" not in access_helper_source, "access-mode helper must not import or access SQLite"
-        assert 'GATEWAY_DIR = Path("/var/lib/multicountry-proxy/gateways")' in manager_source
-        assert "ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/logs" in gateway_unit_source
-        assert "ReadOnlyPaths=/var/lib/multicountry-proxy/gateways" in gateway_unit_source
-        assert "/var/lib/multicountry-proxy/gateways/%i.json" in gateway_unit_source
-        assert "runuser -u multicountry -- env" in installer_source
-        assert 'install -d -o root -g multicountry -m 0750 "$PREFIX/bin"' in installer_source
-        assert "chown -R multicountry:multicountry \\\n  \"$PREFIX/app\" \"$PREFIX/data\" \"$PREFIX/config\" \"$PREFIX/secrets\" \"$PREFIX/logs\"" in installer_source
-        manager_spec = importlib.util.spec_from_file_location("country_gateway_manager", manager_path)
+        assert 'GATEWAY_DIR = Path("/var/lib/multiregion-proxy/gateways")' in manager_source
+        assert "ReadWritePaths=/opt/multiregion-proxy/data /opt/multiregion-proxy/logs" in gateway_unit_source
+        assert "ReadOnlyPaths=/var/lib/multiregion-proxy/gateways" in gateway_unit_source
+        assert "/var/lib/multiregion-proxy/gateways/%i.json" in gateway_unit_source
+        assert "runuser -u multiregion -- env" in installer_source
+        assert 'install -d -o root -g multiregion -m 0750 "$PREFIX/bin"' in installer_source
+        assert "chown -R multiregion:multiregion \\\n  \"$PREFIX/app\" \"$PREFIX/data\" \"$PREFIX/config\" \"$PREFIX/secrets\" \"$PREFIX/logs\"" in installer_source
+        manager_spec = importlib.util.spec_from_file_location("region_gateway_manager", manager_path)
         manager = importlib.util.module_from_spec(manager_spec)
         manager_spec.loader.exec_module(manager)
         assert manager.hosts_overlap("0.0.0.0", "172.17.0.1")
         assert manager.hosts_overlap("127.0.0.1", "127.0.0.1")
         assert not manager.hosts_overlap("127.0.0.1", "172.17.0.1")
-        country_cfg = manager.build_country_config(
+        region_cfg = manager.build_region_config(
             "JP",
             {"upstreams": {"JP": {"host": "127.0.0.1", "port": 24002, "username": "u", "password": "p"}}},
-            [{"country_code": "JP", "protocol": "socks5", "enabled": 0, "listen_port": 21003}],
+            [{"region_code": "JP", "protocol": "socks5", "enabled": 0, "listen_port": 21003}],
             "internal",
         )
-        assert country_cfg["endpoints"] == []
-        assert set(country_cfg["upstreams"]) == {"JP"}
-        dual_country_cfg = manager.build_country_config(
+        assert region_cfg["endpoints"] == []
+        assert set(region_cfg["upstreams"]) == {"JP"}
+        dual_region_cfg = manager.build_region_config(
             "JP",
             {"upstreams": {"JP": {"host": "127.0.0.1", "port": 24002, "username": "u", "password": "p"}}},
             [{
-                "country_code": "JP", "protocol": "socks5",
+                "region_code": "JP", "protocol": "socks5",
                 "internal_enabled": 1, "internal_port": 51003,
                 "external_enabled": 1, "external_port": 57003,
             }],
             "internal",
         )
-        assert {ep["access_mode"] for ep in dual_country_cfg["endpoints"]} == {"internal", "public"}
-        assert {ep["listen_host"] for ep in dual_country_cfg["endpoints"]} == {"172.17.0.1", "0.0.0.0"}
+        assert {ep["access_mode"] for ep in dual_region_cfg["endpoints"]} == {"internal", "public"}
+        assert {ep["listen_host"] for ep in dual_region_cfg["endpoints"]} == {"172.17.0.1", "0.0.0.0"}
         try:
             manager.validate_endpoint_conflicts([{
-                "country_code": "JP", "protocol": "socks5",
+                "region_code": "JP", "protocol": "socks5",
                 "internal_enabled": 1, "internal_port": 51003,
                 "external_enabled": 1, "external_port": 51003,
             }])
@@ -368,16 +368,16 @@ def main():
             raise AssertionError("internal/public wildcard port collision was not detected")
         try:
             manager.validate_endpoint_conflicts([
-                {"country_code": "JP", "protocol": "socks5", "enabled": 1, "listen_port": 23000},
-                {"country_code": "TH", "protocol": "http", "enabled": 1, "listen_port": 23000},
+                {"region_code": "JP", "protocol": "socks5", "enabled": 1, "listen_port": 23000},
+                {"region_code": "TH", "protocol": "http", "enabled": 1, "listen_port": 23000},
             ], "0.0.0.0")
         except ValueError:
             pass
         else:
             raise AssertionError("wildcard TCP port conflict was not detected")
         assert all(x["listen"] == "127.0.0.1" for x in sb["inbounds"])
-        print("PASS: each selected country receives a private sing-box upstream even when its external endpoints are disabled")
-        print("PASS: country gateway configs isolate one country's endpoints and upstream")
+        print("PASS: each selected region receives a private sing-box upstream even when its external endpoints are disabled")
+        print("PASS: region gateway configs isolate one region's endpoints and upstream")
         print("PASS: wildcard/identical TCP bind conflicts are detected; disjoint addresses are allowed")
         print("NOTE: Web UI runtime is separately dependent on Flask/Gunicorn packages.")
 

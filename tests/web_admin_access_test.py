@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "app" / "web_admin_multicountry_v3_credentials.py"
+APP = ROOT / "app" / "web_admin_multiregion_v3_credentials.py"
 
 
 class WebAdminAccessTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class WebAdminAccessTests(unittest.TestCase):
     def test_http_ssh_tunnel_can_use_session_cookie(self):
         self.assertIn('SESSION_COOKIE_SECURE=_admin_https', self.source)
         self.assertIn('SESSION_COOKIE_PATH="/"', self.source)
-        self.assertIn('MULTICOUNTRY_ADMIN_HTTPS', self.source)
+        self.assertIn('MULTIREGION_ADMIN_HTTPS', self.source)
 
     def test_health_endpoint_is_public_for_readiness_probe(self):
         self.assertIn('@app.route("/healthz")', self.source)
@@ -28,7 +28,7 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('"admin_healthz"', self.source)
 
     def test_forwarded_headers_are_trusted_only_when_explicitly_enabled(self):
-        self.assertIn('MULTICOUNTRY_TRUST_PROXY_HEADERS', self.source)
+        self.assertIn('MULTIREGION_TRUST_PROXY_HEADERS', self.source)
         self.assertIn('if _trust_proxy_headers:', self.source)
         self.assertIn('ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)', self.source)
 

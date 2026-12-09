@@ -1,13 +1,13 @@
-# Multi-country Proxy Manager
+# Multi-region Proxy Manager
 
-Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each country, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
+Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each region, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
 
 ## Security model
 
 - The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
 - The account gateway is the only component that accepts SOCKS5 / HTTP proxy clients. Both protocols require per-account username/password authentication. Authentication is checked against PBKDF2 password hashes in the account database.
-- Each country has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
-- The dashboard's country detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all countries to one mode; individual countries can subsequently run both modes simultaneously.
+- Each region has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
+- The dashboard's region detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all countries to one mode; individual countries can subsequently run both modes simultaneously.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
 - The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
@@ -18,14 +18,14 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 
 - Ubuntu 22.04 / 24.04 (systemd)
 - Python 3 and `python3-venv`
-- Internet access to the official GitHub release endpoints during installation; the installer automatically downloads and validates the latest stable Linux `sing-box` release into `/opt/multicountry-proxy/bin/sing-box` for the server CPU architecture.
-- GeoLite2 Country MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
+- Internet access to the official GitHub release endpoints during installation; the installer automatically downloads and validates the latest stable Linux `sing-box` release into `/opt/multiregion-proxy/bin/sing-box` for the server CPU architecture.
+- GeoLite2 Region MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
 
 Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key in this package or commit it to source control.
 
 ## GeoLite2 database source and license
 
-The installer automatically installs the latest stable official sing-box release and verifies that the `multicountry` service account can execute it. It also downloads the latest `GeoLite2-Country.mmdb` from the P3TERX/GeoLite.mmdb latest Release first, then tries its `download` branch. If both remote sources are unavailable, it uses a valid bundled copy at `data/GeoLite2-Country.mmdb`. The downloaded or bundled file is opened with the project's `maxminddb` Python package before installation; invalid or empty files are rejected.
+The installer automatically installs the latest stable official sing-box release and verifies that the `multiregion` service account can execute it. It also downloads the latest `GeoLite2-Country.mmdb` from the P3TERX/GeoLite.mmdb latest Release first, then tries its `download` branch. If both remote sources are unavailable, it uses a valid bundled copy at `data/GeoLite2-Country.mmdb`. The downloaded or bundled file is opened with the project's `maxminddb` Python package before installation; invalid or empty files are rejected.
 
 The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://www.maxmind.com/en/geolite2/eula) and [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/) terms. The project does not claim ownership of the database.
 
@@ -36,11 +36,11 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite them.
 4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin backend port (default `50100`).
 5. Set the Web administrator password when prompted (at least 12 characters).
-6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multicountry-proxy-admin.service`.
-7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Country automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
+6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multiregion-proxy-admin.service`.
+7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Region automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
 8. Open the exact dashboard URL printed at the end of installation. In loopback-only mode, use the printed SSH tunnel command.
 
-The installer is deliberately **first-install only**. If `/opt/multicountry-proxy` or any target application/system file already exists, it exits without overwriting it. It does not change UFW or cloud security-group rules. It may add one dedicated, uniquely named reverse-proxy configuration and gracefully reload only the selected existing Apache/Nginx/Caddy service after validating the configuration. It enables/starts only the new Web admin service; it does not start sing-box or any country gateway. If installation fails, it rolls back its own new proxy files, restores any Caddyfile import line it added, disables only Apache modules/configs it enabled itself, and removes the new admin service. Existing websites and unrelated services are not intentionally modified.
+The installer is deliberately **first-install only**. If `/opt/multiregion-proxy` or any target application/system file already exists, it exits without overwriting it. It does not change UFW or cloud security-group rules. It may add one dedicated, uniquely named reverse-proxy configuration and gracefully reload only the selected existing Apache/Nginx/Caddy service after validating the configuration. It enables/starts only the new Web admin service; it does not start sing-box or any region gateway. If installation fails, it rolls back its own new proxy files, restores any Caddyfile import line it added, disables only Apache modules/configs it enabled itself, and removes the new admin service. Existing websites and unrelated services are not intentionally modified.
 
 The Web admin backend port must not be opened publicly. In HTTPS reverse-proxy modes, only the selected public HTTPS listener is exposed; Gunicorn remains on loopback. In public HTTP mode Gunicorn binds to all IPv4 interfaces and the selected port must be opened by the operator. The installer never changes host or cloud firewall rules.
 
@@ -49,28 +49,28 @@ The Web admin backend port must not be opened publicly. In HTTPS reverse-proxy m
 For an existing installation, enable the Web admin unit to start automatically after VPS reboot. This changes only the systemd enablement symlink; it does not restart the running admin process or touch the proxy, Apache, MPD-HLS, O11, Xray, or other services:
 
 ```bash
-sudo systemctl enable multicountry-proxy-admin.service
-sudo systemctl is-enabled multicountry-proxy-admin.service
-sudo systemctl is-active multicountry-proxy-admin.service
+sudo systemctl enable multiregion-proxy-admin.service
+sudo systemctl is-enabled multiregion-proxy-admin.service
+sudo systemctl is-active multiregion-proxy-admin.service
 ```
 
-Expected states are `enabled` and `active`. If the admin service is not currently running, start it separately after reviewing the unit with `sudo systemctl start multicountry-proxy-admin.service`.
+Expected states are `enabled` and `active`. If the admin service is not currently running, start it separately after reviewing the unit with `sudo systemctl start multiregion-proxy-admin.service`.
 
-The Web admin unit runs as the unprivileged `multicountry` account. Because its approved operations use sudo, `NoNewPrivileges=false` is required; this does **not** grant a general root shell. The only sudo commands are the fixed project helpers installed as `root:root` mode `0755`, while the sudoers policy is installed as root-owned mode `0440` and validated with `visudo`. Verify an existing server with:
+The Web admin unit runs as the unprivileged `multiregion` account. Because its approved operations use sudo, `NoNewPrivileges=false` is required; this does **not** grant a general root shell. The only sudo commands are the fixed project helpers installed as `root:root` mode `0755`, while the sudoers policy is installed as root-owned mode `0440` and validated with `visudo`. Verify an existing server with:
 
 ```bash
-sudo stat -c '%U:%G %a %n' /usr/local/sbin/multicountry-set-proxy-access
-sudo stat -c '%U:%G %a %n' /usr/local/sbin/multicountry-manage-country-gateway
-sudo stat -c '%U:%G %a %n' /etc/sudoers.d/multicountry-proxy-access
+sudo stat -c '%U:%G %a %n' /usr/local/sbin/multiregion-set-proxy-access
+sudo stat -c '%U:%G %a %n' /usr/local/sbin/multiregion-manage-region-gateway
+sudo stat -c '%U:%G %a %n' /etc/sudoers.d/multiregion-proxy-access
 sudo visudo -c
-sudo -l -U multicountry
+sudo -l -U multiregion
 ```
 
 Both helper files should be `root:root 755`; the sudoers file should be `root:root 440`. If `sudo -l` shows duplicate rules, inspect the actual files under `/etc/sudoers.d` and the include directives in `/etc/sudoers`; do not broaden the allowed commands to resolve duplicates.
 
 ## Proxy port allocation
 
-The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per country in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New countries receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
+The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per region in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New countries receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
 
 ## First-run workflow
 
@@ -78,28 +78,28 @@ Follow the numbered guide on the dashboard in order:
 
 1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
 2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
-3. On the dashboard, use **批量创建国家分类并归类成功节点**. Missing country groups are created automatically, and successful nodes with a recognized country are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its country, the node remains a successful unclassified node and can be manually assigned to a country group; its actual country remains marked unknown.
-4. Open a country detail page. The home page continues to show one row per country; multiple upstreams are managed inside that country's **上游线路管理** tabs (上游1、上游2……). Add as many profiles as needed and select a successfully detected node for each. Different profiles may select the same original node.
+3. On the dashboard, use **批量创建地区分类并归类成功节点**. Missing region groups are created automatically, and successful nodes with a recognized region are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its region, the node remains a successful unclassified node and can be manually assigned to a region group; its actual region remains marked unknown.
+4. Open a region detail page. The home page continues to show one row per region; multiple upstreams are managed inside that region's **上游线路管理** tabs (上游1、上游2……). Add as many profiles as needed and select a successfully detected node for each. Different profiles may select the same original node.
 5. Create proxy accounts and bind each account to one upstream profile. Existing accounts without an explicit profile continue to use the default 上游1. The same account and profile selection work through both internal and public listeners.
-6. In the country detail page, set the internal and external port pairs independently, then enable/disable each SOCKS5/HTTP listener separately. Both sets may be enabled at once.
-7. Generate the sing-box and gateway configurations, review them, then start the shared sing-box and synchronize country gateways:
-   `sudo systemctl enable --now multicountry-singbox.service`
-   `sudo /usr/local/sbin/multicountry-manage-country-gateway sync-all`
-8. Each country gateway routes an authenticated account to its bound upstream profile. The country detail page shows the independent listener states; the dashboard's global access-mode switch is a bulk shortcut. Public use also requires opening only the necessary external TCP ports in the cloud firewall/UFW.
+6. In the region detail page, set the internal and external port pairs independently, then enable/disable each SOCKS5/HTTP listener separately. Both sets may be enabled at once.
+7. Generate the sing-box and gateway configurations, review them, then start the shared sing-box and synchronize region gateways:
+   `sudo systemctl enable --now multiregion-singbox.service`
+   `sudo /usr/local/sbin/multiregion-manage-region-gateway sync-all`
+8. Each region gateway routes an authenticated account to its bound upstream profile. The region detail page shows the independent listener states; the dashboard's global access-mode switch is a bulk shortcut. Public use also requires opening only the necessary external TCP ports in the cloud firewall/UFW.
 
-The Web admin still runs as the unprivileged `multicountry` user. `NoNewPrivileges` is disabled only because sudo's setuid transition cannot work when it is enabled; the sudoers policy grants this account access only to the root-owned, argument-validated project helpers (not a root shell or arbitrary commands). Configuration generation itself does not call `sudo`; service start/synchronization remains a separate SSH step as shown above.
+The Web admin still runs as the unprivileged `multiregion` user. `NoNewPrivileges` is disabled only because sudo's setuid transition cannot work when it is enabled; the sudoers policy grants this account access only to the root-owned, argument-validated project helpers (not a root shell or arbitrary commands). Configuration generation itself does not call `sudo`; service start/synchronization remains a separate SSH step as shown above.
 
 ## Services
 
-- `multicountry-proxy-admin.service`: Gunicorn on the installation-selected bind address and port (default `127.0.0.1:50100`; public HTTP mode deliberately uses `0.0.0.0`)
-- `multicountry-singbox.service`: one shared sing-box process with private per-country upstream inbounds on `127.0.0.1`
-- `multicountry-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per country, for example `multicountry-gateway@JP.service`
+- `multiregion-proxy-admin.service`: Gunicorn on the installation-selected bind address and port (default `127.0.0.1:50100`; public HTTP mode deliberately uses `0.0.0.0`)
+- `multiregion-singbox.service`: one shared sing-box process with private per-region upstream inbounds on `127.0.0.1`
+- `multiregion-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per region, for example `multiregion-gateway@JP.service`
 
-Each country gateway reads only `config/gateways/CC.json`, listens only on that country's enabled external endpoints, and only clears its own country's live-session rows during startup/shutdown. Changing an endpoint port or enabled state goes through the root-owned controller: it validates enabled-endpoint conflicts and TCP bind availability, updates the database, applies the country config, and verifies the target gateway/listeners. If application fails, it attempts a compensating rollback of the database, country config, and that country's service state; any rollback failure is reported explicitly. Only the affected country's gateway is restarted—neither the shared sing-box process nor another country's gateway is restarted. If the country has no enabled external endpoint, its gateway is stopped and disabled while its private sing-box upstream remains generated.
+Each region gateway reads only `config/gateways/CC.json`, listens only on that region's enabled external endpoints, and only clears its own region's live-session rows during startup/shutdown. Changing an endpoint port or enabled state goes through the root-owned controller: it validates enabled-endpoint conflicts and TCP bind availability, updates the database, applies the region config, and verifies the target gateway/listeners. If application fails, it attempts a compensating rollback of the database, region config, and that region's service state; any rollback failure is reported explicitly. Only the affected region's gateway is restarted—neither the shared sing-box process nor another region's gateway is restarted. If the region has no enabled external endpoint, its gateway is stopped and disabled while its private sing-box upstream remains generated.
 
-Changing a selected exit node requires regenerating the shared sing-box config and restarting the shared sing-box service. Existing country gateway processes do not restart when their own endpoint/upstream mapping is unchanged. Changing the global internal/public bind mode updates and restarts the enabled country gateways, but does not restart sing-box.
+Changing a selected exit node requires regenerating the shared sing-box config and restarting the shared sing-box service. Existing region gateway processes do not restart when their own endpoint/upstream mapping is unchanged. Changing the global internal/public bind mode updates and restarts the enabled region gateways, but does not restart sing-box.
 
-The installer installs the units and helpers but does not start sing-box. After generating configs, start sing-box and run `multicountry-manage-country-gateway sync-all` as shown above. The old `multicountry-account-gateway.service` is retained only for migration compatibility and must not run alongside the country instances.
+The installer installs the units and helpers but does not start sing-box. After generating configs, start sing-box and run `multiregion-manage-region-gateway sync-all` as shown above. The old `multiregion-account-gateway.service` is retained only for migration compatibility and must not run alongside the region instances.
 
 ## Reinstall and upgrades
 
@@ -107,13 +107,13 @@ The current installer does not perform in-place upgrades. It intentionally refus
 
 ### Migrating from the previous single-gateway service
 
-If `multicountry-account-gateway.service` is currently active, plan a brief proxy interruption. After installing the new files, stop the legacy listener explicitly before generating/synchronizing the new country instances:
+If `multiregion-account-gateway.service` is currently active, plan a brief proxy interruption. After installing the new files, stop the legacy listener explicitly before generating/synchronizing the new region instances:
 
 ```bash
-sudo systemctl disable --now multicountry-account-gateway.service
+sudo systemctl disable --now multiregion-account-gateway.service
 ```
 
-Then generate the all-country configs in the Web dashboard, start the shared sing-box service, and run the `sync-all` command above. The controller refuses to synchronize while the legacy listener is active, so it will not silently compete for the same ports. Apache, MPD-HLS, O11, Xray, and Dante are not managed by these gateway units.
+Then generate the all-region configs in the Web dashboard, start the shared sing-box service, and run the `sync-all` command above. The controller refuses to synchronize while the legacy listener is active, so it will not silently compete for the same ports. Apache, MPD-HLS, O11, Xray, and Dante are not managed by these gateway units.
 
 ## Tests
 

@@ -33,7 +33,7 @@ class InstallerSafetyTests(unittest.TestCase):
         )
         self.assertLess(
             self.source.index("trap rollback EXIT"),
-            self.source.index("groupadd --system multicountry"),
+            self.source.index("groupadd --system multiregion"),
         )
 
     def test_admin_port_and_bind_address_are_installation_configurable(self):
@@ -57,8 +57,8 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("trap '' INT TERM", self.source)
         self.assertIn("trap - EXIT INT TERM", self.source)
         self.assertIn('if [[ -e "$file" || -L "$file" ]]; then rollback_failed=1; fi', self.source)
-        self.assertIn('if id multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
-        self.assertIn('if getent group multicountry >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
+        self.assertIn('if id multiregion >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
+        self.assertIn('if getent group multiregion >/dev/null 2>&1; then rollback_failed=1; fi', self.source)
 
     def test_installer_only_starts_its_own_admin_service(self):
         forbidden = ("a2dissite", "apache2 restart", "nginx restart", "caddy restart")
@@ -69,21 +69,21 @@ class InstallerSafetyTests(unittest.TestCase):
             self.source,
         )
         self.assertTrue(service_commands)
-        self.assertTrue(all(unit == "multicountry-proxy-admin.service" for _, unit in service_commands))
+        self.assertTrue(all(unit == "multiregion-proxy-admin.service" for _, unit in service_commands))
 
     def test_geoip_prefers_latest_release_and_validates_bundled_fallback(self):
         self.assertIn("releases/latest/download/GeoLite2-Country.mmdb", self.source)
         self.assertIn("raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb", self.source)
         self.assertIn('GEOIP_BUNDLED="$ROOT/data/GeoLite2-Country.mmdb"', self.source)
         self.assertIn("maxminddb.open_database(sys.argv[1])", self.source)
-        self.assertIn('install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"', self.source)
+        self.assertIn('install -o multiregion -g multiregion -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"', self.source)
         self.assertLess(self.source.index("releases/latest/download/GeoLite2-Country.mmdb"), self.source.index('if [[ -z "$GEOIP_SOURCE" ]]'))
 
     def test_singbox_is_installed_and_validated_during_first_setup(self):
         self.assertIn("https://api.github.com/repos/SagerNet/sing-box/releases/latest", self.source)
         self.assertIn('SINGBOX_ARCHIVE="sing-box-${SINGBOX_VERSION}-linux-${SINGBOX_ARCH}.tar.gz"', self.source)
-        self.assertIn('install -o root -g multicountry -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"', self.source)
-        self.assertIn('runuser -u multicountry -- "$PREFIX/bin/sing-box" version', self.source)
+        self.assertIn('install -o root -g multiregion -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"', self.source)
+        self.assertIn('runuser -u multiregion -- "$PREFIX/bin/sing-box" version', self.source)
         self.assertIn('SINGBOX_STAGE=""', self.source)
 
     def test_admin_sudo_policy_is_narrow_and_helpers_are_root_owned(self):
@@ -91,19 +91,19 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("NoNewPrivileges=false", service)
         self.assertIn("sudoers permits only fixed, root-owned control helpers", service)
         self.assertIn('install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"', self.source)
-        self.assertIn('install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"', self.source)
+        self.assertIn('install -o root -g root -m 0755 "$ROOT/bin/manage_region_gateway.py" "$GATEWAY_HELPER"', self.source)
         self.assertIn('chmod 0440 "$SUDOERS_FILE"', self.source)
         self.assertIn('visudo -cf "$SUDOERS_FILE" >/dev/null', self.source)
-        policy_lines = [line for line in self.source.splitlines() if line.startswith("multicountry ALL=(root) NOPASSWD:")]
+        policy_lines = [line for line in self.source.splitlines() if line.startswith("multiregion ALL=(root) NOPASSWD:")]
         self.assertEqual(len(policy_lines), 2)
-        self.assertIn("multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public", policy_lines)
-        self.assertIn("multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER", policy_lines)
+        self.assertIn("multiregion ALL=(root) NOPASSWD: $HELPER internal, $HELPER public", policy_lines)
+        self.assertIn("multiregion ALL=(root) NOPASSWD: $GATEWAY_HELPER", policy_lines)
         self.assertFalse(any("*" in line for line in policy_lines))
         self.assertEqual(len(policy_lines), len(set(policy_lines)))
 
     def test_admin_service_is_started_after_access_configuration(self):
-        self.assertIn('systemctl enable --now multicountry-proxy-admin.service', self.source)
-        self.assertLess(self.source.index('python3 "$ROOT/bin/admin_access_setup.py"'), self.source.index('systemctl enable --now multicountry-proxy-admin.service'))
+        self.assertIn('systemctl enable --now multiregion-proxy-admin.service', self.source)
+        self.assertLess(self.source.index('python3 "$ROOT/bin/admin_access_setup.py"'), self.source.index('systemctl enable --now multiregion-proxy-admin.service'))
         self.assertIn('ADMIN_SERVICE_STARTED=1', self.source)
 
     def test_admin_unit_waits_for_http_readiness(self):
@@ -116,13 +116,13 @@ class InstallerSafetyTests(unittest.TestCase):
     def test_systemd_reload_and_admin_start_are_explicit(self):
         commands = re.findall(r"(?m)^\s*systemctl\s+([^\n;&|]+)", self.source)
         self.assertIn("daemon-reload", [command.strip() for command in commands])
-        self.assertIn("enable --now multicountry-proxy-admin.service", [command.strip() for command in commands])
+        self.assertIn("enable --now multiregion-proxy-admin.service", [command.strip() for command in commands])
 
 
 class NodeCheckLiveLogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        cls.app_source = (ROOT / "app" / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
 
     def test_check_history_api_reports_log_and_running_task_without_cache(self):
         self.assertIn('@app.route("/api/nodes/check-history")', self.app_source)
@@ -144,8 +144,8 @@ class NodeCheckLiveLogTests(unittest.TestCase):
 class NodeAutoGroupingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.parser_source = (ROOT / "app" / "singbox_link_parser_multicountry.py").read_text(encoding="utf-8")
-        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        cls.parser_source = (ROOT / "app" / "singbox_link_parser_multiregion.py").read_text(encoding="utf-8")
+        cls.app_source = (ROOT / "app" / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
 
     def test_batch_rechecks_run_auto_group_after_detection(self):
         pending = self.parser_source.split("def check_pending_nodes(args):", 1)[1].split("def check_all_nodes(args):", 1)[0]
@@ -156,7 +156,7 @@ class NodeAutoGroupingTests(unittest.TestCase):
         self.assertIn("检测后自动归类", all_nodes)
 
     def test_auto_group_creates_groups_and_corrects_wrong_existing_group(self):
-        self.assertIn("INSERT OR IGNORE INTO country_groups", self.parser_source)
+        self.assertIn("INSERT OR IGNORE INTO region_groups", self.parser_source)
         self.assertIn("n.group_id IS NULL OR n.group_id != g.id", self.parser_source)
         self.assertIn("group_id != ?", self.parser_source)
 
@@ -170,7 +170,7 @@ class NodeAutoGroupingTests(unittest.TestCase):
 class ProxyConnectionExamplesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        cls.app_source = (ROOT / "app" / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
 
     def test_examples_show_independent_internal_and_external_ports(self):
         self.assertIn('endpoint.get("internal_enabled")', self.app_source)
@@ -179,11 +179,11 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
         self.assertIn('_public_proxy_host()', self.app_source)
         self.assertIn('内部和外部入口可以独立运行', self.app_source)
 
-    def test_country_account_examples_poll_for_access_mode_changes(self):
-        self.assertIn('@app.route("/api/country/<int:group_id>/proxy-examples")', self.app_source)
+    def test_region_account_examples_poll_for_access_mode_changes(self):
+        self.assertIn('@app.route("/api/region/<int:group_id>/proxy-examples")', self.app_source)
         self.assertIn('id="proxy-connection-examples"', self.app_source)
         self.assertIn('window.setInterval(refreshExamples, 2000)', self.app_source)
-        self.assertIn('proxy_examples_api=url_for("country_proxy_examples_api"', self.app_source)
+        self.assertIn('proxy_examples_api=url_for("region_proxy_examples_api"', self.app_source)
 
     def test_newly_shown_credentials_use_the_current_access_mode_host(self):
         uri_builder = self.app_source.split("def _build_proxy_uris(", 1)[1].split("def _build_proxy_uri(", 1)[0]
@@ -193,23 +193,23 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
         self.assertIn('mode = _read_access_mode()', legacy_builder)
 
 
-class CountryGroupingDashboardLayoutTests(unittest.TestCase):
+class RegionGroupingDashboardLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app_source = (ROOT / "app" / "web_admin_multicountry_v3_credentials.py").read_text(encoding="utf-8")
+        cls.app_source = (ROOT / "app" / "web_admin_multiregion_v3_credentials.py").read_text(encoding="utf-8")
 
-    def test_country_distribution_and_management_share_one_section(self):
-        self.assertEqual(self.app_source.count('<h2>国家/地区分类管理与节点分布</h2>'), 1)
-        self.assertNotIn('<h2>国家/地区分类与节点分布</h2>', self.app_source)
-        self.assertNotIn('<h2>国家/地区分类管理</h2>', self.app_source)
+    def test_region_distribution_and_management_share_one_section(self):
+        self.assertEqual(self.app_source.count('<h2>地区/地区分类管理与节点分布</h2>'), 1)
+        self.assertNotIn('<h2>地区/地区分类与节点分布</h2>', self.app_source)
+        self.assertNotIn('<h2>地区/地区分类管理</h2>', self.app_source)
 
-    def test_merged_country_table_keeps_distribution_details_and_delete_action(self):
+    def test_merged_region_table_keeps_distribution_details_and_delete_action(self):
         self.assertIn("<th>节点总数</th>", self.app_source)
         self.assertIn("<th>可用节点</th>", self.app_source)
         self.assertIn("<th>当前选择节点</th>", self.app_source)
-        self.assertIn("url_for('web_delete_country_group', group_id=item.id)", self.app_source)
-        self.assertIn("批量创建国家/地区分类并归类成功节点", self.app_source)
-        self.assertIn("id=\"add-country-form\"", self.app_source)
+        self.assertIn("url_for('web_delete_region_group', group_id=item.id)", self.app_source)
+        self.assertIn("批量创建地区/地区分类并归类成功节点", self.app_source)
+        self.assertIn("id=\"add-region-form\"", self.app_source)
 
 
 if __name__ == "__main__":

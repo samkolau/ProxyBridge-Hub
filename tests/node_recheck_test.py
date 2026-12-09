@@ -4,8 +4,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PARSER = ROOT / "app" / "singbox_link_parser_multicountry.py"
-WEB = ROOT / "app" / "web_admin_multicountry_v3_credentials.py"
+PARSER = ROOT / "app" / "singbox_link_parser_multiregion.py"
+WEB = ROOT / "app" / "web_admin_multiregion_v3_credentials.py"
 
 
 class NodeRecheckTests(unittest.TestCase):
