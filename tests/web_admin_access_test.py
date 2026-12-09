@@ -57,5 +57,27 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertNotIn("sudo systemctl enable --now multiregion-singbox.service", self.source)
 
 
+    def test_batch_proxy_access_mode_and_set_current_action_are_removed(self):
+        self.assertNotIn("批量代理入口模式", self.source)
+        self.assertNotIn("def set_proxy_access_mode():", self.source)
+        self.assertNotIn(">设为当前</button>", self.source)
+        self.assertIn('id="proxy-public-address"', self.source)
+        self.assertIn('url_for("set_proxy_public_host")', self.source)
+
+    def test_region_node_detection_and_delete_have_separate_columns(self):
+        region_html = self.source.split('REGION_HTML =', 1)[1]
+        table = region_html.split("</table>", 1)[0]
+        self.assertIn("<th>手动检测</th>", table)
+        self.assertIn("<th>操作</th>", table)
+        self.assertLess(table.index("<th>手动检测</th>"), table.index("<th>操作</th>"))
+        self.assertIn("url_for('check_region_node'", table)
+        self.assertIn("url_for('delete_region_node'", table)
+
+    def test_region_delete_feedback_uses_popup_and_explains_upstream_protection(self):
+        region_html = self.source.split('REGION_HTML =', 1)[1]
+        self.assertIn("window.alert({{ message|tojson }})", region_html)
+        self.assertIn("正被 {profile_refs} 个上游方案使用", self.source)
+        self.assertIn("已从 nodes.db 永久删除。", self.source)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
