@@ -182,6 +182,316 @@ def require_admin_login():
     if not session.get("admin_authenticated"):
         return redirect(url_for("admin_login", next=request.path))
 
+
+# ============================================================
+# 统一管理后台外壳：固定侧栏、分组导航、移动端抽屉
+# ============================================================
+
+APP_SHELL_STYLE = """
+<style id="proxybridge-app-shell-style">
+:root {
+    --pbh-bg: #0b1220;
+    --pbh-surface: #111c2e;
+    --pbh-surface-raised: #162338;
+    --pbh-border: #26364d;
+    --pbh-text: #e7eef8;
+    --pbh-muted: #91a1b8;
+    --pbh-accent: #36c6ad;
+    --pbh-accent-soft: rgba(54,198,173,.13);
+    --pbh-sidebar-width: 258px;
+}
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body {
+    background: var(--pbh-bg) !important;
+    color: var(--pbh-text) !important;
+}
+.pbh-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 1200;
+    display: flex;
+    flex-direction: column;
+    width: var(--pbh-sidebar-width);
+    padding: 22px 16px 16px;
+    color: #e7eef8;
+    background: #0d1728;
+    border-right: 1px solid #223149;
+    box-shadow: 12px 0 36px rgba(0,0,0,.12);
+}
+.pbh-brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 3px 9px 24px;
+    color: #f5f8fc;
+    text-decoration: none;
+}
+.pbh-brand-mark {
+    display: grid;
+    place-items: center;
+    width: 37px;
+    height: 37px;
+    border-radius: 11px;
+    color: #071c1a;
+    background: linear-gradient(145deg,#5ee3c6,#24ad9b);
+    box-shadow: 0 6px 20px rgba(54,198,173,.2);
+}
+.pbh-brand-mark svg { width: 21px; height: 21px; }
+.pbh-brand-name { display:block; font-size:15px; font-weight:750; letter-spacing:.2px; }
+.pbh-brand-sub { display:block; margin-top:3px; color:#8496af; font-size:10px; letter-spacing:1.15px; }
+.pbh-nav-label {
+    padding: 10px 10px 8px;
+    color: #71839c;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+}
+.pbh-nav { display:flex; flex-direction:column; gap:5px; }
+.pbh-nav-link, .pbh-nav-group summary {
+    display:flex;
+    align-items:center;
+    gap:11px;
+    min-height:43px;
+    padding:0 11px;
+    border:1px solid transparent;
+    border-radius:9px;
+    color:#aebbd0;
+    font-size:13px;
+    font-weight:550;
+    text-decoration:none;
+    cursor:pointer;
+    list-style:none;
+    transition:background .16s ease,color .16s ease,border-color .16s ease;
+}
+.pbh-nav-link:hover, .pbh-nav-group summary:hover {
+    color:#f5fbff;
+    background:#17263b;
+    text-decoration:none;
+}
+.pbh-nav-link.active {
+    color:#73e2cb;
+    background:var(--pbh-accent-soft);
+    border-color:rgba(54,198,173,.2);
+}
+.pbh-nav-icon { display:grid; place-items:center; width:19px; height:19px; flex:0 0 19px; color:currentColor; }
+.pbh-nav-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+.pbh-nav-chevron { margin-left:auto; color:#6e819a; font-size:12px; transition:transform .16s ease; }
+.pbh-nav-group[open] .pbh-nav-chevron { transform:rotate(90deg); }
+.pbh-nav-group summary::-webkit-details-marker { display:none; }
+.pbh-subnav { display:flex; flex-direction:column; gap:3px; margin:4px 0 7px 20px; padding-left:13px; border-left:1px solid #2a3a50; }
+.pbh-subnav .pbh-nav-link { min-height:36px; padding-left:12px; font-size:12px; }
+.pbh-sidebar-spacer { flex:1; min-height:18px; }
+.pbh-sidebar-foot { padding:14px 9px 0; border-top:1px solid #223149; }
+.pbh-session { display:flex; align-items:center; gap:8px; margin-bottom:13px; color:#8fa1b8; font-size:11px; }
+.pbh-session-dot { width:7px; height:7px; border-radius:50%; background:#36c6ad; box-shadow:0 0 0 4px rgba(54,198,173,.1); }
+.pbh-logout { width:100%; display:flex; align-items:center; gap:9px; padding:9px 10px; border:1px solid #293a51; border-radius:8px; color:#b5c1d2; background:transparent; font-size:12px; text-align:left; }
+.pbh-logout:hover { color:#fff; background:#17263b; }
+.pbh-main { min-height:100vh; margin-left:var(--pbh-sidebar-width); }
+.pbh-topbar {
+    position:sticky; top:0; z-index:900;
+    display:flex; align-items:center; gap:12px;
+    min-height:56px; padding:0 30px;
+    color:#9aabc1; background:rgba(11,18,32,.88);
+    border-bottom:1px solid rgba(38,54,77,.8);
+    backdrop-filter:blur(14px);
+}
+.pbh-topbar-title { color:#dbe6f4; font-size:12px; font-weight:600; }
+.pbh-topbar-tag { margin-left:auto; padding:5px 9px; border:1px solid #2b3d54; border-radius:6px; color:#91a1b8; font-size:10px; letter-spacing:.8px; }
+.pbh-menu-toggle { display:none; align-items:center; justify-content:center; width:34px; height:34px; padding:0; border:1px solid #31435b; border-radius:8px; color:#dce8f7; background:#17263b; }
+.pbh-overlay { display:none; }
+.pbh-main header {
+    margin:22px 30px 0;
+    padding:23px 27px;
+    border:1px solid #26364d;
+    border-radius:14px;
+    background:linear-gradient(120deg,#14243a,#101c2f);
+    box-shadow:0 12px 30px rgba(0,0,0,.13);
+}
+.pbh-main header h1, .pbh-main header h2 { color:#f0f5fc; }
+.pbh-main header p { color:#9aabc1; }
+.pbh-main main {
+    width:auto; max-width:none;
+    margin:0; padding:25px 30px 48px;
+}
+.pbh-main h1, .pbh-main h2, .pbh-main h3, .pbh-main h4 { color:#eaf1fa; }
+.pbh-main p, .pbh-main li, .pbh-main label { color:inherit; }
+.pbh-main .panel, .pbh-main .card, .pbh-main .form-panel {
+    color:#dce6f3;
+    background:#111d30;
+    border-color:#283950;
+    box-shadow:0 8px 24px rgba(0,0,0,.10);
+}
+.pbh-main .card .label, .pbh-main .muted, .pbh-main .management-note { color:#91a1b8; }
+.pbh-main th { color:#aebbd0; background:#17263a; border-color:#2a3b52; }
+.pbh-main td { color:#dce6f3; border-color:#26364d; }
+.pbh-main tbody tr:hover { background:rgba(65,105,145,.10); }
+.pbh-main .selected-row { background:rgba(54,198,173,.09); }
+.pbh-main .empty { color:#91a1b8; }
+.pbh-main a { color:#65cbb9; }
+.pbh-main a:hover { color:#8be8d7; }
+.pbh-main button, .pbh-main .btn {
+    border-color:#36516a;
+    color:#d9f8f1;
+    background:#1c3b4b;
+}
+.pbh-main button:hover, .pbh-main .btn:hover { background:#245568; }
+.pbh-main button.danger, .pbh-main .danger { color:#ffb4aa; border-color:#70413f; background:#382526; }
+.pbh-main button.danger:hover, .pbh-main .danger:hover { background:#4b2b2a; }
+.pbh-main input, .pbh-main select, .pbh-main textarea {
+    color:#e5edf7;
+    background:#0c1728;
+    border-color:#35465d;
+}
+.pbh-main input::placeholder, .pbh-main textarea::placeholder { color:#71839b; }
+.pbh-main .status { color:#c5d0df; background:#26364b; }
+.pbh-main .status.good { color:#8be0b1; background:#17392f; }
+.pbh-main .status.warn { color:#f4cd82; background:#41351f; }
+.pbh-main .status.off { color:#aab6c6; background:#283344; }
+.pbh-main .notice { color:#c6d4e5; background:#172a3c; border:1px solid #2c455a; }
+.pbh-main .flash { color:#d9e7f4; background:#2d2a20; border:1px solid #5b4b2d; }
+.pbh-main .back-link { display:none !important; }
+.pbh-main footer { color:#8293aa; }
+@media (max-width: 980px) {
+    .pbh-sidebar { transform:translateX(-102%); transition:transform .22s ease; }
+    .pbh-sidebar.is-open { transform:translateX(0); }
+    .pbh-main { margin-left:0; }
+    .pbh-menu-toggle { display:inline-flex; }
+    .pbh-overlay { position:fixed; inset:0; z-index:1100; background:rgba(2,8,18,.62); }
+    body.pbh-nav-open .pbh-overlay { display:block; }
+    .pbh-topbar { padding:0 18px; }
+    .pbh-main header { margin:16px 16px 0; }
+    .pbh-main main { padding:20px 16px 36px; }
+}
+@media (max-width: 560px) {
+    .pbh-main header { padding:18px; }
+    .pbh-main main { padding:16px 12px 28px; }
+    .pbh-topbar { min-height:52px; }
+    .pbh-topbar-tag { display:none; }
+}
+</style>
+"""
+
+
+@app.after_request
+def inject_admin_shell(response):
+    """Wrap authenticated HTML pages in one shared sidebar layout without changing business routes."""
+    if (
+        not session.get("admin_authenticated")
+        or response.status_code != 200
+        or request.endpoint in ("admin_login", "admin_healthz", "favicon", "credential_result")
+        or "text/html" not in response.content_type.lower()
+        or response.direct_passthrough
+    ):
+        return response
+
+    html = response.get_data(as_text=True)
+    if "</body>" not in html.lower() or "<head" not in html.lower():
+        return response
+
+    csrf = html_escape(get_csrf_token())
+    nav = f"""
+    <aside class="pbh-sidebar" id="pbh-sidebar">
+      <a class="pbh-brand" href="/">
+        <span class="pbh-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.7 7.5 4.4 7.5-4.4M12 12v9"/></svg></span>
+        <span><span class="pbh-brand-name">ProxyBridge Hub</span><span class="pbh-brand-sub">PROXY OPERATIONS</span></span>
+      </a>
+      <div class="pbh-nav-label">工作台</div>
+      <nav class="pbh-nav" aria-label="主导航">
+        <a class="pbh-nav-link" data-nav="dashboard" href="/">
+          <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>仪表盘
+        </a>
+        <details class="pbh-nav-group" id="pbh-proxy-group" open>
+          <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></span>代理管理<span class="pbh-nav-chevron">›</span></summary>
+          <div class="pbh-subnav">
+            <a class="pbh-nav-link" data-nav="regions" href="/#region-management">地区与上游</a>
+            <a class="pbh-nav-link" data-nav="nodes" href="/#node-management">节点管理</a>
+            <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
+            <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
+            <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
+          </div>
+        </details>
+        <a class="pbh-nav-link" data-nav="monitor" href="/#gateway-monitor">
+          <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>连接监控
+        </a>
+        <a class="pbh-nav-link" data-nav="settings" href="/#proxy-public-address">
+          <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 3.1-.2-.1a1.7 1.7 0 0 0-1.8.1l-.2.1h-3.6l-.1-.2a1.7 1.7 0 0 0-1.5-1h-.2l-3.1-1.8.1-.2a1.7 1.7 0 0 0-.1-1.8l-.1-.2V11l.2-.1a1.7 1.7 0 0 0 1-1.5v-.2l1.8-3.1.2.1a1.7 1.7 0 0 0 1.8-.1l.2-.1h3.6l.1.2a1.7 1.7 0 0 0 1.5 1h.2l3.1 1.8-.1.2a1.7 1.7 0 0 0 .1 1.8l.1.2z"/></svg></span>系统设置
+        </a>
+      </nav>
+      <div class="pbh-sidebar-spacer"></div>
+      <div class="pbh-sidebar-foot">
+        <div class="pbh-session"><span class="pbh-session-dot"></span>管理员会话已保护</div>
+        <form method="post" action="{url_for('admin_logout')}">
+          <input type="hidden" name="csrf_token" value="{csrf}">
+          <button class="pbh-logout" type="submit">↪　退出管理</button>
+        </form>
+      </div>
+    </aside>
+    <button class="pbh-overlay" id="pbh-overlay" type="button" aria-label="关闭导航"></button>
+    <div class="pbh-main" id="pbh-main">
+      <div class="pbh-topbar">
+        <button class="pbh-menu-toggle" id="pbh-menu-toggle" type="button" aria-label="打开导航">☰</button>
+        <span class="pbh-topbar-title" id="pbh-page-title">管理工作台</span>
+        <span class="pbh-topbar-tag">ADMIN CONSOLE</span>
+      </div>
+    """
+    html = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + APP_SHELL_STYLE, html, count=1, flags=re.IGNORECASE)
+    html = re.sub(r"(<body\b[^>]*>)", lambda m: m.group(1) + nav, html, count=1, flags=re.IGNORECASE)
+    script = """
+    <script id="pbh-app-shell-script">
+    (() => {
+      const sidebar = document.getElementById("pbh-sidebar");
+      const overlay = document.getElementById("pbh-overlay");
+      const toggle = document.getElementById("pbh-menu-toggle");
+      const title = document.getElementById("pbh-page-title");
+      const closeMenu = () => {
+        sidebar?.classList.remove("is-open");
+        document.body.classList.remove("pbh-nav-open");
+      };
+      toggle?.addEventListener("click", () => {
+        sidebar?.classList.toggle("is-open");
+        document.body.classList.toggle("pbh-nav-open");
+      });
+      overlay?.addEventListener("click", closeMenu);
+
+      const path = window.location.pathname;
+      const hash = window.location.hash;
+      let active = "dashboard";
+      if (path.startsWith("/region/") || hash === "#region-management") active = "regions";
+      else if (path === "/nodes/add") active = "add-nodes";
+      else if (path === "/nodes/active") active = "active-nodes";
+      else if (path === "/nodes/failed") active = "failed-nodes";
+      else if (hash === "#node-management") active = "nodes";
+      else if (hash === "#gateway-monitor") active = "monitor";
+      else if (hash === "#proxy-public-address") active = "settings";
+
+      document.querySelectorAll(".pbh-nav-link[data-nav]").forEach(link => {
+        const selected = link.dataset.nav === active;
+        link.classList.toggle("active", selected);
+        if (selected) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      });
+      if (["regions","nodes","add-nodes","active-nodes","failed-nodes"].includes(active)) {
+        document.getElementById("pbh-proxy-group")?.setAttribute("open", "");
+      }
+      if (title) {
+        const page = (document.title || "管理工作台").split(/[|—]/)[0].trim();
+        title.textContent = page || "管理工作台";
+      }
+      document.querySelectorAll("a").forEach(link => {
+        if ((link.textContent || "").trim().replace(/^←\s*/, "") === "返回仪表盘") {
+          link.style.display = "none";
+        }
+      });
+      sidebar?.querySelectorAll("a").forEach(link => link.addEventListener("click", closeMenu));
+    })();
+    </script>
+    """
+    html = re.sub(r"</body\s*>", lambda m: script + "</div></body>", html, count=1, flags=re.IGNORECASE)
+    response.set_data(html)
+    return response
+
+
 # ============================================================
 # ISO 地区数据：中文名称、英文名称、地区代码
 # ============================================================
@@ -2788,7 +3098,7 @@ DASHBOARD_HTML = """
         </div>
     </section>
 
-    <section class="section">
+    <section class="section" id="node-management">
         <h2>节点管理</h2>
         <div class="panel" style="padding:18px 20px;">
             <p style="margin:0 0 14px;color:var(--muted);">
@@ -3000,7 +3310,7 @@ DASHBOARD_HTML = """
     </section>
 
 
-    <section class="section">
+    <section class="section" id="region-management">
         <h2>地区分类管理与节点分布</h2>
         <div style="margin:0 0 12px;">
             <form method="POST" action="{{ url_for('auto_group_nodes_web') }}" onsubmit="return confirm('按节点实际出口地区，将所有检测成功且尚未归类的节点批量归入对应地区分类？不存在的地区分类会自动创建。');">
