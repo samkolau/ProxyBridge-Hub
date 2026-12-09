@@ -32,6 +32,13 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('if _trust_proxy_headers:', self.source)
         self.assertIn('ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=0)', self.source)
 
+    def test_node_import_creates_job_directory_before_pid_file_use(self):
+        self.assertGreaterEqual(
+            self.source.count('job_dir.mkdir(parents=True, exist_ok=True)'),
+            2,
+        )
+        self.assertIn('pid_path = job_dir / "node-check.pid"', self.source)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
