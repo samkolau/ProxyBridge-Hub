@@ -1,6 +1,9 @@
-# Multi-region Proxy Manager
+# ProxyBridge Hub
 
-Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each region, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
+**多协议代理桥接与流量中转管理平台**  
+*Multi-Protocol Proxy Gateway*
+
+ProxyBridge Hub is a standalone Ubuntu multi-protocol proxy gateway for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each region, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
 
 ## Security model
 
