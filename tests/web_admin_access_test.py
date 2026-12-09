@@ -92,6 +92,21 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn("@media (max-width: 980px)", self.source)
         self.assertIn("pbh-menu-toggle", self.source)
 
+
+    def test_admin_password_change_requires_current_password_and_rotates_sessions(self):
+        self.assertIn('@app.route("/admin-password", methods=["POST"])', self.source)
+        self.assertIn('def change_admin_password():', self.source)
+        self.assertIn('_check_admin_password(current_password)', self.source)
+        self.assertIn('len(new_password) < 12', self.source)
+        self.assertIn('hmac.compare_digest(new_password, confirm_password)', self.source)
+        self.assertIn('_rotate_session_signing_key()', self.source)
+        self.assertIn('session.clear()', self.source)
+        self.assertIn('name="current_password"', self.source)
+        self.assertIn('name="new_password"', self.source)
+        self.assertIn('name="confirm_password"', self.source)
+        self.assertIn('action="{{ url_for(\'change_admin_password\') }}"', self.source)
+        self.assertIn('管理员密码已修改，请使用新密码重新登录。', self.source)
+
     def test_sidebar_links_target_existing_dashboard_sections(self):
         self.assertIn('href="/#region-management"', self.source)
         self.assertIn('href="/#node-management"', self.source)
