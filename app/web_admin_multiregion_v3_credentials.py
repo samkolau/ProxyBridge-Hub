@@ -447,10 +447,10 @@ def inject_admin_shell(response):
         <a class="pbh-nav-link" data-nav="dashboard" href="/">
           <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg></span>仪表盘
         </a>
-        <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
         <details class="pbh-nav-group" id="pbh-node-group">
           <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01M12 7h4M12 17h4"/></svg></span>节点管理<span class="pbh-nav-chevron">›</span></summary>
           <div class="pbh-subnav">
+            <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
             <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点概览</a>
             <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
             <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
@@ -558,7 +558,7 @@ def inject_admin_shell(response):
         if (selected) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
       });
-      if (["nodes","active-nodes","failed-nodes"].includes(active)) {
+      if (["add-nodes","nodes","active-nodes","failed-nodes"].includes(active)) {
         document.getElementById("pbh-node-group")?.setAttribute("open", "");
       }
       if (title) {

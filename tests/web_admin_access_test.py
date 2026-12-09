@@ -127,6 +127,14 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('panel.insertBefore(form,panel.firstChild)', self.source)
         self.assertIn('section.querySelector("h2")', self.source)
 
+    def test_add_nodes_link_is_first_item_inside_node_management_group(self):
+        nav = self.source.split('<details class="pbh-nav-group" id="pbh-node-group">', 1)[1].split("</details>", 1)[0]
+        self.assertIn('data-nav="add-nodes"', nav)
+        self.assertIn(">添加节点</a>", nav)
+        self.assertLess(nav.index('data-nav="add-nodes"'), nav.index('data-nav="nodes"'))
+        self.assertLess(nav.index('data-nav="nodes"'), nav.index('data-nav="active-nodes"'))
+        self.assertIn('["add-nodes","nodes","active-nodes","failed-nodes"]', self.source)
+
     def test_sidebar_links_target_existing_dashboard_sections(self):
         self.assertIn('href="/?view=regions"', self.source)
         self.assertIn('href="/?view=nodes"', self.source)
