@@ -2998,17 +2998,19 @@ a {
         {% endwith %}
 
         <div class="notice">
-            支持协议：VLESS、VMess、Hysteria 2、Trojan、Shadowsocks。<br>
-            每行一条分享链接。<br>
-            SOCKS5 分享链接不支持导入。<br>
+            分享链接支持：VLESS、VMess、Hysteria 2、Trojan、Shadowsocks、HTTP、SOCKS、TUIC、AnyTLS。<br>
+            也可上传 sing-box 原生 JSON 配置文件（支持完整配置中的 outbounds，或单独的 outbound 数组）。<br>
+            JSON 导入仅保留上述九种代理 outbound；direct、block、selector、urltest 等功能型 outbound 会单独跳过。<br>
             新节点会逐个检测出口 IP，并根据实际出口地区自动归类。<br>
             如果相同节点已存在，数据库不会重复新增；已有节点若检测失败或未识别地区，会自动重新检测。
         </div>
 
-        <form method="post" onsubmit="return confirm('确认追加并导入这些节点？导入后会逐个检测新节点。');">
+        <form method="post" enctype="multipart/form-data" onsubmit="return confirm('确认导入这些节点？导入后会逐个检测新节点。');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-            <textarea name="links" placeholder="在这里粘贴节点分享链接，每行一条……" required></textarea>
+            <textarea name="links" placeholder="在这里粘贴节点分享链接，每行一条……"></textarea>
+            <p style="margin:14px 0 6px;font-weight:bold;">或上传 sing-box JSON 文件</p>
+            <input type="file" name="singbox_json" accept=".json,application/json">
 
             <div class="actions">
                 <button type="submit">导入并检测节点</button>
@@ -4330,7 +4332,7 @@ REGION_HTML = """
 # ============================================================
 # 路由
 # ============================================================
-def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count: int, rejected: list[str]) -> None:
+def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count: int, rejected: list[str], import_kind: str = "import") -> None:
     """Run import/detection asynchronously and stream every CLI line to the live log."""
     job_dir = DATA_DIR / "jobs"
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -4339,7 +4341,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
     command = [
         sys.executable, str(MAIN_SCRIPT),
         "--db", str(DB_PATH),
-        "import", "--input", str(temp_path),
+        import_kind, "--input", str(temp_path),
         "--timeout", "20",
     ]
     env = os.environ.copy()
@@ -4349,7 +4351,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
         with log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(
                 f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
-                f"开始导入并检测：本次提交 {valid_count} 条链接。\n"
+                f"开始导入并检测：本次提交 {valid_count} 条节点，导入类型：{'sing-box JSON' if import_kind == 'import-json' else '分享链接'}。\n"
             )
             log_file.flush()
             process = subprocess.Popen(
@@ -4416,7 +4418,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
             "导入检测完成：\n"
             f"本次提交：{valid_count} 条链接\n"
             f"新增节点：{len(new_nodes)} 条\n"
-            f"重复或已存在：{max(0, duplicates_or_existing)} 条\n"
+            f"未新增（重复、无效或不支持）：{max(0, duplicates_or_existing)} 条\n"
             f"自动分配地区分类：{assigned} 条\n"
             f"检测失败：{failed} 条\n"
             f"暂未归类：{unclassified} 条"
@@ -4453,25 +4455,55 @@ def add_nodes_page():
 
     raw_text = request.form.get("links", "")
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    if not lines:
-        flash("没有输入节点链接。", "error")
+    json_upload = request.files.get("singbox_json")
+    has_json_upload = bool(json_upload and json_upload.filename)
+    if has_json_upload and lines:
+        flash("分享链接和 JSON 文件请分开提交，一次只选择一种导入方式。", "error")
+        return redirect(url_for("add_nodes_page"))
+    if not has_json_upload and not lines:
+        flash("请粘贴分享链接或选择 sing-box JSON 文件。", "error")
         return redirect(url_for("add_nodes_page"))
 
-    supported = {"vless", "vmess", "hysteria2", "hy2", "trojan", "ss"}
+    import_kind = "import"
     valid_links = []
     rejected = []
-    for line in lines:
-        if line.startswith("#"):
-            continue
-        scheme = line.partition("://")[0].lower()
-        if scheme in supported:
-            valid_links.append(line)
-        else:
-            rejected.append(scheme or "未知格式")
-
-    if not valid_links:
-        flash("没有找到支持的节点链接。SOCKS5 分享链接不支持导入。", "error")
-        return redirect(url_for("add_nodes_page"))
+    valid_count = 0
+    upload_bytes = None
+    if has_json_upload:
+        if not json_upload.filename.lower().endswith(".json"):
+            flash("请上传 .json 格式的 sing-box 配置文件。", "error")
+            return redirect(url_for("add_nodes_page"))
+        upload_bytes = json_upload.read()
+        if not upload_bytes:
+            flash("上传的 JSON 文件为空。", "error")
+            return redirect(url_for("add_nodes_page"))
+        try:
+            json_data = json.loads(upload_bytes.decode("utf-8-sig"))
+            json_outbounds = json_data if isinstance(json_data, list) else json_data.get("outbounds") if isinstance(json_data, dict) else None
+            if not isinstance(json_outbounds, list):
+                raise ValueError("顶层必须是包含 outbounds 数组的 sing-box 配置，或 outbound 数组")
+            valid_count = len(json_outbounds)
+        except Exception as exc:
+            flash(f"JSON 文件格式无效：{exc}", "error")
+            return redirect(url_for("add_nodes_page"))
+        import_kind = "import-json"
+    else:
+        supported = {
+            "vless", "vmess", "hysteria2", "hy2", "trojan", "ss",
+            "http", "https", "socks", "socks5", "tuic", "anytls",
+        }
+        for line in lines:
+            if line.startswith("#"):
+                continue
+            scheme = line.partition("://")[0].lower()
+            if scheme in supported:
+                valid_links.append(line)
+            else:
+                rejected.append(scheme or "未知格式")
+        if not valid_links:
+            flash("没有找到支持的节点分享链接。", "error")
+            return redirect(url_for("add_nodes_page"))
+        valid_count = len(valid_links)
 
     job_dir = DATA_DIR / "jobs"
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -4485,7 +4517,6 @@ def add_nodes_page():
         except (ValueError, ProcessLookupError, PermissionError, OSError):
             pid_path.unlink(missing_ok=True)
 
-    nodes_file = DATA_DIR / "nodes.txt"
     temp_path = None
     try:
         with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
@@ -4493,39 +4524,47 @@ def add_nodes_page():
                 "SELECT COALESCE(MAX(id), 0) FROM nodes"
             ).fetchone()[0]
 
-        if nodes_file.exists() and nodes_file.stat().st_size > 0:
-            with nodes_file.open("rb") as handle:
-                handle.seek(-1, os.SEEK_END)
-                last_byte = handle.read(1)
-            with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
-                if last_byte not in (b"\n", b"\r"):
-                    handle.write("\n")
-                handle.write("\n".join(valid_links) + "\n")
-        else:
-            with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
-                handle.write("\n".join(valid_links) + "\n")
-
         import_dir = DATA_DIR / "tmp"
         import_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".txt",
-            prefix="web-import-", dir=str(import_dir), delete=False,
-        ) as handle:
-            handle.write("\n".join(valid_links) + "\n")
-            temp_path = Path(handle.name)
+        if has_json_upload:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", suffix=".json", prefix="web-singbox-import-",
+                dir=str(import_dir), delete=False,
+            ) as handle:
+                handle.write(upload_bytes)
+                temp_path = Path(handle.name)
+        else:
+            nodes_file = DATA_DIR / "nodes.txt"
+            if nodes_file.exists() and nodes_file.stat().st_size > 0:
+                with nodes_file.open("rb") as handle:
+                    handle.seek(-1, os.SEEK_END)
+                    last_byte = handle.read(1)
+                with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
+                    if last_byte not in (b"\n", b"\r"):
+                        handle.write("\n")
+                    handle.write("\n".join(valid_links) + "\n")
+            else:
+                with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write("\n".join(valid_links) + "\n")
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", suffix=".txt",
+                prefix="web-import-", dir=str(import_dir), delete=False,
+            ) as handle:
+                handle.write("\n".join(valid_links) + "\n")
+                temp_path = Path(handle.name)
 
         append_node_check_history(
-            f"收到导入任务：{len(valid_links)} 条有效链接，准备逐条检测。"
+            f"收到导入任务：{valid_count} 条节点，类型：{'sing-box JSON' if has_json_upload else '分享链接'}，准备逐条检测。"
         )
         worker = threading.Thread(
             target=run_import_detection_job,
-            args=(temp_path, previous_max_id, len(valid_links), rejected),
+            args=(temp_path, previous_max_id, valid_count, rejected, import_kind),
             daemon=True,
             name="node-import-detection",
         )
         worker.start()
         flash(
-            f"已提交 {len(valid_links)} 条节点，后台检测已启动。"
+            f"已提交 {valid_count} 条节点，后台检测已启动。"
             "检测结果会逐条实时显示在下方记录区。",
             "success",
         )

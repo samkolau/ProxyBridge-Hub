@@ -323,6 +323,173 @@ def parse_shadowsocks(link, index):
     return name, outbound
 
 
+
+
+def _parse_tls_query(query, default_enabled=False):
+    security = one(query, "security", "").lower()
+    enabled = default_enabled or security == "tls" or to_bool(one(query, "tls", "false"))
+    if not enabled:
+        return None
+    tls = {"enabled": True}
+    server_name = one(query, "sni") or one(query, "peer")
+    if server_name:
+        tls["server_name"] = server_name
+    if "insecure" in query or "allowInsecure" in query or "allow_insecure" in query:
+        tls["insecure"] = to_bool(one(query, "insecure") or one(query, "allowInsecure") or one(query, "allow_insecure"))
+    fingerprint = one(query, "fp")
+    if fingerprint:
+        tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
+    alpn = one(query, "alpn")
+    if alpn:
+        tls["alpn"] = [item for item in alpn.split(",") if item]
+    return tls
+
+
+def parse_http(link, index):
+    u = urlsplit(link)
+    if u.scheme.lower() not in {"http", "https"} or not u.hostname or not u.port:
+        raise ValueError("HTTP 代理链接缺少服务器地址或端口")
+    q = parse_qs(u.query, keep_blank_values=True)
+    name = unquote(u.fragment) or f"HTTP-{index}"
+    outbound = {"type": "http", "tag": safe_tag(name, index, "http"),
+                "server": u.hostname, "server_port": u.port}
+    if u.username is not None:
+        outbound["username"] = unquote(u.username)
+    if u.password is not None:
+        outbound["password"] = unquote(u.password)
+    tls = _parse_tls_query(q, default_enabled=u.scheme.lower() == "https")
+    if tls:
+        outbound["tls"] = tls
+    return name, outbound
+
+
+def parse_socks(link, index):
+    u = urlsplit(link)
+    if u.scheme.lower() not in {"socks", "socks5"} or not u.hostname or not u.port:
+        raise ValueError("SOCKS 链接缺少服务器地址或端口")
+    q = parse_qs(u.query, keep_blank_values=True)
+    name = unquote(u.fragment) or f"SOCKS-{index}"
+    outbound = {"type": "socks", "tag": safe_tag(name, index, "socks"),
+                "server": u.hostname, "server_port": u.port,
+                "version": one(q, "version", "5")}
+    if u.username is not None:
+        outbound["username"] = unquote(u.username)
+    if u.password is not None:
+        outbound["password"] = unquote(u.password)
+    tls = _parse_tls_query(q)
+    if tls:
+        outbound["tls"] = tls
+    return name, outbound
+
+
+def parse_tuic(link, index):
+    u = urlsplit(link)
+    if u.scheme.lower() != "tuic" or not u.hostname or not u.port or not u.username or u.password is None:
+        raise ValueError("TUIC 链接缺少 UUID、密码、服务器地址或端口")
+    q = parse_qs(u.query, keep_blank_values=True)
+    name = unquote(u.fragment) or f"TUIC-{index}"
+    outbound = {"type": "tuic", "tag": safe_tag(name, index, "tuic"),
+                "server": u.hostname, "server_port": u.port,
+                "uuid": unquote(u.username), "password": unquote(u.password),
+                "tls": {"enabled": True}}
+    sni = one(q, "sni") or one(q, "peer")
+    if sni:
+        outbound["tls"]["server_name"] = sni
+    alpn = one(q, "alpn")
+    if alpn:
+        outbound["tls"]["alpn"] = [item for item in alpn.split(",") if item]
+    fp = one(q, "fp")
+    if fp:
+        outbound["tls"]["utls"] = {"enabled": True, "fingerprint": fp}
+    for key in ("congestion_control", "udp_relay_mode", "heartbeat"):
+        value = one(q, key)
+        if value:
+            outbound[key] = value
+    if "zero_rtt_handshake" in q:
+        outbound["zero_rtt_handshake"] = to_bool(one(q, "zero_rtt_handshake"))
+    if "insecure" in q or "allow_insecure" in q:
+        outbound["tls"]["insecure"] = to_bool(one(q, "insecure") or one(q, "allow_insecure"))
+    if "disable_sni" in q:
+        outbound["tls"]["disable_sni"] = to_bool(one(q, "disable_sni"))
+    return name, outbound
+
+
+def parse_anytls(link, index):
+    u = urlsplit(link)
+    if u.scheme.lower() != "anytls" or not u.hostname or not u.port:
+        raise ValueError("AnyTLS 链接缺少服务器地址或端口")
+    password = u.password if u.password is not None else u.username
+    if not password:
+        raise ValueError("AnyTLS 链接缺少密码")
+    q = parse_qs(u.query, keep_blank_values=True)
+    name = unquote(u.fragment) or f"AnyTLS-{index}"
+    outbound = {"type": "anytls", "tag": safe_tag(name, index, "anytls"),
+                "server": u.hostname, "server_port": u.port,
+                "password": unquote(password), "tls": {"enabled": True}}
+    sni = one(q, "sni") or one(q, "peer")
+    if sni:
+        outbound["tls"]["server_name"] = sni
+    fp = one(q, "fp")
+    if fp:
+        outbound["tls"]["utls"] = {"enabled": True, "fingerprint": fp}
+    if "insecure" in q or "allow_insecure" in q:
+        outbound["tls"]["insecure"] = to_bool(one(q, "insecure") or one(q, "allow_insecure"))
+    alpn = one(q, "alpn")
+    if alpn:
+        outbound["tls"]["alpn"] = [item for item in alpn.split(",") if item]
+    return name, outbound
+
+
+NATIVE_JSON_PROTOCOLS = {
+    "vless", "vmess", "trojan", "shadowsocks", "hysteria2",
+    "http", "socks", "tuic", "anytls",
+}
+
+
+def read_singbox_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"sing-box JSON 文件读取或解析失败：{exc}") from exc
+    if isinstance(data, list):
+        outbounds = data
+    elif isinstance(data, dict):
+        outbounds = data.get("outbounds")
+    else:
+        outbounds = None
+    if not isinstance(outbounds, list):
+        raise ValueError("JSON 顶层必须是 sing-box 配置对象（包含 outbounds 数组）或 outbound 数组")
+    parsed, errors = [], []
+    for index, original in enumerate(outbounds, 1):
+        try:
+            if not isinstance(original, dict):
+                raise ValueError("outbound 项不是 JSON 对象")
+            outbound = json.loads(json.dumps(original, ensure_ascii=False))
+            protocol = str(outbound.get("type") or "").lower()
+            if protocol not in NATIVE_JSON_PROTOCOLS:
+                raise ValueError(f"不导入此 outbound 类型：{protocol or '缺少 type'}")
+            server = outbound.get("server")
+            port = outbound.get("server_port")
+            if not isinstance(server, str) or not server.strip():
+                raise ValueError("缺少有效的 server")
+            if isinstance(port, bool) or not str(port).isdigit() or not 1 <= int(port) <= 65535:
+                raise ValueError("server_port 必须是 1–65535 的整数")
+            outbound["server"] = server.strip()
+            outbound["server_port"] = int(port)
+            if protocol in {"vless", "vmess", "tuic"} and not outbound.get("uuid"):
+                raise ValueError("缺少 uuid")
+            if protocol in {"trojan", "hysteria2", "anytls"} and not outbound.get("password"):
+                raise ValueError("缺少 password")
+            if protocol == "shadowsocks" and (not outbound.get("method") or outbound.get("password") is None):
+                raise ValueError("Shadowsocks 缺少 method 或 password")
+            name = str(outbound.get("tag") or f"{protocol.upper()}-{index}")
+            outbound["tag"] = safe_tag(name, index, protocol)
+            parsed.append((name, outbound))
+        except Exception as exc:
+            errors.append((index, str(exc)))
+    return parsed, errors
+
+
 def parse_link(link, index):
     scheme = urlsplit(link).scheme.lower()
     parsers = {
@@ -332,6 +499,12 @@ def parse_link(link, index):
         "vmess": parse_vmess,
         "trojan": parse_trojan,
         "ss": parse_shadowsocks,
+        "http": parse_http,
+        "https": parse_http,
+        "socks": parse_socks,
+        "socks5": parse_socks,
+        "tuic": parse_tuic,
+        "anytls": parse_anytls,
     }
     if scheme not in parsers:
         raise ValueError(f"暂不支持的协议：{scheme or '未知'}")
@@ -395,54 +568,44 @@ def read_nodes_file(path):
     return parsed, errors
 
 
-def import_nodes(args):
-    parsed, errors = read_nodes_file(args.input)
+def import_outbound_records(args, parsed, errors, source_label):
     conn = connect_db(args.db)
     added, recheck_existing, duplicates = [], [], 0
     now = utc_now()
-    for name, outbound in parsed:
-        fp = fingerprint(outbound)
-        row = conn.execute(
-            "SELECT id, status, exit_ip, region_code FROM nodes WHERE fingerprint=?",
-            (fp,),
-        ).fetchone()
-        if row:
-            conn.execute(
-                "UPDATE nodes SET name=?, last_seen_at=? WHERE fingerprint=?",
-                (name, now, fp),
-            )
-            duplicates += 1
-            # Existing failed/pending nodes remain in the database, but re-importing
-            # the same share link must put them back into the detection run.
-            if (
-                row["status"] != "active"
-                or not row["exit_ip"]
-                or not row["region_code"]
-            ):
-                recheck_existing.append(row["id"])
-            continue
-        conn.execute("""
-            INSERT INTO nodes (
-                fingerprint,name,protocol,server,server_port,outbound_json,
-                status,created_at,last_seen_at
-            ) VALUES (?,?,?,?,?,?,?,?,?)
-        """, (
-            fp, name, outbound["type"], outbound["server"], int(outbound["server_port"]),
-            json.dumps(outbound, ensure_ascii=False), "pending", now, now,
-        ))
-        added.append(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-    conn.commit()
-    conn.close()
-
+    try:
+        for name, outbound in parsed:
+            fp = fingerprint(outbound)
+            row = conn.execute(
+                "SELECT id, status, exit_ip, region_code FROM nodes WHERE fingerprint=?",
+                (fp,),
+            ).fetchone()
+            if row:
+                conn.execute("UPDATE nodes SET name=?, last_seen_at=? WHERE fingerprint=?",
+                             (name, now, fp))
+                duplicates += 1
+                if row["status"] != "active" or not row["exit_ip"] or not row["region_code"]:
+                    recheck_existing.append(row["id"])
+                continue
+            conn.execute("""
+                INSERT INTO nodes (
+                    fingerprint,name,protocol,server,server_port,outbound_json,
+                    status,created_at,last_seen_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+            """, (fp, name, outbound["type"], outbound["server"], int(outbound["server_port"]),
+                  json.dumps(outbound, ensure_ascii=False), "pending", now, now))
+            added.append(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
     check_ids = sorted(set(added + recheck_existing))
-    print(
-        f"导入完成：新增 {len(added)} 条，已存在/重复 {duplicates} 条，"
-        f"其中需要重新检测 {len(recheck_existing)} 条。"
-    )
-    for line_no, message in errors:
-        print(f"解析失败：第 {line_no} 行：{message}")
+    print(f"导入完成：新增 {len(added)} 条，已存在/重复 {duplicates} 条，其中需要重新检测 {len(recheck_existing)} 条。")
+    for item_no, message in errors:
+        print(f"解析失败：第 {item_no} 项：{message}")
     if check_ids and not args.no_detect:
-        print("\n开始逐个检测新增节点及需要重测的已有节点（不会并发启动全部节点）……")
+        print(f"\n开始逐个检测{source_label}中的新增节点及需要重测的已有节点（不会并发启动全部节点）……")
         print("本次参与检测节点ID：" + ",".join(str(x) for x in check_ids), flush=True)
         detect_ids(args, check_ids)
     elif check_ids:
@@ -450,6 +613,20 @@ def import_nodes(args):
     if not parsed:
         print("没有解析到有效节点。")
     return 0
+
+
+def import_nodes(args):
+    parsed, errors = read_nodes_file(args.input)
+    return import_outbound_records(args, parsed, errors, "分享链接")
+
+
+def import_json_nodes(args):
+    try:
+        parsed, errors = read_singbox_json(args.input)
+    except ValueError as exc:
+        print(f"JSON 导入失败：{exc}")
+        return 1
+    return import_outbound_records(args, parsed, errors, "sing-box JSON")
 
 
 def find_executable(value, fallback):
@@ -2686,6 +2863,12 @@ def main():
     p_import.add_argument("--no-detect", action="store_true", help="导入后暂不检测")
     p_import.add_argument("--timeout", type=int, default=20)
     p_import.set_defaults(func=import_nodes)
+
+    p_import_json = sub.add_parser("import-json", help="导入 sing-box 原生 JSON 配置或 outbound 数组")
+    p_import_json.add_argument("-i", "--input", type=Path, required=True)
+    p_import_json.add_argument("--no-detect", action="store_true", help="导入后暂不检测")
+    p_import_json.add_argument("--timeout", type=int, default=20)
+    p_import_json.set_defaults(func=import_json_nodes)
 
     p_detect = sub.add_parser("detect", help="检测尚未成功识别的节点")
     p_detect.add_argument("--timeout", type=int, default=20)

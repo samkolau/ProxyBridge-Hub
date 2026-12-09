@@ -81,6 +81,68 @@ def main():
         with sqlite3.connect(db) as conn:
             assert conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] == 3
 
+        # New share-link schemes: HTTP, SOCKS5, TUIC and AnyTLS.
+        extra_links = data / "extra-nodes.txt"
+        extra_links.write_text(
+            "http://web-user:web-pass@example.invalid:8080#TEST-HTTP\n"
+            "socks5://socks-user:socks-pass@example.invalid:1080#TEST-SOCKS\n"
+            "tuic://33333333-3333-4333-8333-333333333333:tuic-pass@example.invalid:443?sni=example.invalid#TEST-TUIC\n"
+            "anytls://anytls-pass@example.invalid:443?sni=example.invalid#TEST-ANYTLS\n",
+            encoding="utf-8",
+        )
+        share_out = run([
+            sys.executable, str(parser), "--db", str(db), "import",
+            "--input", str(extra_links), "--no-detect"
+        ], env)
+        assert "新增 4 条" in share_out, share_out
+        with sqlite3.connect(db) as conn:
+            share_types = {
+                row[0] for row in conn.execute(
+                    "SELECT protocol FROM nodes WHERE id BETWEEN 4 AND 7"
+                )
+            }
+        assert share_types == {"http", "socks", "tuic", "anytls"}, share_types
+
+        # Native sing-box JSON: import the nine supported proxy outbounds,
+        # preserve protocol-specific fields, and skip functional outbounds individually.
+        native_json = data / "sing-box-native.json"
+        native_json.write_text(json.dumps({
+            "log": {"level": "warn"},
+            "outbounds": [
+                {"type": "vless", "tag": "native-vless", "server": "vless.example.invalid", "server_port": 443, "uuid": "11111111-1111-4111-8111-111111111111", "tls": {"enabled": True, "server_name": "vless.example.invalid", "reality": {"enabled": True, "public_key": "test-public-key", "short_id": "abcd"}}},
+                {"type": "vmess", "tag": "native-vmess", "server": "vmess.example.invalid", "server_port": 443, "uuid": "22222222-2222-4222-8222-222222222222", "security": "auto", "alter_id": 0},
+                {"type": "trojan", "tag": "native-trojan", "server": "trojan.example.invalid", "server_port": 443, "password": "trojan-pass", "tls": {"enabled": True, "server_name": "trojan.example.invalid"}},
+                {"type": "shadowsocks", "tag": "native-ss", "server": "ss.example.invalid", "server_port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "ss-pass"},
+                {"type": "hysteria2", "tag": "native-hy2", "server": "hy2.example.invalid", "server_port": 443, "password": "hy2-pass", "tls": {"enabled": True}},
+                {"type": "http", "tag": "native-http", "server": "http.example.invalid", "server_port": 8080, "username": "user", "password": "pass", "tls": {"enabled": True, "server_name": "http.example.invalid"}},
+                {"type": "socks", "tag": "native-socks", "server": "socks.example.invalid", "server_port": 1080, "version": "5", "username": "user", "password": "pass"},
+                {"type": "tuic", "tag": "native-tuic", "server": "tuic.example.invalid", "server_port": 443, "uuid": "33333333-3333-4333-8333-333333333333", "password": "tuic-pass", "tls": {"enabled": True, "alpn": ["h3"]}, "congestion_control": "bbr", "udp_relay_mode": "native"},
+                {"type": "anytls", "tag": "native-anytls", "server": "anytls.example.invalid", "server_port": 443, "password": "anytls-pass", "tls": {"enabled": True, "server_name": "anytls.example.invalid"}},
+                {"type": "direct", "tag": "native-direct"}
+            ]
+        }, ensure_ascii=False), encoding="utf-8")
+        native_out = run([
+            sys.executable, str(parser), "--db", str(db), "import-json",
+            "--input", str(native_json), "--no-detect"
+        ], env)
+        assert "新增 9 条" in native_out, native_out
+        assert "不导入此 outbound 类型：direct" in native_out, native_out
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] == 16
+            saved_vless = json.loads(conn.execute(
+                "SELECT outbound_json FROM nodes WHERE name='native-vless'"
+            ).fetchone()[0])
+            saved_tuic = json.loads(conn.execute(
+                "SELECT outbound_json FROM nodes WHERE name='native-tuic'"
+            ).fetchone()[0])
+            saved_anytls = json.loads(conn.execute(
+                "SELECT outbound_json FROM nodes WHERE name='native-anytls'"
+            ).fetchone()[0])
+        assert saved_vless["tls"]["reality"]["public_key"] == "test-public-key"
+        assert saved_tuic["congestion_control"] == "bbr"
+        assert saved_tuic["tls"]["alpn"] == ["h3"]
+        assert saved_anytls["tls"]["server_name"] == "anytls.example.invalid"
+
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic Thailand','TH',datetime('now'))")
             conn.execute("INSERT INTO region_groups(name,region_code,created_at) VALUES('Synthetic USA','US',datetime('now'))")
@@ -304,7 +366,8 @@ def main():
             except subprocess.TimeoutExpired:
                 proc.kill(); proc.wait()
 
-        print("PASS: import 3 protocols (no live network probe)")
+        print("PASS: share-link import supports seven proxy protocols (no live network probe)")
+        print("PASS: native sing-box JSON imports nine proxy outbounds, preserves protocol fields and skips functional outbounds")
         print("PASS: re-importing an identical failed node queues the existing row without creating a duplicate")
         print("PASS: Web upload temp files and generated config defaults target writable data/config directories")
         print("PASS: synthetic region classification and manual node selection")
