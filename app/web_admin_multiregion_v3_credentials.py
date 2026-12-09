@@ -3897,18 +3897,32 @@ DASHBOARD_HTML = """
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
-      const rows = Array.isArray(data.accounts) ? data.accounts : [];
+      if (!Array.isArray(data.accounts)) {
+        throw new Error('API 返回格式异常：缺少 accounts 数组');
+      }
+      const rows = data.accounts;
       const connections = Number(data.connection_count || 0);
 
       if (!rows.length) {
         emptyStreak += 1;
-        if (!box.dataset.hasData || emptyStreak >= 2) {
-          box.innerHTML = '<div class="empty">当前没有在线账号</div>';
+        if (emptyStreak >= 3) {
+          if (box.dataset.hasData === '1' || box.dataset.emptyConfirmed !== '1') {
+            box.innerHTML = '<div class="empty">当前没有在线账号</div>';
+            box.dataset.emptyConfirmed = '1';
+          }
           count.textContent = '（0 个账号 · 0 条连接）';
           box.dataset.hasData = '';
+          updated.textContent = '连续 3 次未检测到在线连接 · ' + new Date().toLocaleTimeString();
+        } else {
+          if (box.dataset.hasData !== '1') {
+            box.innerHTML = '<div class="empty">暂时未检测到在线连接，确认中（' + emptyStreak + '/3）</div>';
+          }
+          updated.textContent = '暂时未检测到在线连接，确认中（' + emptyStreak + '/3）' +
+            (box.dataset.hasData === '1' ? '，保留上次有效数据' : '');
         }
       } else {
         emptyStreak = 0;
+        box.dataset.emptyConfirmed = '';
         const table = box.querySelector('table');
         if (!table) {
           box.innerHTML = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1050px"><thead><tr><th>地区</th><th>账号</th><th>协议</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>最早连接开始</th></tr></thead><tbody></tbody></table></div>';
@@ -3927,8 +3941,8 @@ DASHBOARD_HTML = """
         ).join('');
         count.textContent = '（' + rows.length + ' 个账号 · ' + connections + ' 条连接）';
         box.dataset.hasData = '1';
+        updated.textContent = '更新于 ' + new Date().toLocaleTimeString();
       }
-      updated.textContent = '更新于 ' + new Date().toLocaleTimeString();
     } catch (e) {
       updated.textContent = '刷新失败，保留上次数据：' + e.message;
     } finally {
