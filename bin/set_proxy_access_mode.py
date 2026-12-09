@@ -135,8 +135,8 @@ def has_global_config() -> bool:
     return True
 
 
-def countries() -> list[str]:
-    values = parse_json_output(checked_app("gateway-db", "list-countries"), list)
+def regions() -> list[str]:
+    values = parse_json_output(checked_app("gateway-db", "list-regions"), list)
     result = []
     for value in values:
         code = str(value).upper()
@@ -171,7 +171,7 @@ def apply(mode: str) -> None:
         if not has_global_config():
             print(f"默认访问模式已保存为：{mode}；代理配置尚未生成，稍后启动时生效。")
             return
-        codes = countries()
+        codes = regions()
         errors = sync_all(codes)
         if errors:
             raise RuntimeError("；".join(errors))
