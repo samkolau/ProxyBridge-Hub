@@ -163,17 +163,21 @@ class RegionActivationTests(unittest.TestCase):
     def test_missing_upstream_profile_has_actionable_error_before_migration(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute("""
-                CREATE TABLE upstream_profiles(
-                    id INTEGER PRIMARY KEY,
-                    profile_key TEXT,
-                    group_id INTEGER,
-                    name TEXT,
-                    node_id INTEGER,
-                    enabled INTEGER,
-                    created_at TEXT,
-                    updated_at TEXT
+                CREATE TABLE upstream_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_key TEXT NOT NULL UNIQUE,
+                    group_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    node_id INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(group_id, name),
+                    FOREIGN KEY(group_id) REFERENCES region_groups(id) ON DELETE CASCADE,
+                    FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
                 )
             """)
+            conn.execute("DELETE FROM region_selections")
         with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
             with self.assertRaisesRegex(RuntimeError, "尚未添加上游线路"):
                 MODULE.activate_region("AA")
@@ -182,17 +186,21 @@ class RegionActivationTests(unittest.TestCase):
     def test_disabled_upstream_profiles_are_reported_before_migration(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute("""
-                CREATE TABLE upstream_profiles(
-                    id INTEGER PRIMARY KEY,
-                    profile_key TEXT,
-                    group_id INTEGER,
-                    name TEXT,
-                    node_id INTEGER,
-                    enabled INTEGER,
-                    created_at TEXT,
-                    updated_at TEXT
+                CREATE TABLE upstream_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    profile_key TEXT NOT NULL UNIQUE,
+                    group_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    node_id INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(group_id, name),
+                    FOREIGN KEY(group_id) REFERENCES region_groups(id) ON DELETE CASCADE,
+                    FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
                 )
             """)
+            conn.execute("DELETE FROM region_selections")
             conn.execute(
                 "INSERT INTO upstream_profiles (id, profile_key, group_id, name, node_id, enabled, created_at, updated_at) VALUES(1, 'up-1', 1, '上游1', 7, 0, datetime('now'), datetime('now'))"
             )
