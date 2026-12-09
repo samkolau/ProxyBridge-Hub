@@ -5,6 +5,10 @@
 
 ProxyBridge Hub is a standalone Ubuntu multi-protocol proxy gateway for managing upstreams from VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, TUIC, AnyTLS, HTTP/HTTPS, and SOCKS/SOCKS5 share links or proxy URIs. It also imports native sing-box JSON outbounds, organizes multiple selectable upstream profiles inside each region, and exposes authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
 
+## Dashboard table sorting
+
+All data tables in the Web dashboard support ascending and descending sorting by clicking a column header. Values are sorted as numbers, dates/times, or text as appropriate; action columns are excluded. Sorting changes only the displayed row order and does not modify stored data.
+
 ## Security model
 
 - The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
