@@ -1460,7 +1460,7 @@ def read_active_region_nodes(db_path):
     finally:
         conn.close()
 
-    countries = {}
+    regions = {}
 
     for row in rows:
         code = row["group_region_code"].upper()
@@ -1469,7 +1469,7 @@ def read_active_region_nodes(db_path):
         tag = f"node-{row['id']:04d}"
         outbound["tag"] = tag
 
-        countries[code] = {
+        regions[code] = {
             "region_name": row["group_name"],
             "nodes": [{
                 "id": row["id"],
@@ -1482,13 +1482,13 @@ def read_active_region_nodes(db_path):
             }],
         }
 
-    return countries, status_counts, invalid_count
+    return regions, status_counts, invalid_count
 
 
 def build_region_pools(args):
-    countries, status_counts, invalid_count = read_active_region_nodes(args.db)
+    regions, status_counts, invalid_count = read_active_region_nodes(args.db)
 
-    if not countries:
+    if not regions:
         raise RuntimeError(
             "没有可用的手动选择节点，请先使用 node select 选择节点。"
         )
@@ -1498,21 +1498,21 @@ def build_region_pools(args):
     report = {
         "database": str(args.db.resolve()),
         "status_counts": status_counts,
-        "region_count": len(countries),
+        "region_count": len(regions),
         "selected_node_count": 0,
         "invalid_selections": invalid_count,
-        "countries": {},
+        "regions": {},
         "note": "仅导出数据库中手动选择的当前节点；不使用自动轮换或节点探测。",
     }
 
-    for code, data in sorted(countries.items()):
+    for code, data in sorted(regions.items()):
         node = data["nodes"][0]
 
         outbounds.append(node["outbound"])
 
         report["selected_node_count"] += 1
 
-        report["countries"][code] = {
+        report["regions"][code] = {
             "region_name": data["region_name"],
             "node_count": 1,
             "selected_node": {
@@ -1544,11 +1544,11 @@ def build_region_pools(args):
 
     print("手动选择节点配置生成完成")
     print(f"数据库节点总数：{sum(status_counts.values())}")
-    print(f"已选择地区：{len(countries)}")
+    print(f"已选择地区：{len(regions)}")
     print(f"已导出节点：{len(outbounds)}")
     print(f"无效选择记录：{invalid_count}")
 
-    for code, data in sorted(countries.items()):
+    for code, data in sorted(regions.items()):
         node = data["nodes"][0]
         print(
             f"{code} / {data['region_name']}: "
@@ -1957,7 +1957,7 @@ def read_active_region_profiles(db_path):
     finally:
         conn.close()
 
-    countries = {}
+    regions = {}
     invalid_count = 0
     for row in rows:
         valid = (
@@ -1975,12 +1975,12 @@ def read_active_region_profiles(db_path):
         outbound = json.loads(row["outbound_json"])
         tag = f"node-{row['node_id']:04d}"
         outbound["tag"] = tag
-        countries.setdefault(code, {
+        regions.setdefault(code, {
             "group_id": row["group_id"],
             "region_name": row["region_name"],
             "profiles": [],
         })
-        countries[code]["profiles"].append({
+        regions[code]["profiles"].append({
             "id": row["id"],
             "profile_key": row["profile_key"],
             "name": row["name"],
@@ -1993,15 +1993,15 @@ def read_active_region_profiles(db_path):
             "outbound": outbound,
         })
     invalid_count += max(0, total_profiles - len(rows))
-    return countries, status_counts, invalid_count
+    return regions, status_counts, invalid_count
 
 
 def build_region_entrypoints(args):
     """Generate private sing-box SOCKS inbounds plus per-region profile mapping."""
     schema_conn = connect_db(args.db)
     schema_conn.close()
-    countries, status_counts, invalid_count = read_active_region_profiles(args.db)
-    if not countries:
+    regions, status_counts, invalid_count = read_active_region_profiles(args.db)
+    if not regions:
         raise RuntimeError("没有可用的上游方案，未生成入口配置。")
 
     # Profile schema and legacy-profile migration are initialized before this read-only export.
@@ -2064,7 +2064,7 @@ def build_region_entrypoints(args):
         "profile_count": 0,
         "selected_node_count": 0,
         "invalid_selections": invalid_count,
-        "countries": {},
+        "regions": {},
         "automatic_failover": False,
         "automatic_node_switching": False,
         "note": "每个地区可配置多个手动上游方案；账号绑定方案；不同方案允许选择同一原始节点。",
@@ -2074,7 +2074,7 @@ def build_region_entrypoints(args):
     if not 1024 <= internal_start <= 65535:
         raise RuntimeError("内部 sing-box 端口起始值必须在 1024-65535。")
 
-    for code, data in sorted(countries.items()):
+    for code, data in sorted(regions.items()):
         region_endpoints = endpoints.get(code, [])
         profile_configs = {}
         profile_reports = []
@@ -2175,7 +2175,7 @@ def build_region_entrypoints(args):
                 region_report.setdefault(protocol, {})[access_mode] = {
                     "listen": f"{host}:{port}", "owner": "account_gateway"
                 }
-        report["countries"][code] = region_report
+        report["regions"][code] = region_report
         report["profile_count"] += len(profile_reports)
         report["selected_node_count"] += len(profile_reports)
 
@@ -2210,7 +2210,7 @@ def build_region_entrypoints(args):
         os.chmod(args.credentials, 0o600)
     except OSError:
         pass
-    report["region_count"] = len(report["countries"])
+    report["region_count"] = len(report["regions"])
     report["config"] = str(args.output.resolve())
     report["gateway_config"] = str(args.gateway_config.resolve())
     report["credentials_file"] = str(args.credentials.resolve())
@@ -2222,7 +2222,7 @@ def build_region_entrypoints(args):
     print(f"sing-box 内部入口数量：{len(inbounds)}")
     print(f"网关入口数量：{len(gateway_endpoints)}")
     print(f"无效上游方案：{invalid_count}")
-    for code, data in sorted(report["countries"].items()):
+    for code, data in sorted(report["regions"].items()):
         print(f"{code} / {data['region_name']}: {data['profile_count']} 个上游方案")
         for profile in data["profiles"]:
             print(
@@ -2833,7 +2833,7 @@ def main():
     p_gr = gateway_db_sub.add_parser("endpoint-rollback")
     p_gr.add_argument("snapshot")
     p_gr.set_defaults(func=gateway_db_endpoint_rollback)
-    p_gc = gateway_db_sub.add_parser("list-countries")
+    p_gc = gateway_db_sub.add_parser("list-regions")
     p_gc.set_defaults(func=gateway_db_list_countries)
     p_gma = gateway_db_sub.add_parser("access-mode-apply")
     p_gma.add_argument("mode", choices=("internal", "public"))

@@ -7,7 +7,7 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
 - The account gateway is the only component that accepts SOCKS5 / HTTP proxy clients. Both protocols require per-account username/password authentication. Authentication is checked against PBKDF2 password hashes in the account database.
 - Each region has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
-- The dashboard's region detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all countries to one mode; individual countries can subsequently run both modes simultaneously.
+- The dashboard's region detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all regions to one mode; individual regions can subsequently run both modes simultaneously.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
 - The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
@@ -70,7 +70,7 @@ Both helper files should be `root:root 755`; the sudoers file should be `root:ro
 
 ## Proxy port allocation
 
-The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per region in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New countries receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
+The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per region in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New regions receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
 
 ## First-run workflow
 

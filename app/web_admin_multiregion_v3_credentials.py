@@ -300,7 +300,7 @@ def get_dashboard_data():
             ORDER BY g.region_code
         """).fetchall()
 
-        countries = [dict(row) for row in region_rows]
+        regions = [dict(row) for row in region_rows]
 
         selected_rows = conn.execute("""
             SELECT
@@ -391,7 +391,7 @@ def get_dashboard_data():
             "total_nodes": total_nodes,
             "enabled_nodes": enabled_nodes,
             "status_counts": status_counts,
-            "countries": countries,
+            "regions": regions,
             "unclassified_nodes": unclassified_nodes,
             "unclassified_total": len(unclassified_nodes),
             "selected_nodes": selected_nodes,
@@ -2673,7 +2673,7 @@ DASHBOARD_HTML = """
 
         <div class="card">
             <div class="label">地区分类</div>
-            <div class="number">{{ data.countries|length }}</div>
+            <div class="number">{{ data.regions|length }}</div>
         </div>
 
         <div class="card">
@@ -2836,7 +2836,7 @@ DASHBOARD_HTML = """
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <select name="group_id" required>
                                             <option value="">手动选择地区分类</option>
-                                            {% for group in data.countries %}
+                                            {% for group in data.regions %}
                                             <option value="{{ group.id }}">{{ group.name }} ({{ group.region_code }})</option>
                                             {% endfor %}
                                         </select>
@@ -3157,7 +3157,7 @@ DASHBOARD_HTML = """
                     </tr>
                 </thead>
                 <tbody>
-                    {% for item in data.countries %}
+                    {% for item in data.regions %}
                     <tr>
                         <td>{{ item.region_code }}</td>
                         <td>

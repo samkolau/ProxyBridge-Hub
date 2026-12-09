@@ -119,7 +119,7 @@ def main():
             us_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM region_groups WHERE region_code='US') ORDER BY protocol").fetchall()
             th_ports = conn.execute("SELECT protocol, listen_port FROM proxy_endpoints WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH') ORDER BY protocol").fetchall()
         assert {int(row[1]) for row in us_ports} == {32000, 32001}, us_ports
-        # Countries outside the built-in port map must receive two unique
+        # Regions outside the built-in port map must receive two unique
         # ports automatically; no manual port entry is needed in the UI.
         assert len(th_ports) == 2 and all(row[1] for row in th_ports), th_ports
         assert len({int(row[1]) for row in th_ports}) == 2, th_ports
@@ -181,7 +181,7 @@ def main():
         assert th_listener_state == (1, 1), th_listener_state
 
         region_codes = json.loads(run([
-            sys.executable, str(parser), "--db", str(db), "gateway-db", "list-countries"
+            sys.executable, str(parser), "--db", str(db), "gateway-db", "list-regions"
         ], env))
         assert {"TH", "US", "TW", "JP"}.issubset(set(region_codes))
         with sqlite3.connect(db) as conn:
