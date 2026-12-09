@@ -789,6 +789,89 @@ def run_endpoint_transaction(command, region_code, protocol, mode, value=None):
         return False, str(exc)
 
 
+
+def region_activation_blockers(data):
+    """Return actionable, beginner-friendly blockers before starting a region."""
+    region = data.get("region") or {}
+    code = str(region.get("region_code") or "").upper()
+    region_name = region.get("name") or code or "当前地区"
+    profiles = data.get("upstream_profiles") or []
+    valid_profiles = data.get("valid_upstream_profiles") or []
+    blockers = []
+
+    if not data.get("node_count"):
+        blockers.append(
+            "第 1 步：当前地区还没有原始节点。请先进入“添加节点”，导入 VLESS / VMess / "
+            "Hysteria2 / Trojan / Shadowsocks 节点，等待检测完成，再将检测成功且出口地区为 "
+            f"{code} 的节点归入“{region_name}”。"
+        )
+        return blockers
+
+    if not profiles:
+        if not data.get("profile_nodes"):
+            blockers.append(
+                f"第 1 步：{region_name} 暂无可用于上游的节点。请先到“添加节点”检测节点，"
+                f"再将出口地区为 {code} 的成功节点归入本地区。"
+            )
+        blockers.append(
+            f"第 2 步：尚未添加上游线路。请在本页“上游线路管理”中点击“添加上游”，"
+            "选择一条检测成功、出口地区匹配的节点并保存。"
+        )
+        return blockers
+
+    if not valid_profiles:
+        enabled_profiles = [profile for profile in profiles if profile.get("enabled")]
+        if not enabled_profiles:
+            blockers.append(
+                "当前没有启用的上游线路。请在“上游线路管理”中添加一条新的上游线路，"
+                "并为它选择检测成功且出口地区匹配的节点。"
+            )
+            return blockers
+
+        for profile in enabled_profiles:
+            name = profile.get("name") or "未命名上游"
+            node_id = profile.get("node_id")
+            node_status = str(profile.get("node_status") or "").lower()
+            if node_status != "active":
+                status_label = {
+                    "pending": "尚未检测",
+                    "failed": "检测失败",
+                    "checking": "正在检测",
+                }.get(node_status, "检测状态异常")
+                blockers.append(
+                    f"上游“{name}”绑定的节点 #{node_id} {status_label}。"
+                    "请先到“添加节点”页面重新检测，等待检测成功后再回来启动。"
+                )
+            elif not profile.get("node_enabled"):
+                blockers.append(
+                    f"上游“{name}”绑定的节点 #{node_id} 已停用。"
+                    "请在本地区选择其他已启用且检测成功的节点。"
+                )
+            elif not profile.get("exit_ip"):
+                blockers.append(
+                    f"上游“{name}”绑定的节点 #{node_id} 没有有效出口 IP。"
+                    "请重新检测该节点，或更换其他检测成功的节点。"
+                )
+            elif not profile.get("node_region_code") or str(profile.get("node_region_code")).upper() != code:
+                actual = profile.get("node_region_code") or "未知"
+                blockers.append(
+                    f"上游“{name}”绑定的节点 #{node_id} 出口地区为 {actual}，"
+                    f"与当前地区 {code} 不一致。请重新检测并归入正确地区，或更换为 {code} 节点。"
+                )
+            elif profile.get("node_group_id") != profile.get("group_id"):
+                blockers.append(
+                    f"上游“{name}”绑定的节点 #{node_id} 不属于当前地区分类。"
+                    "请在本地区重新选择一条可用节点并保存上游。"
+                )
+
+        if not blockers:
+            blockers.append(
+                "尚无可用的启用上游线路。请检查“上游线路管理”，确认至少一条线路已启用，"
+                "且绑定的节点检测成功、已启用并且出口地区与当前地区一致。"
+            )
+    return blockers
+
+
 # ============================================================
 # 地区详情数据
 # ============================================================
@@ -1894,6 +1977,15 @@ def activate_region_proxy(group_id):
     if data is None:
         abort(404)
     code = data["region"]["region_code"]
+    blockers = region_activation_blockers(data)
+    if blockers:
+        detail = "暂时不能启动该地区代理，请按以下顺序完成：\n" + "\n".join(
+            f"{index}. {item}" for index, item in enumerate(blockers, 1)
+        )
+        flash(detail, "error")
+        app.logger.warning("地区代理启动前置条件未满足：region=%s blockers=%s", code, blockers)
+        return redirect(url_for("region_detail", group_id=group_id) + "#region-proxy-activation")
+
     success, message = activate_region_gateway(code)
     if success:
         flash(f"{code} 地区代理已启动。{message}", "success")
@@ -1969,11 +2061,14 @@ def web_generate_proxy_configs():
             enabled_count = 0
 
         next_steps = (
-            "配置已保存。下一步在 VPS 执行：sudo systemctl enable --now multiregion-singbox.service；"
-            "然后执行：sudo /usr/local/sbin/multiregion-manage-region-gateway sync-all。"
+            "配置已生成并保存。请进入对应地区详情页，在“地区代理服务”中点击“检查配置并一键启动”；"
+            "系统会先检查上游节点，再自动生成/校验配置并启动所需服务。"
         )
         if enabled_count == 0:
-            next_steps = "配置已保存；目前没有已启用的 SOCKS5/HTTP 入口，因此没有尝试刷新或启动地区网关。"
+            next_steps = (
+                "配置已生成并保存，但目前没有已启用的 SOCKS5/HTTP 入口。"
+                "请进入地区详情页检查上游线路；启动时系统会自动初始化入口端口。"
+            )
         flash("代理配置生成成功。" + next_steps, "success")
         app.logger.info("Web 生成代理配置：%s enabled_endpoints=%s", output, enabled_count)
     else:
@@ -3744,16 +3839,25 @@ REGION_HTML = """
     <section class="section" id="region-proxy-activation">
         <h2>地区代理服务</h2>
         <div class="form-panel">
-            {% if data.valid_upstream_profiles %}
-                <p>当前有 <strong>{{ data.valid_upstream_profiles|length }}</strong> 条可用上游方案。点击后会初始化内外入口端口、生成多上游 sing-box 配置并启动本地区代理。</p>
-                <form method="POST" action="{{ url_for('activate_region_proxy', group_id=data.region.id) }}"
-                      onsubmit="return confirm('启动 {{ data.region.name }} 代理？首次迁移会停止并禁用旧版统一账号网关，然后启用共享 sing-box 和本地区独立网关。其他地区已启用代理也会同步更新，可能出现短暂连接中断。');">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit">一键启动此地区代理</button>
-                </form>
+            <h3>启动前自动检查</h3>
+            {% if data.activation_blockers %}
+                <div class="management-note" style="border-left:4px solid #d97706;padding:10px 14px;margin:10px 0;">
+                    <strong>当前还不能启动，请先完成以下步骤：</strong>
+                    <ol style="margin:8px 0 0;padding-left:22px;">
+                    {% for item in data.activation_blockers %}
+                        <li style="margin:6px 0;">{{ item }}</li>
+                    {% endfor %}
+                    </ol>
+                </div>
             {% else %}
-                <p class="management-note">请先添加至少一个上游方案，并确保它选择的原始节点检测成功、出口地区与当前地区一致。</p>
+                <p class="status good">前置条件检查通过：至少有一条启用的上游线路，其绑定节点检测成功且出口地区匹配。</p>
             {% endif %}
+            <p class="management-note">入口端口会在启动时自动初始化和分配，不需要提前手动生成 sing-box 配置。账号创建与上游绑定不是启动代理核心的前置条件，可以在服务启动后完成。</p>
+            <form method="POST" action="{{ url_for('activate_region_proxy', group_id=data.region.id) }}"
+                  onsubmit="return confirm('系统将再次检查上游节点和地区配置。条件满足后，自动初始化入口、生成并校验 sing-box 配置，启用共享 sing-box，再同步并启动本地区网关。首次迁移旧版统一网关时可能出现短暂连接中断。继续？');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit">{% if data.activation_blockers %}检查配置并显示下一步{% else %}检查配置并一键启动此地区代理{% endif %}</button>
+            </form>
         </div>
     </section>
 
@@ -4306,6 +4410,7 @@ def region_detail(group_id):
         if data is None:
             abort(404)
 
+        data["activation_blockers"] = region_activation_blockers(data)
         actual_bind = "0.0.0.0" if _read_access_mode() == "public" else "172.17.0.1"
         for endpoint in data.get("endpoints", []):
             if endpoint.get("listen_port"):
