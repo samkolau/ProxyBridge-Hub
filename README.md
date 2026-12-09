@@ -19,7 +19,7 @@ Standalone Ubuntu package for managing VLESS / VMess / Hysteria2 / Trojan / Shad
 - Ubuntu 22.04 / 24.04 (systemd)
 - Python 3 and `python3-venv`
 - Internet access to the official GitHub release endpoints during installation; the installer automatically downloads and validates the latest stable Linux `sing-box` release into `/opt/multiregion-proxy/bin/sing-box` for the server CPU architecture.
-- GeoLite2 Region MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
+- GeoLite2 MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
 
 Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key in this package or commit it to source control.
 
@@ -37,7 +37,7 @@ The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://w
 4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin backend port (default `50100`).
 5. Set the Web administrator password when prompted (at least 12 characters).
 6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multiregion-proxy-admin.service`.
-7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 Region automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
+7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 MMDB automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
 8. Open the exact dashboard URL printed at the end of installation. In loopback-only mode, use the printed SSH tunnel command.
 
 The installer is deliberately **first-install only**. If `/opt/multiregion-proxy` or any target application/system file already exists, it exits without overwriting it. It does not change UFW or cloud security-group rules. It may add one dedicated, uniquely named reverse-proxy configuration and gracefully reload only the selected existing Apache/Nginx/Caddy service after validating the configuration. It enables/starts only the new Web admin service; it does not start sing-box or any region gateway. If installation fails, it rolls back its own new proxy files, restores any Caddyfile import line it added, disables only Apache modules/configs it enabled itself, and removes the new admin service. Existing websites and unrelated services are not intentionally modified.

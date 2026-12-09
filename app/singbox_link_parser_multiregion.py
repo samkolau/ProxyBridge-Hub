@@ -489,7 +489,7 @@ def load_geoip(path):
 
 def geoip_region(reader, ip_text):
     record = reader.get(ip_text) or {}
-    region = record.get("country") or record.get("__REG_REGION__") or {}
+    region = record.get("country") or record.get("registered_country") or {}
     code = region.get("iso_code")
     names = region.get("names") or {}
     name = names.get("zh-CN") or names.get("en") or code
@@ -2663,7 +2663,7 @@ def main():
         description="sing-box 节点导入、SQLite 去重、出口 IP 检测和 GeoLite2 地区识别"
     )
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="SQLite 数据库路径")
-    parser.add_argument("--geoip", type=Path, default=DEFAULT_GEOIP, help="GeoLite2-Country.mmdb 路径")
+    parser.add_argument("--geoip", type=Path, default=DEFAULT_GEOIP, help="GeoLite2 MMDB 路径")
     parser.add_argument("--singbox", default=None, help="sing-box 可执行文件路径")
     sub = parser.add_subparsers(dest="command")
 
