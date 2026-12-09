@@ -3,53 +3,196 @@
 **多协议代理桥接与流量中转管理平台**  
 *Multi-Protocol Proxy Gateway*
 
-ProxyBridge Hub is a standalone Ubuntu multi-protocol proxy gateway for managing VLESS / VMess / Hysteria2 / Trojan / Shadowsocks nodes, organizing multiple selectable upstream profiles inside each region, and exposing authenticated SOCKS5 / HTTP account endpoints through independent internal and public listeners.
+[简体中文](README.md) · [English](README.en.md)
 
-## Security model
+ProxyBridge Hub 是一个面向 Ubuntu 服务器的多协议代理网关与流量中转管理平台。它用于统一管理 VLESS、VMess、Hysteria2、Trojan、Shadowsocks 等上游节点，将节点按地区组织，并在每个地区内配置多条可选上游线路。客户端通过独立的 SOCKS5 / HTTP 账号入口接入，由账号绑定的上游配置决定实际出口。
 
-- The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
-- The account gateway is the only component that accepts SOCKS5 / HTTP proxy clients. Both protocols require per-account username/password authentication. Authentication is checked against PBKDF2 password hashes in the account database.
-- Each region has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
-- The dashboard's region detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all regions to one mode; individual regions can subsequently run both modes simultaneously.
-- Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
-- **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
-- The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
-- HTTPS setup detects reusable certificates, verifies their hostname/IP SAN, expiry and matching private key, and otherwise requests a certificate. Apache uses Certbot HTTP-01 webroot validation; Nginx uses its existing-vhost plugin or webroot validation; Caddy uses its native ACME client. Renewal is automated and only the selected proxy is gracefully reloaded after a Certbot renewal.
-- The installer does not enable UFW or change cloud firewall rules.
+项目重点是**统一入口、按地区管理、多上游线路、账号隔离和独立监听控制**，并不是把一种代理协议转换成另一种代理协议。
 
-## Requirements
+> 当前项目主要面向有 Linux / Ubuntu 服务器运维经验的使用者。安装器会创建系统用户、systemd 服务和必要的系统配置，请先阅读安全说明及安装限制。
 
-- Ubuntu 22.04 / 24.04 (systemd)
-- Python 3 and `python3-venv`
-- Internet access to the official GitHub release endpoints during installation; the installer automatically downloads and validates the latest stable Linux `sing-box` release into `/opt/multiregion-proxy/bin/sing-box` for the server CPU architecture.
-- GeoLite2 MMDB is prepared automatically: the installer tries the latest P3TERX release first, then its download branch, and finally the bundled `data/GeoLite2-Country.mmdb` fallback.
+## 目录
 
-Obtain GeoLite2 using your own MaxMind account/license key. Do not put the key in this package or commit it to source control.
+- [主要功能](#主要功能)
+- [工作架构](#工作架构)
+- [安全说明](#安全说明)
+- [系统要求](#系统要求)
+- [安装前准备](#安装前准备)
+- [安装步骤](#安装步骤)
+- [首次使用流程](#首次使用流程)
+- [端口分配规则](#端口分配规则)
+- [服务说明](#服务说明)
+- [Web 管理后台访问方式](#web-管理后台访问方式)
+- [已有安装的启动与权限检查](#已有安装的启动与权限检查)
+- [升级与迁移限制](#升级与迁移限制)
+- [测试](#测试)
+- [GeoLite2 数据库与许可](#geolite2-数据库与许可)
+- [English documentation](README.en.md)
 
-## GeoLite2 database source and license
+## 主要功能
 
-The installer automatically installs the latest stable official sing-box release and verifies that the `multiregion` service account can execute it. It also downloads the latest `GeoLite2-Country.mmdb` from the P3TERX/GeoLite.mmdb latest Release first, then tries its `download` branch. If both remote sources are unavailable, it uses a valid bundled copy at `data/GeoLite2-Country.mmdb`. The downloaded or bundled file is opened with the project's `maxminddb` Python package before installation; invalid or empty files are rejected.
+- **多协议上游节点**：支持导入 VLESS、VMess、Hysteria2、Trojan、Shadowsocks 节点链接。
+- **节点检测与地区识别**：检测节点可用性，并使用 GeoLite2 数据识别出口地区；无法识别地区的成功节点可手动归类。
+- **地区分组管理**：按 US、JP、SG、HK、TW、AE、MY、BR、VN 等地区组织节点和代理入口。
+- **多上游线路**：每个地区可以配置多条上游线路（上游1、上游2……），每条线路可选择一个已检测成功的节点。
+- **账号与线路绑定**：创建 SOCKS5 / HTTP 代理账号，并为账号指定上游线路。
+- **双监听模式**：每个地区可分别启用内网监听和公网监听；两种模式可以同时工作。
+- **独立协议开关**：每个地区的 SOCKS5、HTTP 监听可独立启用或停用。
+- **Web 管理后台**：通过网页导入节点、管理地区、配置线路和账号、查看监听状态。
+- **共享 sing-box 上游进程**：各地区网关复用一个 sing-box 服务，减少重复进程。
 
-The database is MaxMind GeoLite2 data. See the [MaxMind GeoLite2 EULA](https://www.maxmind.com/en/geolite2/eula) and [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/) terms. The project does not claim ownership of the database.
+## 工作架构
 
-## Installation
+整体流量路径：
 
-1. Extract the release archive on the Ubuntu server.
-2. Run `sudo bash install.sh`.
-3. The installer checks for existing application paths, systemd units, helper files, and sudoers files. It refuses to overwrite them.
-4. Choose the initial proxy access mode (`1` internal or `2` public), the internal proxy start port (default `21001`), the external proxy start port (default internal + `6000`; the difference must be 5000-10000), and the Web admin backend port (default `50100`).
-5. Set the Web administrator password when prompted (at least 12 characters).
-6. Choose one of the four Web admin access modes described below. The installer configures the selected access method, validates the proxy configuration, installs the systemd unit, and enables/starts only `multiregion-proxy-admin.service`.
-7. The installer automatically downloads and validates the latest stable official Linux sing-box release for the server architecture. It also prepares GeoLite2 MMDB automatically: latest P3TERX Release, P3TERX download branch, then the bundled `data/GeoLite2-Country.mmdb` fallback. It validates the MMDB before installation.
-8. Open the exact dashboard URL printed at the end of installation. In loopback-only mode, use the printed SSH tunnel command.
+`客户端 → 地区 SOCKS5 / HTTP 账号入口 → 账号绑定的上游线路 → sing-box → 实际代理节点`
 
-The installer is deliberately **first-install only**. If `/opt/multiregion-proxy` or any target application/system file already exists, it exits without overwriting it. It does not change UFW or cloud security-group rules. It may add one dedicated, uniquely named reverse-proxy configuration and gracefully reload only the selected existing Apache/Nginx/Caddy service after validating the configuration. It enables/starts only the new Web admin service; it does not start sing-box or any region gateway. If installation fails, it rolls back its own new proxy files, restores any Caddyfile import line it added, disables only Apache modules/configs it enabled itself, and removes the new admin service. Existing websites and unrelated services are not intentionally modified.
+- sing-box 的上游入站只绑定在 `127.0.0.1`，不会直接暴露给局域网或公网。
+- 地区网关负责接收客户端 SOCKS5 / HTTP 请求，并校验每个账号的用户名和密码。
+- 账号密码以 PBKDF2 哈希形式保存在账号数据库中。
+- 每个地区拥有独立的网关服务和监听端口；一个地区的监听调整不会要求重启其他地区网关。
+- 每个账号可绑定一个上游配置；未显式指定线路的旧账号继续使用默认的“上游1”。
 
-The Web admin backend port must not be opened publicly. In HTTPS reverse-proxy modes, only the selected public HTTPS listener is exposed; Gunicorn remains on loopback. In public HTTP mode Gunicorn binds to all IPv4 interfaces and the selected port must be opened by the operator. The installer never changes host or cloud firewall rules.
+## 安全说明
 
-## Existing installation: startup and privilege verification
+**请在部署前认真阅读本节。**
 
-For an existing installation, enable the Web admin unit to start automatically after VPS reboot. This changes only the systemd enablement symlink; it does not restart the running admin process or touch the proxy, Apache, MPD-HLS, O11, Xray, or other services:
+1. **SOCKS5 用户名密码和 HTTP Basic 认证本身不加密。** 它们不能替代 TLS。通过不可信网络传输时，账号凭据和代理流量可能被观察。公网使用时建议通过私有 VPN、SSH 隧道或其他独立的安全加密传输保护连接，并为每个账号设置唯一且足够强的密码。
+2. 公网监听绑定到 `0.0.0.0`；内网监听绑定到 `172.17.0.1`。安装时选择的初始模式只决定初始启用哪组监听，不会删除另一组监听配置。
+3. **安装器不会自动修改 UFW 或云厂商安全组。** 请只开放实际需要的 TCP 端口，不要开放 sing-box 内部上游端口。
+4. Web 管理后台与 SOCKS5 / HTTP 代理入口是分开的。HTTPS 反向代理模式下，Gunicorn 后端只监听回环地址；不要将后台后端端口直接暴露到公网。
+5. 公网 HTTP 管理后台不会加密管理员密码、会话 Cookie 或页面流量。除非处于完全可信的网络环境，否则不要选择该模式。
+6. 安装器是**仅首次安装**设计，不支持覆盖安装或原地升级。不要为了重新安装而直接删除应用目录；其中可能包含数据库、账号凭据、节点数据和配置。
+7. 安装器会检查目标路径和系统文件，遇到已存在的目标会拒绝覆盖。安装失败时会尝试回滚本次创建的文件和配置；但仍建议在生产服务器操作前做好备份。
+
+## 系统要求
+
+当前文档列出的支持环境：
+
+- Ubuntu 22.04 / 24.04，使用 systemd。
+- Python 3 和 `python3-venv`。
+- 服务器可访问官方 GitHub Release 下载地址。
+- 支持的服务器 CPU 架构（安装器会根据架构选择 sing-box Linux 版本）。
+
+安装器会自动下载并校验最新稳定版官方 Linux sing-box，并安装到：
+
+`/opt/multiregion-proxy/bin/sing-box`
+
+GeoLite2 数据库也会自动准备：优先尝试 P3TERX/GeoLite.mmdb 最新 Release，其次尝试该项目的 download 分支，最后使用仓库内有效的 `data/GeoLite2-Country.mmdb` 作为回退文件。
+
+**注意：Ubuntu 26.04 尚未列入当前文档的验证支持范围。** 如果你使用的是 26.04，请先运行离线测试并在非生产环境验证安装流程，不要直接在承载业务的服务器上安装。
+
+## 安装前准备
+
+1. 准备一台干净的 Ubuntu 22.04 / 24.04 服务器。
+2. 确认服务器可以访问 GitHub Release 下载地址。
+3. 准备 Web 管理员密码，至少 12 个字符。
+4. 提前规划内网代理端口、公网代理端口和 Web 后台端口。
+5. 如果计划使用域名 HTTPS，提前将域名 A 记录指向服务器公网 IPv4；只有服务器确实具备可用公网 IPv6 时才配置 AAAA 记录。
+6. 如果计划使用公网 IP HTTPS，确认该 IP 是可公开签发证书的全球可路由公网地址。
+7. 如果计划使用公网代理入口，提前了解云安全组和 UFW 的规则；安装器不会替你开放端口。
+
+## 安装步骤
+
+1. 从 GitHub 获取项目代码或发布包，并在 Ubuntu 服务器上解压。
+2. 进入项目目录，执行：
+
+```bash
+sudo bash install.sh
+```
+
+3. 安装器会检查应用目录、systemd 单元、辅助程序和 sudoers 文件是否已存在；若发现冲突，会拒绝覆盖。
+4. 选择初始代理访问模式：
+   - `1`：内网监听
+   - `2`：公网监听
+5. 设置内网代理起始端口（默认 `21001`）、公网代理起始端口（默认内网起始端口 + `6000`，两者差值必须在 5000–10000 之间），以及 Web 管理后台端口（默认 `50100`）。
+6. 设置 Web 管理员密码（至少 12 个字符）。
+7. 选择 Web 管理后台的四种访问方式之一，具体说明见下文。
+8. 安装器会配置所选访问方式、验证代理配置、安装 systemd 单元，并启用和启动 `multiregion-proxy-admin.service`。
+9. 安装器会下载并校验 sing-box，准备并验证 GeoLite2 MMDB。
+10. 安装完成后，使用安装器输出的准确后台地址访问管理页面。如果选择仅回环访问，则按提示建立 SSH 隧道。
+
+**重要：安装器只安装管理后台及相关文件，不会自动启动 sing-box 或各地区网关。** 完成后台首次配置后，再按“首次使用流程”生成配置并启动相应服务。
+
+## 首次使用流程
+
+建议按以下顺序操作：
+
+1. 打开后台的 **添加节点** 页面，粘贴 VLESS / VMess / Hysteria2 / Trojan / Shadowsocks 节点链接并提交。程序会将链接追加到 `data/nodes.txt`，并导入 `nodes.db`。
+2. 等待节点检测完成。检测按队列顺序执行。页面会保留导入和重新检测的任务输出；清空按钮只清除任务日志，不会删除节点数据库记录。重复导入已有的失败或待检测节点不会创建重复记录，而是重新排队检测。
+3. 在首页使用 **批量创建地区分类并归类成功节点**。程序会自动创建缺失地区分组，并将识别出地区的成功节点归入相应分组。若节点出口 IP 可连接但 GeoLite2 无法识别地区，该节点仍会保留为成功但未归类状态，可手动分配分组；实际地区仍标记为未知。
+4. 打开某个地区详情页，在 **上游线路管理** 中添加上游1、上游2等线路，并为每条线路选择一个检测成功的节点。不同线路可以选择同一个原始节点。
+5. 创建代理账号，并为每个账号绑定一个上游线路。未明确绑定线路的既有账号默认使用上游1。
+6. 在地区详情页分别设置内网、公网 SOCKS5 / HTTP 端口，并独立启用或停用监听。内网和公网监听可以同时启用。
+7. 在后台生成 sing-box 和地区网关配置，检查配置内容，然后在服务器上启动共享 sing-box 并同步地区网关：
+
+```bash
+sudo systemctl enable --now multiregion-singbox.service
+sudo /usr/local/sbin/multiregion-manage-region-gateway sync-all
+```
+
+8. 客户端使用对应地区的 SOCKS5 / HTTP 地址和账号密码连接。公网访问还需要在云安全组 / UFW 中仅开放实际启用的外部 TCP 端口。
+
+配置生成本身不需要通过 sudo 执行。启动服务和同步地区网关是单独的服务器运维步骤。
+
+## 端口分配规则
+
+安装器会询问内网和公网两组起始端口：
+
+- 内网默认起始端口：`21001`
+- 公网默认起始端口：内网起始端口 + `6000`
+- 两组起始端口差值必须为 5000–10000。
+
+每个地区按现有顺序分配连续两个端口：US、JP、SG、HK、TW、AE、MY、BR、VN。每组中第一个端口用于 SOCKS5，第二个端口用于 HTTP。新增地区会从对应端口范围中分配未占用端口。初始化入口时会尽量保留数据库中已经分配的端口。
+
+## 服务说明
+
+- `multiregion-proxy-admin.service`：Gunicorn Web 管理后台。默认监听 `127.0.0.1:50100)；公网 HTTP 模式会按所选模式监听 `0.0.0.0`。
+- `multiregion-singbox.service`：共享 sing-box 进程，各地区上游入站仅绑定在 `127.0.0.1`。
+- `multiregion-gateway@CC.service`：每个地区独立的 SOCKS5 / HTTP 账号网关，例如 `multiregion-gateway@JP.service`。
+
+每个地区网关只读取自己的 `config/gateways/CC.json`，只监听该地区已启用的外部入口。修改某个地区的端口或监听状态时，控制器会检查端口冲突和 TCP 绑定可用性，更新数据库与地区配置，并验证目标网关和监听状态。若应用失败，会尝试回滚该地区的数据库、配置和服务状态；不会因此重启其他地区网关或共享 sing-box。
+
+修改某条线路选用的出口节点后，需要重新生成共享 sing-box 配置并重启共享 sing-box 服务。全局内网/公网监听模式切换会影响已启用的地区网关，但不会重启 sing-box。
+
+旧的 `multiregion-account-gateway.service` 仅为迁移兼容保留，不应与新的地区网关实例同时运行。
+
+## Web 管理后台访问方式
+
+管理后台与 SOCKS5 / HTTP 代理端口分离。后台由 Gunicorn 提供服务，默认后台端口为 `50100`，安装时可以修改；项目不使用常见的 `5000` 作为固定后台端口。
+
+### 方式 1：公网 HTTP 直连
+
+Gunicorn 监听 `0.0.0.0:<ADMIN_PORT>`。安装器会显示明文传输风险，并要求输入 `YES` 确认。HTTP 不会加密管理员密码、会话 Cookie 或后台流量。只建议临时使用或用于完全可信的网络；防火墙只开放所选后台端口。
+
+### 方式 2：域名 HTTPS 反向代理
+
+提前将域名 A 记录指向服务器公网 IPv4，并输入域名和联系邮箱。邮箱用于 ACME 证书账户联系信息，不是后台登录账号，也不保证收到证书到期或续期失败提醒。
+
+安装器会检测 Apache、Nginx、Caddy，并允许选择已安装的反向代理。它会检查可复用证书的域名、有效期和私钥匹配情况；没有可复用证书时再申请证书。Apache 使用 Certbot HTTP-01 webroot；Nginx 优先使用已有虚拟主机及 Certbot Nginx 插件，否则使用 HTTP-01 webroot；Caddy 使用自身 ACME 客户端。
+
+Apache / Nginx 使用 HTTP-01 签发证书时，服务器必须能从公网接收 TCP 80。Caddy 自动申请证书也需要可访问的 ACME 验证路径，通常是 TCP 80 或 443。本安装器版本不宣称支持 DNS-01 验证。
+
+### 方式 3：公网 IP HTTPS 反向代理
+
+输入全球可路由的公网 IP 和联系邮箱。私有地址或保留地址不能申请公开可信证书。该模式使用 Certbot 5.4+ 的 Let's Encrypt IP 短期证书配置，证书有效期约 160 小时（约 6 天），首次申请和每次续期都需要公网 TCP 80 可达。续期后会按配置优雅重载所选 Apache / Nginx 服务。
+
+### 方式 4：仅回环访问（SSH 隧道）
+
+Gunicorn 只监听 `127.0.0.1:<ADMIN_PORT>`，不会创建公网后台监听或证书。通过安装器输出的 SSH 命令，从本地电脑建立隧道，再访问本地 URL。这是更私密的默认访问方式。
+
+### 反向代理与端口注意事项
+
+- 选择已安装且正在运行的 Apache / Nginx / Caddy。安装器不会替你安装或启动 Web 服务器，也不会覆盖现有站点文件。
+- 安装器会创建独立的项目配置，验证成功后才优雅重载所选反向代理。
+- 公网 HTTPS 端口可以自定义；若不是 443，浏览器访问地址需要带上端口。
+- HTTPS 反向代理模式下，Gunicorn 后端端口保持私有，不要在 UFW、云安全组或路由器中开放。
+- 安装器不会修改 UFW 或云安全组。请自行开放所选公网 HTTPS 端口；使用 HTTP-01 申请或续期证书时还需开放 TCP 80。
+- 若无法验证或配置有效证书，安装器会停止，不会悄悄退回明文 HTTP。
+
+## 已有安装的启动与权限检查
+
+如果已经完成安装，可检查后台服务是否设置为开机启动：
 
 ```bash
 sudo systemctl enable multiregion-proxy-admin.service
@@ -57,9 +200,15 @@ sudo systemctl is-enabled multiregion-proxy-admin.service
 sudo systemctl is-active multiregion-proxy-admin.service
 ```
 
-Expected states are `enabled` and `active`. If the admin service is not currently running, start it separately after reviewing the unit with `sudo systemctl start multiregion-proxy-admin.service`.
+预期状态分别为 `enabled` 和 `active`。如果后台当前没有运行，先检查服务单元，再单独启动：
 
-The Web admin unit runs as the unprivileged `multiregion` account. Because its approved operations use sudo, `NoNewPrivileges=false` is required; this does **not** grant a general root shell. The only sudo commands are the fixed project helpers installed as `root:root` mode `0755`, while the sudoers policy is installed as root-owned mode `0440` and validated with `visudo`. Verify an existing server with:
+```bash
+sudo systemctl start multiregion-proxy-admin.service
+```
+
+Web 管理后台以非特权 `multiregion` 用户运行。由于后台需要通过 sudo 调用受限的项目辅助程序，systemd 单元需要 `NoNewPrivileges=false)，这不代表授予通用 root shell。允许执行的辅助程序应由 root 拥有且权限为 0755；sudoers 策略应由 root 拥有且权限为 0440，并通过 visudo 验证。
+
+检查命令：
 
 ```bash
 sudo stat -c '%U:%G %a %n' /usr/local/sbin/multiregion-set-proxy-access
@@ -69,58 +218,25 @@ sudo visudo -c
 sudo -l -U multiregion
 ```
 
-Both helper files should be `root:root 755`; the sudoers file should be `root:root 440`. If `sudo -l` shows duplicate rules, inspect the actual files under `/etc/sudoers.d` and the include directives in `/etc/sudoers`; do not broaden the allowed commands to resolve duplicates.
+两个辅助程序应为 `root:root 755`，sudoers 文件应为 `root:root 440)。如果 `sudo -l` 出现重复规则，应检查 `/etc/sudoers.d` 和主 sudoers 文件的 include 配置，不要通过扩大权限范围来解决。
 
-## Proxy port allocation
+## 升级与迁移限制
 
-The installer asks for two starting ports: internal (default `21001`) and external (default internal + `6000`). The difference must be 5000-10000. Each range allocates two consecutive ports per region in the existing order: US, JP, SG, HK, TW, AE, MY, BR, VN. SOCKS5 uses the first port and HTTP the next. New regions receive unused ports from the corresponding range. Existing assigned ports are preserved when initializing endpoints.
+当前安装器**不支持原地升级**。它会在应用目录或任一目标系统文件已经存在时拒绝执行。不要直接删除 `/opt/multiregion-proxy` 来绕过检查，其中可能包含数据库、账号凭据、节点数据和配置。正式升级流程需要单独设计、测试后再执行。
 
-## First-run workflow
+### 从旧版单网关服务迁移
 
-Follow the numbered guide on the dashboard in order:
-
-1. Open **添加节点**, paste VLESS / VMess / Hysteria2 / Trojan / Shadowsocks links, and submit. The app appends links to `data/nodes.txt` and imports them into `nodes.db`.
-2. Wait for detection to finish. Detection runs sequentially. The **添加节点** page keeps import and recheck output; its clear button clears only the task log, never the node database. Re-importing an existing failed/pending node does not create a duplicate: its existing database row is queued for detection again. Use **重新检测未成功节点** or **重新检测全部节点** when needed.
-3. On the dashboard, use **批量创建地区分类并归类成功节点**. Missing region groups are created automatically, and successful nodes with a recognized region are moved into the matching group. If an exit IP is reachable but GeoLite2 cannot identify its region, the node remains a successful unclassified node and can be manually assigned to a region group; its actual region remains marked unknown.
-4. Open a region detail page. The home page continues to show one row per region; multiple upstreams are managed inside that region's **上游线路管理** tabs (上游1、上游2……). Add as many profiles as needed and select a successfully detected node for each. Different profiles may select the same original node.
-5. Create proxy accounts and bind each account to one upstream profile. Existing accounts without an explicit profile continue to use the default 上游1. The same account and profile selection work through both internal and public listeners.
-6. In the region detail page, set the internal and external port pairs independently, then enable/disable each SOCKS5/HTTP listener separately. Both sets may be enabled at once.
-7. Generate the sing-box and gateway configurations, review them, then start the shared sing-box and synchronize region gateways:
-   `sudo systemctl enable --now multiregion-singbox.service`
-   `sudo /usr/local/sbin/multiregion-manage-region-gateway sync-all`
-8. Each region gateway routes an authenticated account to its bound upstream profile. The region detail page shows the independent listener states; the dashboard's global access-mode switch is a bulk shortcut. Public use also requires opening only the necessary external TCP ports in the cloud firewall/UFW.
-
-The Web admin still runs as the unprivileged `multiregion` user. `NoNewPrivileges` is disabled only because sudo's setuid transition cannot work when it is enabled; the sudoers policy grants this account access only to the root-owned, argument-validated project helpers (not a root shell or arbitrary commands). Configuration generation itself does not call `sudo`; service start/synchronization remains a separate SSH step as shown above.
-
-## Services
-
-- `multiregion-proxy-admin.service`: Gunicorn on the installation-selected bind address and port (default `127.0.0.1:50100`; public HTTP mode deliberately uses `0.0.0.0`)
-- `multiregion-singbox.service`: one shared sing-box process with private per-region upstream inbounds on `127.0.0.1`
-- `multiregion-gateway@CC.service`: one independent authenticated SOCKS5 / HTTP gateway process per region, for example `multiregion-gateway@JP.service`
-
-Each region gateway reads only `config/gateways/CC.json`, listens only on that region's enabled external endpoints, and only clears its own region's live-session rows during startup/shutdown. Changing an endpoint port or enabled state goes through the root-owned controller: it validates enabled-endpoint conflicts and TCP bind availability, updates the database, applies the region config, and verifies the target gateway/listeners. If application fails, it attempts a compensating rollback of the database, region config, and that region's service state; any rollback failure is reported explicitly. Only the affected region's gateway is restarted—neither the shared sing-box process nor another region's gateway is restarted. If the region has no enabled external endpoint, its gateway is stopped and disabled while its private sing-box upstream remains generated.
-
-Changing a selected exit node requires regenerating the shared sing-box config and restarting the shared sing-box service. Existing region gateway processes do not restart when their own endpoint/upstream mapping is unchanged. Changing the global internal/public bind mode updates and restarts the enabled region gateways, but does not restart sing-box.
-
-The installer installs the units and helpers but does not start sing-box. After generating configs, start sing-box and run `multiregion-manage-region-gateway sync-all` as shown above. The old `multiregion-account-gateway.service` is retained only for migration compatibility and must not run alongside the region instances.
-
-## Reinstall and upgrades
-
-The current installer does not perform in-place upgrades. It intentionally refuses to run when the application directory or any target system file already exists. Do not delete the existing application directory to bypass this check: it contains databases, credentials, node data, and configuration. A separate upgrade procedure must be prepared and tested before updating an existing installation.
-
-### Migrating from the previous single-gateway service
-
-If `multiregion-account-gateway.service` is currently active, plan a brief proxy interruption. After installing the new files, stop the legacy listener explicitly before generating/synchronizing the new region instances:
+如果旧的 `multiregion-account-gateway.service` 正在运行，迁移时需要预留短暂代理中断。安装新文件后，在生成并同步新地区实例之前，先明确停止旧服务：
 
 ```bash
 sudo systemctl disable --now multiregion-account-gateway.service
 ```
 
-Then generate the all-region configs in the Web dashboard, start the shared sing-box service, and run the `sync-all` command above. The controller refuses to synchronize while the legacy listener is active, so it will not silently compete for the same ports. Apache, MPD-HLS, O11, Xray, and Dante are not managed by these gateway units.
+然后在后台生成所有地区配置，启动共享 sing-box，并执行前文的 `sync-all` 命令。控制器会在旧监听仍运行时拒绝同步，避免新旧服务竞争同一端口。Apache、MPD-HLS、O11、Xray、Dante 等其他服务不由这些网关服务管理。
 
-## Tests
+## 测试
 
-Run the offline smoke and transaction regression tests with:
+在项目目录运行离线冒烟测试、事务回归测试和安装脚本语法检查：
 
 ```bash
 python3 tests/smoke_test.py
@@ -128,41 +244,17 @@ python3 -m unittest discover -s tests -p '*_test.py' -v
 bash -n install.sh
 ```
 
-The smoke and transaction tests use temporary databases, local test sockets, `example.invalid`, and documentation-only IP addresses. They do not contact real proxy nodes or invoke systemd. The installer syntax check does not execute the installer.
+这些测试使用临时数据库、本地测试 socket、`example.invalid` 和文档专用 IP 地址，不会连接真实代理节点，也不会调用 systemd。安装脚本语法检查只做语法验证，不会执行安装。
 
+## GeoLite2 数据库与许可
 
-## Web dashboard access: four installation modes
+GeoLite2 数据由 MaxMind 提供。项目不声称拥有该数据库。使用和再分发时请遵守：
 
-The dashboard is separate from the SOCKS5/HTTP proxy endpoints. It is served by Gunicorn; port `5000` is not used. The default backend port is `50100`, and it can be changed during installation.
+- [MaxMind GeoLite2 EULA](https://www.maxmind.com/en/geolite2/eula)
+- [Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
 
-### Mode 1 — Public HTTP direct
+如需使用自己的 MaxMind 账户或许可密钥，请自行获取。**不要把许可密钥写入项目代码、配置模板或提交到 Git 仓库。**
 
-Gunicorn listens on `0.0.0.0:<ADMIN_PORT>`. The installer requires the operator to type `YES` after displaying a warning. HTTP does **not** encrypt the administrator password, session cookie, or dashboard traffic. Use this only temporarily or on a network you fully trust. Open only the selected admin port in the firewall.
+---
 
-### Mode 2 — Domain HTTPS reverse proxy
-
-Before installation, create a DNS `A` record for the subdomain pointing to this VPS public IPv4 address (add an `AAAA` record only if the VPS has working public IPv6). Then enter the domain or subdomain, such as `admin.example.com`, and a contact email. The email is the ACME certificate-account contact address; it is **not** the dashboard login name. Use a valid mailbox that can reach the domain/IP owner or operator. Important: Let's Encrypt ended its certificate-expiration reminder emails on June 4, 2025, so this address does not guarantee expiry or renewal-failure alerts. Renewal is automated on the server; email alerts require a separately configured SMTP sender or external certificate-monitoring service.
-
-The installer detects installed Apache, Nginx, and Caddy services and lets the operator choose the front end. It searches existing Let's Encrypt certificates and certificates referenced by installed proxy configurations, then verifies the requested hostname, expiry, and matching private key. If a reusable certificate is not found, Apache uses Certbot HTTP-01 webroot validation. Nginx uses its existing virtual host with the Certbot Nginx plugin when one already serves the requested domain, otherwise it uses HTTP-01 webroot validation. Caddy uses its native ACME client and manages its own domain-certificate renewal.
-
-For Apache/Nginx, HTTP-01 validation requires inbound TCP port 80 to reach the VPS, even when the public HTTPS listener uses a custom port such as 8443. For Caddy, automatic certificate validation needs an ACME challenge path reachable: normally port 80 for HTTP-01 or port 443 for TLS-ALPN-01. If neither challenge path is available, this installer version does not claim DNS-01 support; certificate setup fails and its own new configuration is rolled back. Apache/Nginx issuance in this version uses HTTP-01 and therefore requires public TCP 80.
-
-### Mode 3 — Public IP HTTPS reverse proxy
-
-Enter a globally routable public IP address and contact email. Private/reserved IP addresses cannot receive publicly trusted certificates. Let's Encrypt IP certificates require the `shortlived` profile and are valid for 160 hours (about 6 days). This mode uses Certbot 5.4+ with HTTP-01 webroot validation and the `--ip-address` option. It requires public TCP port 80 for initial issuance and every renewal. The renewal timer runs automatically and a deploy hook gracefully reloads the selected Apache/Nginx service after renewal.
-
-Caddy is not selected for automatic IP-certificate issuance unless a matching valid certificate is already available; the installer does not assume its ACME client supports Let's Encrypt's IP short-lived profile.
-
-### Mode 4 — Loopback only (SSH tunnel)
-
-Gunicorn listens only on `127.0.0.1:<ADMIN_PORT>`. No public dashboard listener or certificate is created. Use the printed SSH command from your local computer, then open the local URL printed by the installer. This is the private default.
-
-### Reverse proxy and port safety
-
-- Apache/Nginx/Caddy are detected; choose an installed, already-running service. The installer does not install or start an existing Web server and does not overwrite existing site files. It creates a dedicated project-named configuration, validates it, then gracefully reloads only the selected proxy.
-- The public HTTPS port is configurable; it does not have to be 443. Browsers need the explicit port in the URL when it is nonstandard.
-- The backend Gunicorn port remains private in reverse-proxy modes. Do not open it in UFW, cloud security groups, or routers.
-- The installer does not modify UFW or cloud security groups. Open the chosen public HTTPS port and, for HTTP-01 certificate issuance/renewal, TCP 80.
-- Existing manually managed certificates retain their original renewal mechanism. The installer enables Certbot renewal for Certbot-managed certificates and uses Caddy's native renewal for automatically managed Caddy certificates. Renewal failures are recorded by the relevant systemd service/timer and application logs; an ACME contact email alone is not an SMTP alerting channel.
-- If the installer cannot verify or configure a valid certificate, it stops rather than silently exposing the dashboard over HTTP.
-
+**English documentation:** [README.en.md](README.en.md)
