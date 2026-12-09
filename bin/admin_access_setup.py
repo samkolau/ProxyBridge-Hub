@@ -648,7 +648,7 @@ def main():
         print("\n严重安全提示：公网 HTTP 不加密。管理员密码、会话 Cookie 和后台数据")
         print("可能被链路上的网络运营者或攻击者窃听、篡改。仅建议临时或可信网络使用。")
         confirm = ask("如仍要启用公网 HTTP，请输入 YES", "")
-        if confirm != "YES":
+        if confirm.strip().upper() != "YES":
             raise RuntimeError("未确认明文 HTTP 风险，安装已取消。")
         result["bind"] = "0.0.0.0"
         host = ask("用于访问后台的公网 IP 或域名（仅用于显示 URL，可留空）", "")
