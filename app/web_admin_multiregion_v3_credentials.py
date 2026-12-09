@@ -64,7 +64,6 @@ GATEWAY_MODULE_PATH = SCRIPT_DIR / "account_gateway_multiregion.py"
 ADMIN_HASH_ROUNDS = 310_000
 PUBLIC_PROXY_HOST_PATH = CONFIG_DIR / "proxy-public-host.txt"
 ACCESS_MODE_PATH = Path("/var/lib/multiregion-proxy/access-mode.json")
-ACCESS_MODE_HELPER = Path(os.environ.get("MULTIREGION_ACCESS_MODE_HELPER", "/usr/local/sbin/multiregion-set-proxy-access"))
 GATEWAY_HELPER = Path(os.environ.get("MULTIREGION_GATEWAY_HELPER", "/usr/local/sbin/multiregion-manage-region-gateway"))
 _pending_credentials = {}
 
@@ -3359,34 +3358,16 @@ DASHBOARD_HTML = """
         </div>
     </section>
 
-    <section class="section">
-        <h2>批量代理入口模式</h2>
+    <section class="section" id="proxy-public-address">
+        <h2>公网连接地址</h2>
         <div class="panel" style="padding:18px">
-            {% if access_mode == "public" %}
-                <p><strong style="color:#b42318">当前：允许外部设备连接</strong></p>
-                <p>批量模式：所有地区优先启用外部入口并关闭内部入口。地区详情页仍可单独调整，或同时开启两套入口。</p>
-            {% else %}
-                <p><strong>当前：仅 VPS 内部使用</strong></p>
-                <p>批量模式：所有地区优先启用内部入口并关闭外部入口。地区详情页仍可单独调整，或同时开启两套入口。</p>
-            {% endif %}
-            <p style="margin-top:10px;">公网连接地址（仅用于生成分享地址，不会自动开放监听）：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
-            <form method="POST" action="{{ url_for('set_proxy_access_mode') }}" onsubmit="return confirm(this.mode.value === 'public' ? '确定开放公网代理入口？SOCKS5/HTTP 用户名密码认证本身不加密，公网链路存在被监听风险。请确认云安全组仅开放必要端口，并为每个账号设置独立强密码。' : '确定关闭公网监听并恢复仅 VPS 内部访问？');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                {% if access_mode == "public" %}
-                    <input type="hidden" name="mode" value="internal">
-                    <button class="secondary" type="submit">切换为仅内部使用</button>
-                {% else %}
-                    <input type="hidden" name="mode" value="public">
-                    <button class="danger" type="submit">允许外部设备连接</button>
-                {% endif %}
-            </form>
-            <p class="muted" style="margin-top:12px">这是全地区批量互斥切换快捷操作；如需某个地区内外同时运行，请进入该地区详情页，分别启用内部和外部入口。切换不会重启共享 sing-box，也不会自动修改云厂商安全组或 UFW。</p>
-            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;">
+            <p>当前配置：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
+            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
                 <button type="submit">保存公网连接地址</button>
             </form>
-            <p class="muted">注意：只填写 IP/域名并不会让公网设备连上代理；还必须开启外部访问、启用代理入口，并在云安全组/UFW 放行相应 TCP 端口。</p>
+            <p class="muted" style="margin-top:12px">此地址用于生成外部代理连接示例，不会自动开放监听。请进入对应地区详情页，独立启用需要的内部或外部代理入口，并在云安全组/UFW 放行相应 TCP 端口。</p>
         </div>
     </section>
 
@@ -3565,6 +3546,18 @@ REGION_HTML = """
         ← 返回仪表盘
     </a>
 
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <script>
+        window.addEventListener("DOMContentLoaded", function () {
+            {% for category, message in messages %}
+            window.alert({{ message|tojson }});
+            {% endfor %}
+        });
+        </script>
+        {% endif %}
+    {% endwith %}
+
     <section class="cards">
         <div class="card">
             <div class="label">节点总数</div>
@@ -3611,6 +3604,7 @@ REGION_HTML = """
                         <th>最近检测</th>
                         <th>启用状态</th>
                         <th>当前选择</th>
+                        <th>手动检测</th>
                         <th>操作</th>
                     </tr>
                 </thead>
@@ -3660,95 +3654,56 @@ REGION_HTML = """
                         </td>
 
                         <td>
-                            <div style="display:flex; flex-direction:column; gap:7px; min-width:140px;">
-
-                                <!-- 手动检测：始终允许对当前节点单独检测 -->
+                            {% if item.selected %}
+                            <div style="display:flex;flex-direction:column;gap:7px;min-width:120px;">
+                                <span class="status good">当前使用</span>
                                 <form
                                     method="POST"
-                                    action="{{ url_for('check_region_node', group_id=data.region.id, node_id=item.id) }}"
-                                    onsubmit="return confirm('确定手动检测节点 #{{ item.id }} 吗？本次只检测这一条节点。');"
+                                    action="{{ url_for('unselect_region_node', group_id=data.region.id) }}"
+                                    onsubmit="return confirm('确定取消该地区的当前节点选择吗？');"
                                 >
-                                    <input
-                                        type="hidden"
-                                        name="csrf_token"
-                                        value="{{ csrf_token() }}"
-                                    >
-                                    <button type="submit">手动检测</button>
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit">取消选择</button>
                                 </form>
+                            </div>
+                            {% else %}
+                            <span class="status off">未选择</span>
+                            {% endif %}
+                        </td>
 
-                                <!-- 当前节点取消选择 -->
-                                {% if item.selected %}
+                        <td>
+                            <form
+                                method="POST"
+                                action="{{ url_for('check_region_node', group_id=data.region.id, node_id=item.id) }}"
+                                onsubmit="return confirm('确定手动检测节点 #{{ item.id }} 吗？本次只检测这一条节点。');"
+                            >
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit">手动检测</button>
+                            </form>
+                        </td>
 
-                                    <form
-                                        method="POST"
-                                        action="{{ url_for('unselect_region_node', group_id=data.region.id) }}"
-                                        onsubmit="return confirm('确定取消该地区的当前节点选择吗？');"
-                                    >
-                                        <input
-                                            type="hidden"
-                                            name="csrf_token"
-                                            value="{{ csrf_token() }}"
-                                        >
-                                        <button type="submit">取消选择</button>
-                                    </form>
-
-                                <!-- 可选节点设为当前 -->
-                                {% elif item.selectable %}
-
-                                    <form
-                                        method="POST"
-                                        action="{{ url_for('select_region_node', group_id=data.region.id, node_id=item.id) }}"
-                                        onsubmit="return confirm('确定将节点 #{{ item.id }} 设为当前使用节点吗？');"
-                                    >
-                                        <input
-                                            type="hidden"
-                                            name="csrf_token"
-                                            value="{{ csrf_token() }}"
-                                        >
-                                        <button type="submit">设为当前</button>
-                                    </form>
-
-                                {% else %}
-
-                                    <span class="status off">不可选择</span>
-
-                                {% endif %}
-
-                                <!-- 只有检测成功且出口地区不匹配时，才显示移动分类 -->
+                        <td>
+                            <div style="display:flex;flex-direction:column;gap:7px;min-width:120px;">
                                 {% if item.status == 'active'
                                       and item.region_code
                                       and item.region_code != data.region.region_code %}
-
                                     {% if item.move_targets %}
-
-                                        <form
-                                            method="POST"
-                                            action="{{ url_for('move_region_node', group_id=data.region.id, node_id=item.id) }}"
-                                            onsubmit="return confirm('确定将节点 #{{ item.id }} 移动到所选地区分类吗？');"
-                                        >
-                                            <input
-                                                type="hidden"
-                                                name="csrf_token"
-                                                value="{{ csrf_token() }}"
-                                            >
-
-                                            <select name="target_group_id" required>
-                                                {% for target in item.move_targets %}
-                                                    <option value="{{ target.id }}">
-                                                        {{ target.name }} ({{ target.region_code }})
-                                                    </option>
-                                                {% endfor %}
-                                            </select>
-
-                                            <button type="submit">移动分类</button>
-                                        </form>
-
+                                    <form
+                                        method="POST"
+                                        action="{{ url_for('move_region_node', group_id=data.region.id, node_id=item.id) }}"
+                                        onsubmit="return confirm('确定将节点 #{{ item.id }} 移动到所选地区分类吗？');"
+                                    >
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <select name="target_group_id" required>
+                                            {% for target in item.move_targets %}
+                                            <option value="{{ target.id }}">{{ target.name }} ({{ target.region_code }})</option>
+                                            {% endfor %}
+                                        </select>
+                                        <button type="submit">移动分类</button>
+                                    </form>
                                     {% else %}
-
-                                        <span class="status off">尚无对应地区分类</span>
-
+                                    <span class="status off">尚无对应地区分类</span>
                                     {% endif %}
-
                                 {% endif %}
 
                                 <form
@@ -3759,7 +3714,6 @@ REGION_HTML = """
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="danger">永久删除</button>
                                 </form>
-
                             </div>
                         </td>
                     </tr>
@@ -4282,31 +4236,6 @@ def _read_access_mode():
     except (OSError, ValueError, AttributeError):
         value = "internal"
     return value if value in ("internal", "public") else "internal"
-
-
-@app.route("/proxy-access-mode", methods=["POST"])
-def set_proxy_access_mode():
-    mode = request.form.get("mode", "").strip().lower()
-    if mode not in ("internal", "public"):
-        flash("访问模式无效。", "error")
-        return redirect(url_for("dashboard"))
-    if not ACCESS_MODE_HELPER.exists():
-        flash("访问模式控制程序不存在；请重新运行安装/升级程序修复组件。", "error")
-        return redirect(url_for("dashboard"))
-    try:
-        result = subprocess.run(
-            ["/usr/bin/sudo", "-n", str(ACCESS_MODE_HELPER), mode],
-            capture_output=True, text=True, timeout=60, check=False,
-        )
-        if result.returncode == 0:
-            detail = (result.stdout or "").strip()
-            flash(detail or ("代理入口已切换为公网访问。" if mode == "public" else "代理入口已切换为仅内部访问。"), "success")
-        else:
-            detail = (result.stderr or result.stdout or "未知错误").strip()
-            flash(f"访问模式切换失败：{detail}", "error")
-    except Exception as exc:
-        flash(f"访问模式切换失败：{exc}", "error")
-    return redirect(url_for("dashboard"))
 
 
 def _public_proxy_host():
