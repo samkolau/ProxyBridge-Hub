@@ -239,7 +239,9 @@ def main():
                 WHERE group_id=(SELECT id FROM region_groups WHERE region_code='TH')
                   AND protocol='socks5'
             """).fetchone()
-        assert all(int(external) - int(internal) == 6000 for internal, external in us_ranges), us_ranges
+        assert all(int(external) - int(internal) == 601 for internal, external in us_ranges), us_ranges
+        assert all(32000 <= int(internal) <= 32599 for internal, _ in us_ranges), us_ranges
+        assert all(32601 <= int(external) <= 33200 for _, external in us_ranges), us_ranges
         assert th_listener_state == (1, 1), th_listener_state
 
         region_codes = json.loads(run([
