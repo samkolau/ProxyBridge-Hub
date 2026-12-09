@@ -39,6 +39,21 @@ class WebAdminAccessTests(unittest.TestCase):
         )
         self.assertIn('pid_path = job_dir / "node-check.pid"', self.source)
 
+    def test_region_activation_preflight_explains_missing_steps_before_start(self):
+        self.assertIn("def region_activation_blockers(data):", self.source)
+        self.assertIn("尚未添加上游线路", self.source)
+        self.assertIn("检测成功", self.source)
+        self.assertIn("启动前自动检查", self.source)
+        self.assertIn("检查配置并一键启动此地区代理", self.source)
+        self.assertLess(
+            self.source.index("blockers = region_activation_blockers(data)"),
+            self.source.index("success, message = activate_region_gateway(code)"),
+        )
+
+    def test_config_generation_no_longer_instructs_manual_service_start(self):
+        self.assertIn("进入对应地区详情页", self.source)
+        self.assertNotIn("sudo systemctl enable --now multiregion-singbox.service", self.source)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

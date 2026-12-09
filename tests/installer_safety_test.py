@@ -89,6 +89,11 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('runuser -u multiregion -- "$PREFIX/bin/sing-box" version', self.source)
         self.assertIn('SINGBOX_STAGE=""', self.source)
 
+    def test_region_gateway_is_ordered_after_and_requires_shared_singbox(self):
+        service = (ROOT / "systemd" / "multiregion-gateway@.service").read_text(encoding="utf-8")
+        self.assertIn("Requires=multiregion-singbox.service", service)
+        self.assertIn("After=network-online.target multiregion-singbox.service", service)
+
     def test_admin_sudo_policy_is_narrow_and_helpers_are_root_owned(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
         self.assertIn("NoNewPrivileges=false", service)
