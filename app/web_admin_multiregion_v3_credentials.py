@@ -1291,17 +1291,7 @@ def get_region_detail(group_id):
 
         region_groups = [dict(row) for row in region_groups]
 
-        selected_row = conn.execute("""
-            SELECT node_id
-            FROM region_selections
-            WHERE group_id = ?
-        """, (group_id,)).fetchone()
-
-        selected_node_id = (
-            selected_row["node_id"] if selected_row else None
-        )
-
-        node_rows = conn.execute("""
+node_rows = conn.execute("""
             SELECT
                 id,
                 name,
@@ -1316,11 +1306,10 @@ def get_region_detail(group_id):
             FROM nodes
             WHERE group_id = ?
             ORDER BY
-                CASE WHEN id = ? THEN 0 ELSE 1 END,
                 CASE WHEN status = 'active' THEN 0 ELSE 1 END,
                 CASE WHEN enabled = 1 THEN 0 ELSE 1 END,
                 id
-        """, (group_id, selected_node_id or -1)).fetchall()
+        """, (group_id,)).fetchall()
 
         nodes = []
 
@@ -1342,11 +1331,7 @@ def get_region_detail(group_id):
                 and actual_code == expected_code
             )
 
-            item["selected"] = (
-                item["id"] == selected_node_id
-            )
-
-            item["selectable"] = (
+item["selectable"] = (
                 item["status"] == "active"
                 and item["enabled"] == 1
                 and bool(item["exit_ip"])
@@ -1412,7 +1397,6 @@ def get_region_detail(group_id):
             "region": region,
             "region_groups": region_groups,
             "nodes": nodes,
-            "selected_node_id": selected_node_id,
             "upstream_profiles": upstream_profiles,
             "valid_upstream_profiles": [profile for profile in upstream_profiles if profile["enabled"] and profile["selectable"]],
             "profile_nodes": [node for node in nodes if node["selectable"]],
@@ -3962,16 +3946,6 @@ REGION_HTML = """
             <div class="number">{{ data.mismatched_count }}</div>
         </div>
 
-        <div class="card">
-            <div class="label">当前选择节点</div>
-            <div class="number">
-                {% if data.selected_node_id %}
-                    #{{ data.selected_node_id }}
-                {% else %}
-                    -
-                {% endif %}
-            </div>
-        </div>
     </section>
 
     <section class="section">
@@ -3991,7 +3965,6 @@ REGION_HTML = """
                         <th>检测状态</th>
                         <th>最近检测</th>
                         <th>启用状态</th>
-                        <th>当前选择</th>
                         <th>手动检测</th>
                         <th>操作</th>
                     </tr>
@@ -3999,7 +3972,7 @@ REGION_HTML = """
 
                 <tbody>
                     {% for item in data.nodes %}
-                    <tr class="{% if item.selected %}selected-row{% endif %}">
+                    <tr>
                         <td>#{{ item.id }}</td>
                         <td>{{ item.name or '-' }}</td>
                         <td>{{ item.protocol or '-' }}</td>
@@ -4038,24 +4011,6 @@ REGION_HTML = """
                                 <span class="status good">启用</span>
                             {% else %}
                                 <span class="status off">停用</span>
-                            {% endif %}
-                        </td>
-
-                        <td>
-                            {% if item.selected %}
-                            <div style="display:flex;flex-direction:column;gap:7px;min-width:120px;">
-                                <span class="status good">当前使用</span>
-                                <form
-                                    method="POST"
-                                    action="{{ url_for('unselect_region_node', group_id=data.region.id) }}"
-                                    onsubmit="return confirm('确定取消该地区的当前节点选择吗？');"
-                                >
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <button type="submit">取消选择</button>
-                                </form>
-                            </div>
-                            {% else %}
-                            <span class="status off">未选择</span>
                             {% endif %}
                         </td>
 
