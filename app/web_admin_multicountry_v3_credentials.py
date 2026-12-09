@@ -890,6 +890,7 @@ def get_country_detail(group_id):
                    n.group_id AS node_group_id
             FROM upstream_profiles p
             JOIN nodes n ON n.id=p.node_id
+            LEFT JOIN country_groups g ON g.id=p.group_id
             WHERE p.group_id=?
             ORDER BY p.id
         """, (group_id,)).fetchall()
