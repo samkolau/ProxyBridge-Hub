@@ -115,7 +115,7 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('nodes: ["节点检测状态"]', self.source)
         self.assertIn('regions: ["未分类节点", "地区分类管理与节点分布"]', self.source)
         self.assertIn('settings: ["系统设置"]', self.source)
-        self.assertIn('tablePanel.insertBefore(form, tablePanel.firstChild)', self.source)
+        self.assertIn('panel.insertBefore(form,panel.firstChild)', self.source)
         self.assertIn('section.querySelector("h2")', self.source)
 
     def test_sidebar_links_target_existing_dashboard_sections(self):
@@ -129,7 +129,7 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('多协议上游 · 统一代理入口 · 智能路由与流量管理', self.source)
         self.assertIn('pbh-connection-examples', self.source)
         self.assertIn('color:#d8b4fe', self.source)
-        self.assertIn('当前选择节点', self.source)
+        self.assertIn('=== "当前选择节点") card.remove();', self.source)
         self.assertIn('if (!keep.includes(name)) section.remove();', self.source)
         self.assertIn('form[action*="auto-group"]', self.source)
 
