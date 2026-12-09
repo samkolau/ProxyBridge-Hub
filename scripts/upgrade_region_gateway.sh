@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-REPO="samkolau/multicountry-proxy-source"
+REPO="samkolau/multiregion-proxy-source"
 BRANCH="solution-b"
-PREFIX="/opt/multicountry-proxy"
-ADMIN_SERVICE="multicountry-proxy-admin.service"
-HELPER="/usr/local/sbin/multicountry-manage-country-gateway"
-SUDOERS="/etc/sudoers.d/multicountry-proxy-access"
-APP_USER="multicountry"
-APP_GROUP="multicountry"
+PREFIX="/opt/multiregion-proxy"
+ADMIN_SERVICE="multiregion-proxy-admin.service"
+HELPER="/usr/local/sbin/multiregion-manage-region-gateway"
+SUDOERS="/etc/sudoers.d/multiregion-proxy-access"
+APP_USER="multiregion"
+APP_GROUP="multiregion"
 
 if [[ "$(id -u)" -ne 0 ]]; then
     echo "请使用 sudo bash 执行此升级脚本。" >&2
@@ -27,7 +27,7 @@ done
     exit 1
 }
 [[ -x "$HELPER" && -f "$SUDOERS" ]] || {
-    echo "没有找到现有国家网关控制程序或 sudoers 文件；为避免覆盖未知安装，已停止。" >&2
+    echo "没有找到现有地区网关控制程序或 sudoers 文件；为避免覆盖未知安装，已停止。" >&2
     exit 1
 }
 id "$APP_USER" >/dev/null 2>&1 || {
@@ -41,20 +41,20 @@ REV="$(curl -fsSL "https://api.github.com/repos/$REPO/commits/$BRANCH" | python3
     exit 1
 }
 BASE_URL="https://raw.githubusercontent.com/$REPO/$REV"
-TMP="$(mktemp -d /tmp/multicountry-upgrade.XXXXXX)"
+TMP="$(mktemp -d /tmp/multiregion-upgrade.XXXXXX)"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$PREFIX/backups/upgrade-$STAMP"
 mkdir -p "$BACKUP"
 chmod 0700 "$BACKUP"
 
 FILES=(
-    "app/web_admin_multicountry_v3_credentials.py"
-    "app/singbox_link_parser_multicountry.py"
-    "bin/manage_country_gateway.py"
+    "app/web_admin_multiregion_v3_credentials.py"
+    "app/singbox_link_parser_multiregion.py"
+    "bin/manage_region_gateway.py"
 )
 DESTS=(
-    "$PREFIX/app/web_admin_multicountry_v3_credentials.py"
-    "$PREFIX/app/singbox_link_parser_multicountry.py"
+    "$PREFIX/app/web_admin_multiregion_v3_credentials.py"
+    "$PREFIX/app/singbox_link_parser_multiregion.py"
     "$HELPER"
 )
 MODES=("0640" "0640" "0755")
@@ -104,9 +104,9 @@ for i in "${!FILES[@]}"; do
     INSTALLED=$((INSTALLED + 1))
 done
 
-if ! grep -Fq "$HELPER activate-country [A-Z][A-Z]" "$SUDOERS"; then
+if ! grep -Fq "$HELPER activate-region [A-Z][A-Z]" "$SUDOERS"; then
     cp "$SUDOERS" "$TMP/sudoers.new"
-    printf '%s\n' "multicountry ALL=(root) NOPASSWD: $HELPER activate-country [A-Z][A-Z]" >> "$TMP/sudoers.new"
+    printf '%s\n' "multiregion ALL=(root) NOPASSWD: $HELPER activate-region [A-Z][A-Z]" >> "$TMP/sudoers.new"
     chmod 0440 "$TMP/sudoers.new"
     visudo -cf "$TMP/sudoers.new" >/dev/null
     install -o root -g root -m 0440 "$TMP/sudoers.new" "$SUDOERS"
@@ -124,8 +124,8 @@ echo
 echo "升级成功。"
 echo "GitHub commit: $REV"
 echo "备份位置：$BACKUP"
-echo "已更新：管理后台、节点配置解析器、国家网关控制程序。"
+echo "已更新：管理后台、节点配置解析器、地区网关控制程序。"
 echo "已校验并补充一键启动所需 sudoers 权限。"
 echo "仅重启了 $ADMIN_SERVICE。"
 echo "旧版账号网关、共享 sing-box 和所有其他生产服务均未在升级阶段停止或重启。"
-echo "首次点击国家详情页“一键启动此国家代理”时，才会迁移旧版统一网关。"
+echo "首次点击地区详情页“一键启动此地区代理”时，才会迁移旧版统一网关。"

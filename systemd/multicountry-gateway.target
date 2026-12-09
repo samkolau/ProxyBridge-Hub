@@ -1,5 +1,5 @@
 [Unit]
-Description=Target for independently managed country gateways
+Description=Target for independently managed region gateways
 
 [Install]
 WantedBy=multi-user.target

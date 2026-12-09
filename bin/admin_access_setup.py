@@ -19,8 +19,8 @@ import socket
 import subprocess
 import sys
 
-ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")
-ACME_MARKER = ACME_ROOT / ".managed-by-multicountry-proxy"
+ACME_ROOT = Path("/var/lib/multiregion-proxy-acme")
+ACME_MARKER = ACME_ROOT / ".managed-by-multiregion-proxy"
 ACME_ROOT_CREATED = False
 CREATED_DIRS = []
 RESULT_KEYS = ("mode", "bind", "https", "trust_proxy", "public_url",
@@ -198,7 +198,7 @@ def ensure_acme_webroot():
     else:
         ACME_ROOT.mkdir(mode=0o755)
         ACME_ROOT_CREATED = True
-        ACME_MARKER.write_text("Managed by Multi-country Proxy Manager.\n", encoding="utf-8")
+        ACME_MARKER.write_text("Managed by Multi-region Proxy Manager.\n", encoding="utf-8")
         os.chmod(ACME_MARKER, 0o644)
     challenge = ACME_ROOT / ".well-known" / "acme-challenge"
     challenge.mkdir(parents=True, exist_ok=True)
@@ -374,10 +374,10 @@ def apache_has_listen(port):
 
 def apache_setup(host, port, cert, key, webroot):
     host = config_host(host)
-    conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin.conf")
+    conf = Path("/etc/apache2/conf-available/multiregion-proxy-admin.conf")
     if shutil.which("a2enmod") is None or shutil.which("a2enconf") is None:
         raise RuntimeError("Apache 缺少 a2enmod/a2enconf，无法安全配置。")
-    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\n"
+    content = "# Managed by Multi-region Proxy Manager. Do not edit by hand.\n"
     if webroot:
         content += """Alias /.well-known/acme-challenge/ "{webroot}/.well-known/acme-challenge/"
 <Directory "{webroot}/.well-known/acme-challenge/">
@@ -406,7 +406,7 @@ def apache_setup(host, port, cert, key, webroot):
     RELOAD_SERVICES.add("apache2")
     for module in ("ssl", "proxy", "proxy_http", "headers"):
         enable_apache_module(module)
-    enable_apache_conf("multicountry-proxy-admin")
+    enable_apache_conf("multiregion-proxy-admin")
     RELOAD_SERVICES.add("apache2")
     test = run(["apache2ctl", "configtest"], check=False)
     if test.returncode:
@@ -417,8 +417,8 @@ def apache_setup(host, port, cert, key, webroot):
 
 def nginx_setup(host, port, cert, key, webroot):
     host = config_host(host)
-    conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin.conf")
-    content = "# Managed by Multi-country Proxy Manager. Do not edit by hand.\\n"
+    conf = Path("/etc/nginx/conf.d/multiregion-proxy-admin.conf")
+    content = "# Managed by Multi-region Proxy Manager. Do not edit by hand.\\n"
     if webroot:
         content += """server {{
     listen 80;
@@ -458,7 +458,7 @@ def nginx_setup(host, port, cert, key, webroot):
 def caddy_setup(host, port, email, cert_pair):
     main = Path("/etc/caddy/Caddyfile")
     include_dir = Path("/etc/caddy/sites-enabled")
-    conf = include_dir / "multicountry-proxy-admin.caddy"
+    conf = include_dir / "multiregion-proxy-admin.caddy"
     if main.is_symlink():
         raise RuntimeError("Caddyfile 是符号链接，拒绝直接修改其目标文件。")
     if not main.is_file():
@@ -479,7 +479,7 @@ def caddy_setup(host, port, email, cert_pair):
         tls = "tls {}".format(email)
     address_host = config_host(host)
     address = address_host if port == 443 else "{}:{}".format(address_host, port)
-    body = """# Managed by Multi-country Proxy Manager.
+    body = """# Managed by Multi-region Proxy Manager.
 {address} {{
     {tls}
     reverse_proxy 127.0.0.1:{backend} {{
@@ -727,7 +727,7 @@ def main():
                     ensure_certbot(False)
                     ensure_certbot_authenticator(cert)
                     TIMER_WAS_ENABLED = run(["systemctl", "is-enabled", CERTBOT_TIMER], check=False).returncode == 0
-                    hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
+                    hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multiregion-proxy-admin")
                     if hook.exists():
                         raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                     hook.parent.mkdir(parents=True, exist_ok=True)
@@ -762,7 +762,7 @@ def main():
                     webroot = ensure_acme_webroot()
                     # Add a dedicated HTTP-01 challenge route before requesting a new certificate.
                     if server == "apache":
-                        challenge_conf = Path("/etc/apache2/conf-available/multicountry-proxy-admin-acme.conf")
+                        challenge_conf = Path("/etc/apache2/conf-available/multiregion-proxy-admin-acme.conf")
                         challenge_content = ""
                         if not apache_has_listen(80):
                             challenge_content += "Listen 80\n"
@@ -790,13 +790,13 @@ def main():
 """.format(webroot, webroot)
                         write_new(challenge_conf, challenge_content)
                         RELOAD_SERVICES.add("apache2")
-                        enable_apache_conf("multicountry-proxy-admin-acme")
+                        enable_apache_conf("multiregion-proxy-admin-acme")
                         check = run(["apache2ctl", "configtest"], check=False)
                         if check.returncode:
                             raise RuntimeError("Apache ACME challenge 配置检查失败：{}".format(check.stdout))
                         run(["systemctl", "reload", "apache2"])
                     else:
-                        challenge_conf = Path("/etc/nginx/conf.d/multicountry-proxy-admin-acme.conf")
+                        challenge_conf = Path("/etc/nginx/conf.d/multiregion-proxy-admin-acme.conf")
                         write_new(challenge_conf, """server {{
     listen 80;
     server_name {host};
@@ -820,7 +820,7 @@ def main():
                     if not certbot_lineage_renewable(Path(cert)):
                         raise RuntimeError("新申请的 Let's Encrypt 证书没有生成可确认的自动续期配置。")
             if str(cert).startswith("/etc/letsencrypt/"):
-                hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin")
+                hook = Path("/etc/letsencrypt/renewal-hooks/deploy/50-multiregion-proxy-admin")
                 if hook.exists():
                     raise RuntimeError("Certbot deploy hook 已存在，拒绝覆盖：{}".format(hook))
                 service = "apache2" if server == "apache" else "nginx"

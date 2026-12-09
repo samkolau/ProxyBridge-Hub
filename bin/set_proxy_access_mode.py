@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-owned access-mode controller for isolated country gateway instances."""
+"""Root-owned access-mode controller for isolated region gateway instances."""
 from __future__ import annotations
 
 import grp
@@ -12,25 +12,25 @@ import subprocess
 import sys
 import tempfile
 
-PREFIX = Path("/opt/multicountry-proxy")
+PREFIX = Path("/opt/multiregion-proxy")
 DB_PATH = PREFIX / "data" / "nodes.db"
 APP_PYTHON = PREFIX / "venv" / "bin" / "python"
-APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multicountry.py"
+APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multiregion.py"
 DATA_DIR = PREFIX / "data"
 CONFIG_DIR = PREFIX / "config"
 SECRETS_DIR = PREFIX / "secrets"
-MODE_FILE = Path("/var/lib/multicountry-proxy/access-mode.json")
+MODE_FILE = Path("/var/lib/multiregion-proxy/access-mode.json")
 STATE_DIR = MODE_FILE.parent
-COUNTRY_HELPER = "/usr/local/sbin/multicountry-manage-country-gateway"
+REGION_HELPER = "/usr/local/sbin/multiregion-manage-region-gateway"
 
 
 def validate_state_directory() -> None:
-    group_id = grp.getgrnam("multicountry").gr_gid
+    group_id = grp.getgrnam("multiregion").gr_gid
     info = STATE_DIR.lstat()
     if not stat.S_ISDIR(info.st_mode):
         raise RuntimeError(f"状态路径不是普通目录：{STATE_DIR}")
     if info.st_uid != 0 or info.st_gid != group_id or stat.S_IMODE(info.st_mode) != 0o750:
-        raise RuntimeError(f"状态目录权限异常，要求 root:multicountry 0750：{STATE_DIR}")
+        raise RuntimeError(f"状态目录权限异常，要求 root:multiregion 0750：{STATE_DIR}")
 
 
 def read_mode() -> str:
@@ -43,7 +43,7 @@ def read_mode() -> str:
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
-                or info.st_gid != grp.getgrnam("multicountry").gr_gid
+                or info.st_gid != grp.getgrnam("multiregion").gr_gid
                 or stat.S_IMODE(info.st_mode) != 0o640):
             raise RuntimeError("访问模式文件权限异常，拒绝读取")
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
@@ -73,7 +73,7 @@ def atomic_mode(mode: str) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.chown(name, 0, grp.getgrnam("multicountry").gr_gid)
+        os.chown(name, 0, grp.getgrnam("multiregion").gr_gid)
         os.chmod(name, 0o640)
         os.replace(name, MODE_FILE)
         dir_fd = os.open(str(STATE_DIR), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -90,13 +90,13 @@ def atomic_mode(mode: str) -> None:
 
 def run_as_app(*args: str, timeout: int = 180) -> subprocess.CompletedProcess:
     env = {
-        "MULTICOUNTRY_DATA_DIR": str(DATA_DIR),
-        "MULTICOUNTRY_CONFIG_DIR": str(CONFIG_DIR),
-        "MULTICOUNTRY_SECRETS_DIR": str(SECRETS_DIR),
+        "MULTIREGION_DATA_DIR": str(DATA_DIR),
+        "MULTIREGION_CONFIG_DIR": str(CONFIG_DIR),
+        "MULTIREGION_SECRETS_DIR": str(SECRETS_DIR),
         "PYTHONIOENCODING": "utf-8",
     }
     return subprocess.run(
-        ["/usr/sbin/runuser", "-u", "multicountry", "--",
+        ["/usr/sbin/runuser", "-u", "multiregion", "--",
          "/usr/bin/env", *[f"{key}={value}" for key, value in env.items()],
          str(APP_PYTHON), str(APP_SCRIPT), "--db", str(DB_PATH), *map(str, args)],
         text=True, capture_output=True, timeout=timeout, check=False,
@@ -123,14 +123,14 @@ def parse_json_output(output: str, expected_type):
 
 
 def has_global_config() -> bool:
-    path = CONFIG_DIR / "sing-box-country-entrypoints.json"
+    path = CONFIG_DIR / "sing-box-region-entrypoints.json"
     try:
         info = path.lstat()
     except FileNotFoundError:
         return False
     if not stat.S_ISREG(info.st_mode):
         raise RuntimeError("全局 sing-box 配置不是普通文件，拒绝继续")
-    if info.st_uid != pwd.getpwnam("multicountry").pw_uid:
+    if info.st_uid != pwd.getpwnam("multiregion").pw_uid:
         raise RuntimeError("全局 sing-box 配置所有者异常，拒绝继续")
     return True
 
@@ -141,7 +141,7 @@ def countries() -> list[str]:
     for value in values:
         code = str(value).upper()
         if len(code) != 2 or not code.isascii() or not code.isalpha():
-            raise RuntimeError("应用程序返回了无效国家代码")
+            raise RuntimeError("应用程序返回了无效地区代码")
         result.append(code)
     return sorted(set(result))
 
@@ -150,7 +150,7 @@ def sync_all(codes: list[str]) -> list[str]:
     errors = []
     for code in codes:
         result = subprocess.run(
-            [COUNTRY_HELPER, "sync-country", code],
+            [REGION_HELPER, "sync-region", code],
             text=True, capture_output=True, timeout=60,
         )
         if result.returncode:
@@ -176,8 +176,8 @@ def apply(mode: str) -> None:
         if errors:
             raise RuntimeError("；".join(errors))
         print(
-            f"批量入口模式已切换为：{mode}。已逐个更新 {len(codes)} 个国家网关；"
-            "内部/外部独立开关仍可在国家详情页分别调整。共享 sing-box 未重启。"
+            f"批量入口模式已切换为：{mode}。已逐个更新 {len(codes)} 个地区网关；"
+            "内部/外部独立开关仍可在地区详情页分别调整。共享 sing-box 未重启。"
         )
     except Exception as apply_error:
         rollback_errors = []
@@ -200,7 +200,7 @@ def apply(mode: str) -> None:
             raise RuntimeError(
                 f"批量入口模式切换失败：{apply_error}；回滚未能完全确认：" + "；".join(rollback_errors)
             ) from apply_error
-        raise RuntimeError(f"批量入口模式切换失败，数据库、访问模式文件和国家网关配置已恢复：{apply_error}") from apply_error
+        raise RuntimeError(f"批量入口模式切换失败，数据库、访问模式文件和地区网关配置已恢复：{apply_error}") from apply_error
 
 
 def main() -> int:

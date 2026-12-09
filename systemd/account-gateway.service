@@ -1,25 +1,25 @@
 [Unit]
-Description=Multi-country SOCKS5 and HTTP Account Gateway
+Description=Multi-region SOCKS5 and HTTP Account Gateway
 Wants=network-online.target
-After=network-online.target multicountry-singbox.service
+After=network-online.target multiregion-singbox.service
 
 [Service]
 Type=simple
-User=multicountry
-Group=multicountry
-WorkingDirectory=/opt/multicountry-proxy/app
+User=multiregion
+Group=multiregion
+WorkingDirectory=/opt/multiregion-proxy/app
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
-Environment=MULTICOUNTRY_DATA_DIR=/opt/multicountry-proxy/data
-ExecStartPre=/usr/bin/test -s /opt/multicountry-proxy/config/gateway-endpoints.json
-ExecStart=/opt/multicountry-proxy/venv/bin/python /opt/multicountry-proxy/app/account_gateway_multicountry.py --db /opt/multicountry-proxy/data/account-gateway.db serve --config /opt/multicountry-proxy/config/gateway-endpoints.json
+Environment=MULTIREGION_DATA_DIR=/opt/multiregion-proxy/data
+ExecStartPre=/usr/bin/test -s /opt/multiregion-proxy/config/gateway-endpoints.json
+ExecStart=/opt/multiregion-proxy/venv/bin/python /opt/multiregion-proxy/app/account_gateway_multiregion.py --db /opt/multiregion-proxy/data/account-gateway.db serve --config /opt/multiregion-proxy/config/gateway-endpoints.json
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/config /opt/multicountry-proxy/logs
+ReadWritePaths=/opt/multiregion-proxy/data /opt/multiregion-proxy/config /opt/multiregion-proxy/logs
 
 [Install]
 WantedBy=multi-user.target

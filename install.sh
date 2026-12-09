@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-PREFIX="/opt/multicountry-proxy"
+PREFIX="/opt/multiregion-proxy"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HELPER="/usr/local/sbin/multicountry-set-proxy-access"
-GATEWAY_HELPER="/usr/local/sbin/multicountry-manage-country-gateway"
-STATE_DIR="/var/lib/multicountry-proxy"
+HELPER="/usr/local/sbin/multiregion-set-proxy-access"
+GATEWAY_HELPER="/usr/local/sbin/multiregion-manage-region-gateway"
+STATE_DIR="/var/lib/multiregion-proxy"
 GATEWAY_DIR="$STATE_DIR/gateways"
 MODE_FILE="$STATE_DIR/access-mode.json"
-SUDOERS_FILE="/etc/sudoers.d/multicountry-proxy-access"
+SUDOERS_FILE="/etc/sudoers.d/multiregion-proxy-access"
 UNIT_DIR="/etc/systemd/system"
-ADMIN_UNIT="$UNIT_DIR/multicountry-proxy-admin.service"
-SINGBOX_UNIT="$UNIT_DIR/multicountry-singbox.service"
-LEGACY_GATEWAY_UNIT="$UNIT_DIR/multicountry-account-gateway.service"
-COUNTRY_GATEWAY_UNIT="$UNIT_DIR/multicountry-gateway@.service"
-GATEWAY_TARGET_UNIT="$UNIT_DIR/multicountry-gateway.target"
+ADMIN_UNIT="$UNIT_DIR/multiregion-proxy-admin.service"
+SINGBOX_UNIT="$UNIT_DIR/multiregion-singbox.service"
+LEGACY_GATEWAY_UNIT="$UNIT_DIR/multiregion-account-gateway.service"
+REGION_GATEWAY_UNIT="$UNIT_DIR/multiregion-gateway@.service"
+GATEWAY_TARGET_UNIT="$UNIT_DIR/multiregion-gateway.target"
 
 USER_CREATED=0
 GROUP_CREATED=0
@@ -70,7 +70,7 @@ fi
 for target in \
   "$HELPER" "$GATEWAY_HELPER" "$SUDOERS_FILE" \
   "$ADMIN_UNIT" "$SINGBOX_UNIT" "$LEGACY_GATEWAY_UNIT" \
-  "$COUNTRY_GATEWAY_UNIT" "$GATEWAY_TARGET_UNIT"; do
+  "$REGION_GATEWAY_UNIT" "$GATEWAY_TARGET_UNIT"; do
   if [[ -e "$target" || -L "$target" ]]; then
     echo "目标文件已存在，拒绝覆盖：$target" >&2
     exit 1
@@ -88,20 +88,20 @@ fi
 if [[ -d "$STATE_DIR" ]]; then
   state_owner="$(stat -c '%U:%G' "$STATE_DIR")"
   state_mode="$(stat -c '%a' "$STATE_DIR")"
-  if [[ "$state_owner" != "root:multicountry" || "$state_mode" != "750" ]]; then
-    echo "现有状态目录权限必须是 root:multicountry 0750（当前：$state_owner $state_mode），拒绝修改。" >&2
+  if [[ "$state_owner" != "root:multiregion" || "$state_mode" != "750" ]]; then
+    echo "现有状态目录权限必须是 root:multiregion 0750（当前：$state_owner $state_mode），拒绝修改。" >&2
     exit 1
   fi
 fi
 if [[ -L "$GATEWAY_DIR" || ( -e "$GATEWAY_DIR" && ! -d "$GATEWAY_DIR" ) ]]; then
-  echo "国家网关配置目录不是普通目录，拒绝使用：$GATEWAY_DIR" >&2
+  echo "地区网关配置目录不是普通目录，拒绝使用：$GATEWAY_DIR" >&2
   exit 1
 fi
 if [[ -d "$GATEWAY_DIR" ]]; then
   gateway_owner="$(stat -c '%U:%G' "$GATEWAY_DIR")"
   gateway_mode="$(stat -c '%a' "$GATEWAY_DIR")"
-  if [[ "$gateway_owner" != "root:multicountry" || "$gateway_mode" != "750" ]]; then
-    echo "国家网关配置目录权限必须是 root:multicountry 0750（当前：$gateway_owner $gateway_mode），拒绝修改。" >&2
+  if [[ "$gateway_owner" != "root:multiregion" || "$gateway_mode" != "750" ]]; then
+    echo "地区网关配置目录权限必须是 root:multiregion 0750（当前：$gateway_owner $gateway_mode），拒绝修改。" >&2
     exit 1
   fi
 fi
@@ -112,8 +112,8 @@ if [[ -e "$MODE_FILE" || -L "$MODE_FILE" ]]; then
   fi
   mode_owner="$(stat -c '%U:%G' "$MODE_FILE")"
   mode_perm="$(stat -c '%a' "$MODE_FILE")"
-  if [[ "$mode_owner" != "root:multicountry" || "$mode_perm" != "640" ]]; then
-    echo "访问模式文件权限必须是 root:multicountry 0640（当前：$mode_owner $mode_perm），拒绝使用。" >&2
+  if [[ "$mode_owner" != "root:multiregion" || "$mode_perm" != "640" ]]; then
+    echo "访问模式文件权限必须是 root:multiregion 0640（当前：$mode_owner $mode_perm），拒绝使用。" >&2
     exit 1
   fi
   INITIAL_MODE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("mode", "internal"))' "$MODE_FILE")"
@@ -127,12 +127,12 @@ fi
 
 NEED_GROUP_CREATE=0
 NEED_USER_CREATE=0
-if ! getent group multicountry >/dev/null 2>&1; then
+if ! getent group multiregion >/dev/null 2>&1; then
   NEED_GROUP_CREATE=1
 fi
-if id multicountry >/dev/null 2>&1; then
-  if ! id -nG multicountry | tr ' ' '\n' | grep -qx multicountry; then
-    echo "现有 multicountry 用户不属于 multicountry 组；为避免修改既有账户，安装已中止。" >&2
+if id multiregion >/dev/null 2>&1; then
+  if ! id -nG multiregion | tr ' ' '\n' | grep -qx multiregion; then
+    echo "现有 multiregion 用户不属于 multiregion 组；为避免修改既有账户，安装已中止。" >&2
     exit 1
   fi
 else
@@ -170,7 +170,7 @@ if [[ "$INITIAL_MODE" == "public" && ! -e "$MODE_FILE" ]]; then
   fi
 fi
 
-PROXY_START_PORT="$(ask '内部代理入口起始端口（每个国家分配 SOCKS5/HTTP 两个端口；默认值：21001）' '21001')"
+PROXY_START_PORT="$(ask '内部代理入口起始端口（每个地区分配 SOCKS5/HTTP 两个端口；默认值：21001）' '21001')"
 if ! [[ "$PROXY_START_PORT" =~ ^[0-9]+$ ]] || (( ${#PROXY_START_PORT} > 5 )); then
   echo "内部代理入口起始端口必须是 1024-59517 范围内的十进制整数。" >&2
   exit 1
@@ -248,7 +248,7 @@ rollback() {
 
   echo "安装失败，开始回滚本安装器创建的文件……" >&2
   if [[ "$ADMIN_SERVICE_STARTED" -eq 1 ]]; then
-    systemctl disable --now multicountry-proxy-admin.service || rollback_failed=1
+    systemctl disable --now multiregion-proxy-admin.service || rollback_failed=1
   fi
   if [[ "$ADMIN_ACCESS_CONFIGURED" -eq 1 && -n "$ADMIN_ACCESS_RESULT" && -s "$ADMIN_ACCESS_RESULT" ]]; then
     python3 "$ROOT/bin/admin_access_setup.py" --rollback-result "$ADMIN_ACCESS_RESULT" || rollback_failed=1
@@ -273,12 +273,12 @@ rollback() {
     if [[ -e "$STATE_DIR" || -L "$STATE_DIR" ]]; then rollback_failed=1; fi
   fi
   if [[ "$USER_CREATED" -eq 1 ]]; then
-    userdel multicountry >/dev/null 2>&1 || rollback_failed=1
-    if id multicountry >/dev/null 2>&1; then rollback_failed=1; fi
+    userdel multiregion >/dev/null 2>&1 || rollback_failed=1
+    if id multiregion >/dev/null 2>&1; then rollback_failed=1; fi
   fi
   if [[ "$GROUP_CREATED" -eq 1 ]]; then
-    groupdel multicountry >/dev/null 2>&1 || rollback_failed=1
-    if getent group multicountry >/dev/null 2>&1; then rollback_failed=1; fi
+    groupdel multiregion >/dev/null 2>&1 || rollback_failed=1
+    if getent group multiregion >/dev/null 2>&1; then rollback_failed=1; fi
   fi
   if [[ "$SYSTEMD_RELOAD_NEEDED" -eq 1 ]]; then
     systemctl daemon-reload || rollback_failed=1
@@ -298,40 +298,40 @@ trap 'exit 143' TERM
 trap rollback EXIT
 
 if [[ "$NEED_GROUP_CREATE" -eq 1 ]]; then
-  groupadd --system multicountry
+  groupadd --system multiregion
   GROUP_CREATED=1
 fi
 if [[ "$NEED_USER_CREATE" -eq 1 ]]; then
-  useradd --system --gid multicountry --home-dir "$PREFIX" --no-create-home --shell /usr/sbin/nologin multicountry
+  useradd --system --gid multiregion --home-dir "$PREFIX" --no-create-home --shell /usr/sbin/nologin multiregion
   USER_CREATED=1
 fi
 
 if [[ ! -d "$STATE_DIR" ]]; then
   mkdir "$STATE_DIR"
   STATE_DIR_CREATED=1
-  chown root:multicountry "$STATE_DIR"
+  chown root:multiregion "$STATE_DIR"
   chmod 0750 "$STATE_DIR"
 fi
 if [[ ! -d "$GATEWAY_DIR" ]]; then
   mkdir "$GATEWAY_DIR"
   GATEWAY_DIR_CREATED=1
-  chown root:multicountry "$GATEWAY_DIR"
+  chown root:multiregion "$GATEWAY_DIR"
   chmod 0750 "$GATEWAY_DIR"
 fi
 
 mkdir "$PREFIX"
 PREFIX_CREATED=1
-chown root:multicountry "$PREFIX"
+chown root:multiregion "$PREFIX"
 chmod 0750 "$PREFIX"
-install -d -o multicountry -g multicountry -m 0750 \
+install -d -o multiregion -g multiregion -m 0750 \
   "$PREFIX/app" "$PREFIX/data" "$PREFIX/data/tmp" "$PREFIX/config" \
   "$PREFIX/secrets" "$PREFIX/logs"
 
-install -d -o root -g multicountry -m 0750 "$PREFIX/bin"
+install -d -o root -g multiregion -m 0750 "$PREFIX/bin"
 
 cp -a "$ROOT/app/." "$PREFIX/app/"
 install -m 0644 "$ROOT/requirements.txt" "$PREFIX/requirements.txt"
-install -o multicountry -g multicountry -m 0600 "$ROOT/data/nodes.txt.example" "$PREFIX/data/nodes.txt"
+install -o multiregion -g multiregion -m 0600 "$ROOT/data/nodes.txt.example" "$PREFIX/data/nodes.txt"
 
 python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install --disable-pip-version-check -r "$PREFIX/requirements.txt"
@@ -388,16 +388,16 @@ if ! "$SINGBOX_STAGE/extracted/sing-box" version >/dev/null 2>&1; then
   echo "错误：下载的 sing-box 无法在当前系统执行。" >&2
   exit 1
 fi
-install -o root -g multicountry -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"
-if ! runuser -u multicountry -- "$PREFIX/bin/sing-box" version >/dev/null 2>&1; then
-  echo "错误：multicountry 用户无法执行已安装的 sing-box。" >&2
+install -o root -g multiregion -m 0755 "$SINGBOX_STAGE/extracted/sing-box" "$PREFIX/bin/sing-box"
+if ! runuser -u multiregion -- "$PREFIX/bin/sing-box" version >/dev/null 2>&1; then
+  echo "错误：multiregion 用户无法执行已安装的 sing-box。" >&2
   exit 1
 fi
 rm -rf -- "$SINGBOX_STAGE"
 SINGBOX_STAGE=""
 echo "sing-box 已安装：$PREFIX/bin/sing-box（版本：$SINGBOX_VERSION，架构：linux-$SINGBOX_ARCH）"
 
-# Prefer the latest P3TERX GeoLite2 Country release. If GitHub is unavailable
+# Prefer the latest P3TERX GeoLite2 Region release. If GitHub is unavailable
 # or the downloaded MMDB is invalid, use the copy bundled in data/.
 GEOIP_TARGET="$PREFIX/data/GeoLite2-Country.mmdb"
 GEOIP_BUNDLED="$ROOT/data/GeoLite2-Country.mmdb"
@@ -418,7 +418,7 @@ PY
 }
 
 echo
-echo "正在准备 GeoLite2 Country 数据库……"
+echo "正在准备 GeoLite2 Region 数据库……"
 if curl --fail --location --silent --show-error --connect-timeout 10 --max-time 120 --retry 2 \
   "https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-Country.mmdb" \
   -o "$GEOIP_STAGE_FILE" && validate_geoip_mmdb "$GEOIP_STAGE_FILE"; then
@@ -444,37 +444,37 @@ if [[ -z "$GEOIP_SOURCE" ]]; then
   fi
 fi
 
-install -o multicountry -g multicountry -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"
+install -o multiregion -g multiregion -m 0640 "$GEOIP_STAGE_FILE" "$GEOIP_TARGET"
 rm -rf -- "$GEOIP_STAGE"
 echo "GeoIP 数据库已安装：$GEOIP_TARGET（来源：$GEOIP_SOURCE）"
 
 printf '{"internal_start_port": %s, "external_start_port": %s, "initial_mode": "%s"}\n' "$PROXY_START_PORT" "$EXTERNAL_PROXY_START_PORT" "$INITIAL_MODE" > "$PREFIX/config/endpoint-port-settings.json"
-chown multicountry:multicountry "$PREFIX/config/endpoint-port-settings.json"
+chown multiregion:multiregion "$PREFIX/config/endpoint-port-settings.json"
 chmod 0640 "$PREFIX/config/endpoint-port-settings.json"
 
 if [[ ! -e "$MODE_FILE" ]]; then
   CREATED_FILES+=("$MODE_FILE")
   printf '{"mode": "%s"}\n' "$INITIAL_MODE" > "$MODE_FILE"
-  chown root:multicountry "$MODE_FILE"
+  chown root:multiregion "$MODE_FILE"
   chmod 0640 "$MODE_FILE"
 fi
 
-runuser -u multicountry -- env \
-  MULTICOUNTRY_DATA_DIR="$PREFIX/data" \
-  MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" \
-  MULTICOUNTRY_SECRETS_DIR="$PREFIX/secrets" \
+runuser -u multiregion -- env \
+  MULTIREGION_DATA_DIR="$PREFIX/data" \
+  MULTIREGION_CONFIG_DIR="$PREFIX/config" \
+  MULTIREGION_SECRETS_DIR="$PREFIX/secrets" \
   PYTHONPATH="$PREFIX/app" \
-  "$PREFIX/venv/bin/python" -c 'import os; from pathlib import Path; from initialize_database import initialize_nodes_db, initialize_account_db; d=Path(os.environ["MULTICOUNTRY_DATA_DIR"]); initialize_nodes_db(d / "nodes.db"); initialize_account_db(d / "account-gateway.db")'
+  "$PREFIX/venv/bin/python" -c 'import os; from pathlib import Path; from initialize_database import initialize_nodes_db, initialize_account_db; d=Path(os.environ["MULTIREGION_DATA_DIR"]); initialize_nodes_db(d / "nodes.db"); initialize_account_db(d / "account-gateway.db")'
 
 CREATED_FILES+=("$HELPER")
 install -o root -g root -m 0755 "$ROOT/bin/set_proxy_access_mode.py" "$HELPER"
 CREATED_FILES+=("$GATEWAY_HELPER")
-install -o root -g root -m 0755 "$ROOT/bin/manage_country_gateway.py" "$GATEWAY_HELPER"
+install -o root -g root -m 0755 "$ROOT/bin/manage_region_gateway.py" "$GATEWAY_HELPER"
 
 CREATED_FILES+=("$SUDOERS_FILE")
 cat > "$SUDOERS_FILE" <<EOF
-multicountry ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
-multicountry ALL=(root) NOPASSWD: $GATEWAY_HELPER
+multiregion ALL=(root) NOPASSWD: $HELPER internal, $HELPER public
+multiregion ALL=(root) NOPASSWD: $GATEWAY_HELPER
 EOF
 chmod 0440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" >/dev/null
@@ -484,23 +484,23 @@ CREATED_FILES+=("$SINGBOX_UNIT")
 install -m 0644 "$ROOT/systemd/singbox.service" "$SINGBOX_UNIT"
 CREATED_FILES+=("$LEGACY_GATEWAY_UNIT")
 install -m 0644 "$ROOT/systemd/account-gateway.service" "$LEGACY_GATEWAY_UNIT"
-CREATED_FILES+=("$COUNTRY_GATEWAY_UNIT")
-install -m 0644 "$ROOT/systemd/multicountry-gateway@.service" "$COUNTRY_GATEWAY_UNIT"
+CREATED_FILES+=("$REGION_GATEWAY_UNIT")
+install -m 0644 "$ROOT/systemd/multiregion-gateway@.service" "$REGION_GATEWAY_UNIT"
 CREATED_FILES+=("$GATEWAY_TARGET_UNIT")
-install -m 0644 "$ROOT/systemd/multicountry-gateway.target" "$GATEWAY_TARGET_UNIT"
+install -m 0644 "$ROOT/systemd/multiregion-gateway.target" "$GATEWAY_TARGET_UNIT"
 
-chown -R multicountry:multicountry \
+chown -R multiregion:multiregion \
   "$PREFIX/app" "$PREFIX/data" "$PREFIX/config" "$PREFIX/secrets" "$PREFIX/logs"
 chmod 0750 "$PREFIX/secrets"
 
 if [[ ! -f "$PREFIX/secrets/admin-auth.json" ]]; then
   echo
   echo "现在设置 Web 管理员密码（至少 12 位）。"
-  runuser -u multicountry -- env \
-    MULTICOUNTRY_DATA_DIR="$PREFIX/data" \
-    MULTICOUNTRY_CONFIG_DIR="$PREFIX/config" \
-    MULTICOUNTRY_SECRETS_DIR="$PREFIX/secrets" \
-    "$PREFIX/venv/bin/python" "$PREFIX/app/web_admin_multicountry_v3_credentials.py" --init-admin
+  runuser -u multiregion -- env \
+    MULTIREGION_DATA_DIR="$PREFIX/data" \
+    MULTIREGION_CONFIG_DIR="$PREFIX/config" \
+    MULTIREGION_SECRETS_DIR="$PREFIX/secrets" \
+    "$PREFIX/venv/bin/python" "$PREFIX/app/web_admin_multiregion_v3_credentials.py" --init-admin
 fi
 
 echo
@@ -527,7 +527,7 @@ chmod 0644 "$ADMIN_UNIT"
 SYSTEMD_RELOAD_NEEDED=1
 systemctl daemon-reload
 ADMIN_SERVICE_STARTED=1
-systemctl enable --now multicountry-proxy-admin.service
+systemctl enable --now multiregion-proxy-admin.service
 
 if [[ "$ADMIN_HTTPS" == "1" ]]; then
   ADMIN_PROXY_PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["proxy_port"])' "$ADMIN_ACCESS_RESULT")"
@@ -567,7 +567,7 @@ echo "应用目录：$PREFIX"
 echo "内部代理入口起始端口：$PROXY_START_PORT"
 echo "外部代理入口起始端口：$EXTERNAL_PROXY_START_PORT"
 echo "两组端口起始值间隔：$PORT_GAP"
-echo "首次一键启动国家代理时默认启用：$INITIAL_MODE"
+echo "首次一键启动地区代理时默认启用：$INITIAL_MODE"
 echo "Web 管理后台监听地址：$ADMIN_BIND:$ADMIN_PORT"
 echo "管理后台访问地址：$ADMIN_PUBLIC_URL"
 if [[ "$ADMIN_HTTPS" == "1" ]]; then
@@ -591,5 +591,5 @@ else
 fi
 echo "安装器已启用并启动 Web 管理后台；其他代理服务仍未启动。"
 echo
-echo "sing-box、旧版账号网关及各国家 gateway 均未启动；生成并检查配置后再单独启动。"
+echo "sing-box、旧版账号网关及各地区 gateway 均未启动；生成并检查配置后再单独启动。"
 echo "注意：本安装器只支持首次安装；检测到现有应用目录或目标系统文件时会拒绝覆盖。"
