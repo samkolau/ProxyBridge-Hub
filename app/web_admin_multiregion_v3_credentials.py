@@ -681,7 +681,7 @@ def get_dashboard_data():
                          AND n.enabled = 1
                         THEN 1 ELSE 0
                     END
-                ) AS active_count,
+                ) AS active_count
             FROM region_groups g
             LEFT JOIN nodes n
                 ON n.group_id = g.id
