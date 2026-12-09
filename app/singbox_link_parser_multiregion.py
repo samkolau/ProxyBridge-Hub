@@ -2310,7 +2310,7 @@ def auto_group_nodes(args):
 
 
 
-def gateway_db_list_countries(args):
+def gateway_db_list_regions(args):
     conn = connect_db(args.db)
     try:
         rows = conn.execute("SELECT UPPER(region_code) FROM region_groups ORDER BY UPPER(region_code)").fetchall()
@@ -2833,8 +2833,8 @@ def main():
     p_gr = gateway_db_sub.add_parser("endpoint-rollback")
     p_gr.add_argument("snapshot")
     p_gr.set_defaults(func=gateway_db_endpoint_rollback)
-    p_gc = gateway_db_sub.add_parser("list-regions")
-    p_gc.set_defaults(func=gateway_db_list_countries)
+    p_gr = gateway_db_sub.add_parser("list-regions")
+    p_gr.set_defaults(func=gateway_db_list_regions)
     p_gma = gateway_db_sub.add_parser("access-mode-apply")
     p_gma.add_argument("mode", choices=("internal", "public"))
     p_gma.set_defaults(func=gateway_db_access_mode_apply)
