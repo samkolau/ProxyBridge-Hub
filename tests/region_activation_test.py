@@ -130,7 +130,7 @@ class RegionActivationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as conn:
             conn.execute("DELETE FROM region_selections")
         with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
-            with self.assertRaisesRegex(RuntimeError, "尚未选择"):
+            with self.assertRaisesRegex(RuntimeError, "尚未添加上游线路"):
                 MODULE.activate_region("AA")
             migrate.assert_not_called()
 
@@ -143,7 +143,9 @@ class RegionActivationTests(unittest.TestCase):
                     group_id INTEGER,
                     name TEXT,
                     node_id INTEGER,
-                    enabled INTEGER
+                    enabled INTEGER,
+                    created_at TEXT,
+                    updated_at TEXT
                 )
             """)
         with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
@@ -164,7 +166,7 @@ class RegionActivationTests(unittest.TestCase):
                 )
             """)
             conn.execute(
-                "INSERT INTO upstream_profiles VALUES(1, 'up-1', 1, '上游1', 7, 0)"
+                "INSERT INTO upstream_profiles (id, profile_key, group_id, name, node_id, enabled, created_at, updated_at) VALUES(1, 'up-1', 1, '上游1', 7, 0, datetime('now'), datetime('now'))"
             )
         with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
             with self.assertRaisesRegex(RuntimeError, "没有启用的上游"):
