@@ -3162,7 +3162,7 @@ DASHBOARD_HTML = """
                         <td>{{ item.country_code }}</td>
                         <td>
                             <a class="country-link"
-                               href="{{ url_for('country_detail', group_id=item.id) }}">
+                               href="{{ url_for('country_detail_by_code', country_code=item.country_code|lower) }}">
                                 {{ item.name }}
                             </a>
                         </td>
@@ -3176,7 +3176,7 @@ DASHBOARD_HTML = """
                             {% endif %}
                         </td>
                         <td>
-                            <a href="{{ url_for('country_detail', group_id=item.id) }}">
+                            <a href="{{ url_for('country_detail_by_code', country_code=item.country_code|lower) }}">
                                 查看节点
                             </a>
                         </td>
@@ -4274,6 +4274,28 @@ def set_proxy_public_host():
             pass
         flash("代理公网地址已保存。", "success")
     return redirect(request.referrer or url_for("dashboard"))
+
+
+@app.route("/country/<string:country_code>")
+def country_detail_by_code(country_code):
+    country_code = (country_code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", country_code):
+        abort(404)
+
+    conn = open_readonly_db()
+    try:
+        row = conn.execute(
+            "SELECT id FROM country_groups WHERE country_code = ?",
+            (country_code,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    if row is None:
+        abort(404)
+
+    # 详情页内部的表单/API 暂时继续使用数据库 ID，保持现有操作路由兼容。
+    return country_detail(row["id"])
 
 
 @app.route("/country/<int:group_id>")
