@@ -37,7 +37,9 @@ class AdminAccessSetupTests(unittest.TestCase):
     def test_http_mode_requires_explicit_plaintext_risk_confirmation(self):
         self.assertIn("管理员密码、会话 Cookie 和后台数据", self.source)
         self.assertIn('ask("如仍要启用公网 HTTP，请输入 YES", "")', self.source)
-        self.assertIn('if confirm != "YES":', self.source)
+        self.assertIn('if confirm.strip().upper() != "YES":', self.source)
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn('if [[ "${PUBLIC_CONFIRM^^}" != "YES" ]]; then', installer)
 
     def test_certificate_reuse_checks_name_expiry_and_private_key_pair(self):
         self.assertIn('"-checkend", "86400"', self.source)
