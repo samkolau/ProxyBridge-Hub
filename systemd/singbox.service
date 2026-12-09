@@ -1,16 +1,16 @@
 [Unit]
-Description=Multi-country sing-box Core
+Description=Multi-region sing-box Core
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-User=multicountry
-Group=multicountry
-WorkingDirectory=/opt/multicountry-proxy
-ExecStartPre=/usr/bin/test -x /opt/multicountry-proxy/bin/sing-box
-ExecStartPre=/usr/bin/test -s /opt/multicountry-proxy/config/sing-box-country-entrypoints.json
-ExecStart=/opt/multicountry-proxy/bin/sing-box run -c /opt/multicountry-proxy/config/sing-box-country-entrypoints.json
+User=multiregion
+Group=multiregion
+WorkingDirectory=/opt/multiregion-proxy
+ExecStartPre=/usr/bin/test -x /opt/multiregion-proxy/bin/sing-box
+ExecStartPre=/usr/bin/test -s /opt/multiregion-proxy/config/sing-box-region-entrypoints.json
+ExecStart=/opt/multiregion-proxy/bin/sing-box run -c /opt/multiregion-proxy/config/sing-box-region-entrypoints.json
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
@@ -18,7 +18,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/multicountry-proxy/config /opt/multicountry-proxy/logs
+ReadWritePaths=/opt/multiregion-proxy/config /opt/multiregion-proxy/logs
 
 [Install]
 WantedBy=multi-user.target

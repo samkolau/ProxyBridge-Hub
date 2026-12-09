@@ -1,21 +1,21 @@
 [Unit]
-Description=Multi-country Proxy Manager Web Admin
+Description=Multi-region Proxy Manager Web Admin
 After=network.target
 
 [Service]
 Type=simple
-User=multicountry
-Group=multicountry
-WorkingDirectory=/opt/multicountry-proxy/app
+User=multiregion
+Group=multiregion
+WorkingDirectory=/opt/multiregion-proxy/app
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
-Environment=MULTICOUNTRY_DATA_DIR=/opt/multicountry-proxy/data
-Environment=MULTICOUNTRY_CONFIG_DIR=/opt/multicountry-proxy/config
-Environment=MULTICOUNTRY_SECRETS_DIR=/opt/multicountry-proxy/secrets
-Environment=MULTICOUNTRY_SINGBOX_BIN=/opt/multicountry-proxy/bin/sing-box
-Environment=MULTICOUNTRY_ADMIN_HTTPS=__ADMIN_HTTPS__
-Environment=MULTICOUNTRY_TRUST_PROXY_HEADERS=__TRUST_PROXY_HEADERS__
-ExecStart=/opt/multicountry-proxy/venv/bin/gunicorn --workers 1 --threads 4 --bind __ADMIN_BIND__:__ADMIN_PORT__ --timeout 120 --access-logfile - --error-logfile - web_admin_multicountry_v3_credentials:app
+Environment=MULTIREGION_DATA_DIR=/opt/multiregion-proxy/data
+Environment=MULTIREGION_CONFIG_DIR=/opt/multiregion-proxy/config
+Environment=MULTIREGION_SECRETS_DIR=/opt/multiregion-proxy/secrets
+Environment=MULTIREGION_SINGBOX_BIN=/opt/multiregion-proxy/bin/sing-box
+Environment=MULTIREGION_ADMIN_HTTPS=__ADMIN_HTTPS__
+Environment=MULTIREGION_TRUST_PROXY_HEADERS=__TRUST_PROXY_HEADERS__
+ExecStart=/opt/multiregion-proxy/venv/bin/gunicorn --workers 1 --threads 4 --bind __ADMIN_BIND__:__ADMIN_PORT__ --timeout 120 --access-logfile - --error-logfile - web_admin_multiregion_v3_credentials:app
 ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent --max-time 2 http://127.0.0.1:__ADMIN_PORT__/healthz >/dev/null && exit 0; /bin/sleep 1; done; echo "Web admin did not become ready on 127.0.0.1:__ADMIN_PORT__" >&2; exit 1'
 Restart=on-failure
 RestartSec=3
@@ -24,7 +24,7 @@ NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/multicountry-proxy/data /opt/multicountry-proxy/config /opt/multicountry-proxy/secrets /opt/multicountry-proxy/logs /var/lib/multicountry-proxy
+ReadWritePaths=/opt/multiregion-proxy/data /opt/multiregion-proxy/config /opt/multiregion-proxy/secrets /opt/multiregion-proxy/logs /var/lib/multiregion-proxy
 
 [Install]
 WantedBy=multi-user.target

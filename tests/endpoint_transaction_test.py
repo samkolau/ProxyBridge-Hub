@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused offline tests for country endpoint transaction and compensation."""
+"""Focused offline tests for region endpoint transaction and compensation."""
 from __future__ import annotations
 
 import json
@@ -16,12 +16,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-import manage_country_gateway as manager
+import manage_region_gateway as manager
 
 
 class EndpointTransactionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="country-endpoint-tx-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="region-endpoint-tx-")
         self.root = Path(self.tmp.name)
         self.db = self.root / "nodes.db"
         self.config = self.root / "config"
@@ -48,11 +48,11 @@ class EndpointTransactionTests(unittest.TestCase):
 
         def local_run_as_app(*args, timeout=180):
             env = os.environ.copy()
-            env["MULTICOUNTRY_DATA_DIR"] = str(self.root)
-            env["MULTICOUNTRY_CONFIG_DIR"] = str(self.config)
-            env["MULTICOUNTRY_SECRETS_DIR"] = str(manager.SECRETS_DIR)
+            env["MULTIREGION_DATA_DIR"] = str(self.root)
+            env["MULTIREGION_CONFIG_DIR"] = str(self.config)
+            env["MULTIREGION_SECRETS_DIR"] = str(manager.SECRETS_DIR)
             return subprocess.run(
-                [sys.executable, str(ROOT / "app" / "singbox_link_parser_multicountry.py"),
+                [sys.executable, str(ROOT / "app" / "singbox_link_parser_multiregion.py"),
                  "--db", str(self.db), *map(str, args)],
                 text=True, capture_output=True, timeout=timeout, env=env, check=False,
             )
@@ -72,9 +72,9 @@ class EndpointTransactionTests(unittest.TestCase):
 
         with sqlite3.connect(self.db) as conn:
             conn.executescript("""
-                CREATE TABLE country_groups (
+                CREATE TABLE region_groups (
                     id INTEGER PRIMARY KEY,
-                    country_code TEXT NOT NULL
+                    region_code TEXT NOT NULL
                 );
                 CREATE TABLE proxy_endpoints (
                     id INTEGER PRIMARY KEY,
@@ -89,7 +89,7 @@ class EndpointTransactionTests(unittest.TestCase):
                     external_port INTEGER,
                     updated_at TEXT
                 );
-                INSERT INTO country_groups(id,country_code) VALUES
+                INSERT INTO region_groups(id,region_code) VALUES
                     (1,'JP'), (2,'TH');
             """)
             conn.executemany("""
@@ -113,9 +113,9 @@ class EndpointTransactionTests(unittest.TestCase):
             json.dumps(self.aggregate), encoding="utf-8"
         )
         old_rows = manager.load_endpoint_rows()
-        old_config = manager.build_country_config("JP", self.aggregate, old_rows, "public")
-        self.country_file = self.gateways / "JP.json"
-        self.country_file.write_text(
+        old_config = manager.build_region_config("JP", self.aggregate, old_rows, "public")
+        self.region_file = self.gateways / "JP.json"
+        self.region_file.write_text(
             json.dumps(old_config, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -131,15 +131,15 @@ class EndpointTransactionTests(unittest.TestCase):
             op = args[0]
             unit = args[-1]
             if op == "is-active":
-                if unit == "multicountry-account-gateway.service":
+                if unit == "multiregion-account-gateway.service":
                     return SimpleNamespace(returncode=3, stdout="", stderr="")
-                if unit == "multicountry-singbox.service":
+                if unit == "multiregion-singbox.service":
                     return SimpleNamespace(returncode=0 if self.states["singbox"] else 3, stdout="", stderr="")
-                if unit == "multicountry-gateway@JP.service":
+                if unit == "multiregion-gateway@JP.service":
                     return SimpleNamespace(returncode=0 if self.states["JP_active"] else 3, stdout="", stderr="")
                 return SimpleNamespace(returncode=3, stdout="", stderr="")
             if op == "is-enabled":
-                if unit == "multicountry-gateway@JP.service":
+                if unit == "multiregion-gateway@JP.service":
                     return SimpleNamespace(returncode=0 if self.states["JP_enabled"] else 1, stdout="", stderr="")
                 return SimpleNamespace(returncode=1, stdout="", stderr="")
             if op == "restart":
@@ -172,7 +172,7 @@ class EndpointTransactionTests(unittest.TestCase):
             ),
         )
         self.atomic_patch.start()
-        self.verify_patch = patch.object(manager, "verify_country_listeners", return_value=None)
+        self.verify_patch = patch.object(manager, "verify_region_listeners", return_value=None)
         self.verify_patch.start()
 
     def tearDown(self):
@@ -201,52 +201,52 @@ class EndpointTransactionTests(unittest.TestCase):
                 "SELECT enabled,listen_port FROM proxy_endpoints WHERE id=1"
             ).fetchone()
 
-    def test_success_updates_database_and_only_restarts_target_country(self):
+    def test_success_updates_database_and_only_restarts_target_region(self):
         manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.new_port))
         self.assertEqual(
             sum(1 for call in self.systemctl_calls
-                if call[:2] == ("restart", "multicountry-gateway@JP.service")),
+                if call[:2] == ("restart", "multiregion-gateway@JP.service")),
             1,
         )
         self.assertFalse(any(
-            "multicountry-singbox.service" in call and call[0] in ("restart", "stop", "start")
+            "multiregion-singbox.service" in call and call[0] in ("restart", "stop", "start")
             for call in self.systemctl_calls
         ))
         self.assertFalse(any(
-            "multicountry-gateway@TH.service" in call
+            "multiregion-gateway@TH.service" in call
             for call in self.systemctl_calls
         ))
 
-    def test_disabling_last_endpoint_stops_only_country_gateway(self):
+    def test_disabling_last_endpoint_stops_only_region_gateway(self):
         manager.apply_endpoint_transaction("JP", "socks5", "disable")
         self.assertEqual(self.endpoint(), (0, self.old_port))
         self.assertFalse(self.states["JP_active"])
         self.assertFalse(self.states["JP_enabled"])
-        country_config = json.loads(self.country_file.read_text(encoding="utf-8"))
-        self.assertEqual(country_config["endpoints"], [])
-        self.assertIn("JP", country_config["upstreams"])
+        region_config = json.loads(self.region_file.read_text(encoding="utf-8"))
+        self.assertEqual(region_config["endpoints"], [])
+        self.assertIn("JP", region_config["upstreams"])
         self.assertFalse(any(
-            "multicountry-singbox.service" in call and call[0] in ("restart", "stop", "start")
+            "multiregion-singbox.service" in call and call[0] in ("restart", "stop", "start")
             for call in self.systemctl_calls
         ))
 
-    def test_restart_failure_restores_database_and_country_config(self):
-        original_config = self.country_file.read_bytes()
+    def test_restart_failure_restores_database_and_region_config(self):
+        original_config = self.region_file.read_bytes()
         self.fail_first_restart = True
-        with self.assertRaisesRegex(RuntimeError, "数据库、国家配置和该国服务状态已恢复"):
+        with self.assertRaisesRegex(RuntimeError, "数据库、地区配置和该国服务状态已恢复"):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.old_port))
-        self.assertEqual(self.country_file.read_bytes(), original_config)
+        self.assertEqual(self.region_file.read_bytes(), original_config)
         self.assertTrue(self.states["JP_active"])
 
     def test_failed_compensation_is_reported_as_unconfirmed(self):
-        original_config = self.country_file.read_bytes()
+        original_config = self.region_file.read_bytes()
         self.fail_all_restarts = True
         with self.assertRaisesRegex(RuntimeError, "回滚未能完全确认"):
             manager.apply_endpoint_transaction("JP", "socks5", "set", self.new_port)
         self.assertEqual(self.endpoint(), (1, self.old_port))
-        self.assertEqual(self.country_file.read_bytes(), original_config)
+        self.assertEqual(self.region_file.read_bytes(), original_config)
 
     def test_wildcard_port_conflict_is_rejected_before_database_commit(self):
         with sqlite3.connect(self.db) as conn:

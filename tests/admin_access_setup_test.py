@@ -65,7 +65,7 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn('existing_vhost_uses("nginx", host, 80)', self.source)
 
     def test_certificate_renewal_reload_hook_and_timer_are_configured(self):
-        self.assertIn('"/etc/letsencrypt/renewal-hooks/deploy/50-multicountry-proxy-admin"', self.source)
+        self.assertIn('"/etc/letsencrypt/renewal-hooks/deploy/50-multiregion-proxy-admin"', self.source)
         self.assertIn('systemctl reload {}', self.source)
         self.assertIn('systemctl", "enable", "--now", CERTBOT_TIMER', self.source)
         self.assertIn('CERTBOT_TIMER = "certbot.timer"', self.source)
@@ -79,8 +79,8 @@ class AdminAccessSetupTests(unittest.TestCase):
 
     def test_existing_web_server_configuration_is_not_overwritten(self):
         self.assertIn("拒绝覆盖已有配置文件", self.source)
-        self.assertIn("multicountry-proxy-admin.conf", self.source)
-        self.assertIn('include_dir / "multicountry-proxy-admin.caddy"', self.source)
+        self.assertIn("multiregion-proxy-admin.conf", self.source)
+        self.assertIn('include_dir / "multiregion-proxy-admin.caddy"', self.source)
         self.assertIn('Path("/etc/caddy/sites-enabled")', self.source)
         self.assertIn("apache2ctl", self.source)
         self.assertIn('["nginx", "-t"]', self.source)
@@ -99,7 +99,7 @@ class AdminAccessSetupTests(unittest.TestCase):
         self.assertIn("def certbot_lineage_renewable(cert):", self.source)
         self.assertIn('"snap.certbot.renew.timer": run(["systemctl", "is-enabled", "snap.certbot.renew.timer"]', self.source)
         self.assertIn('TIMER_WAS_ENABLED = TIMER_STATES_BEFORE.get(CERTBOT_TIMER, False)', self.source)
-        self.assertIn('ACME_ROOT = Path("/var/lib/multicountry-proxy-acme")', self.source)
+        self.assertIn('ACME_ROOT = Path("/var/lib/multiregion-proxy-acme")', self.source)
         self.assertIn('os.chmod(ACME_ROOT, 0o755)', self.source)
         self.assertIn('"acme_root_created": ACME_ROOT_CREATED', self.source)
         self.assertIn('"created_paths": [str(path) for path in CREATED_PATHS]', self.source)

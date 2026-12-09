@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests for one-click country proxy activation orchestration."""
+"""Offline tests for one-click region proxy activation orchestration."""
 import importlib.util
 import json
 import os
@@ -12,13 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "bin" / "manage_country_gateway.py"
-SPEC = importlib.util.spec_from_file_location("manage_country_gateway_test", SOURCE)
+SOURCE = Path(__file__).resolve().parents[1] / "bin" / "manage_region_gateway.py"
+SPEC = importlib.util.spec_from_file_location("manage_region_gateway_test", SOURCE)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
-class CountryActivationTests(unittest.TestCase):
+class RegionActivationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -38,10 +38,10 @@ class CountryActivationTests(unittest.TestCase):
 
         def local_run_as_app(*args, timeout=180):
             env = os.environ.copy()
-            env["MULTICOUNTRY_DATA_DIR"] = str(self.root)
-            env["MULTICOUNTRY_CONFIG_DIR"] = str(self.config)
-            env["MULTICOUNTRY_SECRETS_DIR"] = str(self.secrets)
-            script = Path(__file__).resolve().parents[1] / "app" / "singbox_link_parser_multicountry.py"
+            env["MULTIREGION_DATA_DIR"] = str(self.root)
+            env["MULTIREGION_CONFIG_DIR"] = str(self.config)
+            env["MULTIREGION_SECRETS_DIR"] = str(self.secrets)
+            script = Path(__file__).resolve().parents[1] / "app" / "singbox_link_parser_multiregion.py"
             return subprocess.run([sys.executable, str(script), "--db", str(self.db), *map(str, args)],
                                   text=True, capture_output=True, timeout=timeout, env=env, check=False)
 
@@ -59,10 +59,10 @@ class CountryActivationTests(unittest.TestCase):
         self.reader_patch.start()
         with sqlite3.connect(self.db) as conn:
             conn.executescript("""
-                CREATE TABLE country_groups(id INTEGER PRIMARY KEY, name TEXT, country_code TEXT, created_at TEXT);
+                CREATE TABLE region_groups(id INTEGER PRIMARY KEY, name TEXT, region_code TEXT, created_at TEXT);
                 CREATE TABLE nodes(id INTEGER PRIMARY KEY, status TEXT, enabled INTEGER,
-                                   exit_ip TEXT, country_code TEXT, group_id INTEGER);
-                CREATE TABLE country_selections(group_id INTEGER, node_id INTEGER, selected_at TEXT);
+                                   exit_ip TEXT, region_code TEXT, group_id INTEGER);
+                CREATE TABLE region_selections(group_id INTEGER, node_id INTEGER, selected_at TEXT);
                 CREATE TABLE proxy_endpoints(
                     id INTEGER PRIMARY KEY, group_id INTEGER, protocol TEXT,
                     listen_host TEXT NOT NULL DEFAULT '127.0.0.1',
@@ -70,9 +70,9 @@ class CountryActivationTests(unittest.TestCase):
                     internal_port INTEGER, external_enabled INTEGER, external_port INTEGER,
                     updated_at TEXT
                 );
-                INSERT INTO country_groups VALUES(1, 'Testland', 'AA', datetime('now'));
+                INSERT INTO region_groups VALUES(1, 'Testland', 'AA', datetime('now'));
                 INSERT INTO nodes VALUES(7, 'active', 1, '203.0.113.7', 'AA', 1);
-                INSERT INTO country_selections VALUES(1, 7, datetime('now'));
+                INSERT INTO region_selections VALUES(1, 7, datetime('now'));
                 INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(1, 1, 'socks5', 32100, 1, 1, 32100, 0, 38100, '');
                 INSERT INTO proxy_endpoints(id,group_id,protocol,listen_port,enabled,internal_enabled,internal_port,external_enabled,external_port,updated_at) VALUES(2, 1, 'http', 32101, 1, 1, 32101, 0, 38101, '');
             """)
@@ -92,7 +92,7 @@ class CountryActivationTests(unittest.TestCase):
 
         def fake_sync_all():
             config = {
-                "country_code": "AA",
+                "region_code": "AA",
                 "endpoints": [
                     {"listen_host": "172.17.0.1", "listen_port": 32100},
                     {"listen_host": "172.17.0.1", "listen_port": 32101},
@@ -108,9 +108,9 @@ class CountryActivationTests(unittest.TestCase):
             generate_global_config=lambda: calls.append(("generate-config",)),
             run_systemctl=fake_systemctl,
             sync_all=fake_sync_all,
-            verify_country_listeners=lambda *args: calls.append(("verify",)),
+            verify_region_listeners=lambda *args: calls.append(("verify",)),
         ):
-            MODULE.activate_country("aa")
+            MODULE.activate_region("aa")
 
         with sqlite3.connect(self.db) as conn:
             states = {
@@ -123,15 +123,15 @@ class CountryActivationTests(unittest.TestCase):
         self.assertEqual(states, {"socks5": (1, 0, 1), "http": (1, 0, 1)})
         self.assertIn(("migrate-legacy",), calls)
         self.assertIn(("generate-config",), calls)
-        self.assertIn(("restart", "multicountry-singbox.service"), calls)
+        self.assertIn(("restart", "multiregion-singbox.service"), calls)
         self.assertIn(("verify",), calls)
 
     def test_missing_selected_node_does_not_start_or_migrate_services(self):
         with sqlite3.connect(self.db) as conn:
-            conn.execute("DELETE FROM country_selections")
+            conn.execute("DELETE FROM region_selections")
         with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
             with self.assertRaisesRegex(RuntimeError, "尚未选择"):
-                MODULE.activate_country("AA")
+                MODULE.activate_region("AA")
             migrate.assert_not_called()
 
 
