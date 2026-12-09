@@ -3882,34 +3882,65 @@ DASHBOARD_HTML = """
     let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + ' ' + units[i];
   };
-  const esc = (v) => String(v ?? '').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let emptyStreak = 0;
+  let monitorTimer = null;
+  let monitorBusy = false;
+
   async function refreshMonitor() {
+    if (monitorBusy) return;
+    monitorBusy = true;
     try {
-      const r = await fetch('/api/gateway/sessions', {cache:'no-store', headers:{'Accept':'application/json'}});
+      const r = await fetch('/api/gateway/sessions', {
+        cache: 'no-store',
+        headers: {'Accept':'application/json'}
+      });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
-      const rows = data.sessions || [];
-      count.textContent = '（' + rows.length + ' 条连接）';
+      const rows = Array.isArray(data.accounts) ? data.accounts : [];
+      const connections = Number(data.connection_count || 0);
+
       if (!rows.length) {
-        box.innerHTML = '<div class="empty">当前没有活动连接</div>';
-      } else {
-        let html = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:850px"><thead><tr><th>地区</th><th>账号</th><th>协议</th><th>上传速度</th><th>下载速度</th><th>本连接上传</th><th>本连接下载</th><th>连接开始</th></tr></thead><tbody>';
-        for (const x of rows) {
-          html += '<tr><td>' + esc(x.region_code) + '</td><td>' + esc(x.username) + '</td><td>' + esc(x.protocol) + '</td><td>' + fmt(x.upload_rate) + '/s</td><td>' + fmt(x.download_rate) + '/s</td><td>' + fmt(x.bytes_up) + '</td><td>' + fmt(x.bytes_down) + '</td><td>' + esc(x.started_at || '-') + '</td></tr>';
+        emptyStreak += 1;
+        if (!box.dataset.hasData || emptyStreak >= 2) {
+          box.innerHTML = '<div class="empty">当前没有在线账号</div>';
+          count.textContent = '（0 个账号 · 0 条连接）';
+          box.dataset.hasData = '';
         }
-        box.innerHTML = html + '</tbody></table></div>';
+      } else {
+        emptyStreak = 0;
+        const table = box.querySelector('table');
+        if (!table) {
+          box.innerHTML = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:1050px"><thead><tr><th>地区</th><th>账号</th><th>协议</th><th>在线连接</th><th>上传速度</th><th>下载速度</th><th>累计上传</th><th>累计下载</th><th>最早连接开始</th></tr></thead><tbody></tbody></table></div>';
+        }
+        const tbody = box.querySelector('tbody');
+        tbody.innerHTML = rows.map(x =>
+          '<tr><td>' + esc(x.region_code) +
+          '</td><td>' + esc(x.username) +
+          '</td><td>' + esc(x.protocol) +
+          '</td><td>' + Number(x.active_connections || 0) +
+          '</td><td>' + fmt(x.upload_rate) + '/s' +
+          '</td><td>' + fmt(x.download_rate) + '/s' +
+          '</td><td>' + fmt(x.bytes_up) +
+          '</td><td>' + fmt(x.bytes_down) +
+          '</td><td>' + esc(x.started_at || '-') + '</td></tr>'
+        ).join('');
+        count.textContent = '（' + rows.length + ' 个账号 · ' + connections + ' 条连接）';
+        box.dataset.hasData = '1';
       }
       updated.textContent = '更新于 ' + new Date().toLocaleTimeString();
     } catch (e) {
-      if (!box.dataset.hasData) box.textContent = '暂时无法读取网关数据：' + e.message;
+      updated.textContent = '刷新失败，保留上次数据：' + e.message;
+    } finally {
+      monitorBusy = false;
+      if (new URLSearchParams(window.location.search).get('view') === 'monitor') {
+        monitorTimer = window.setTimeout(refreshMonitor, 3000);
+      }
     }
-    if (box.innerHTML && !box.innerHTML.includes('暂时无法读取')) box.dataset.hasData = '1';
   }
+
   const monitorView = new URLSearchParams(window.location.search).get('view') === 'monitor';
-  if (monitorView) {
-    refreshMonitor();
-    window.setInterval(refreshMonitor, 3000);
-  }
+  if (monitorView) refreshMonitor();
 })();
 </script>
 </body>
@@ -5052,7 +5083,8 @@ def accounts_page():
 
 @app.route("/api/gateway/sessions")
 def gateway_sessions_api():
-    sessions = []
+    accounts = []
+    connection_count = 0
     if ACCOUNT_DB_PATH.exists():
         import sqlite3 as _sqlite3
         conn = _sqlite3.connect(str(ACCOUNT_DB_PATH))
@@ -5061,18 +5093,33 @@ def gateway_sessions_api():
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if {"accounts", "gateway_sessions"}.issubset(tables):
                 rows = conn.execute("""
-                    SELECT s.session_id, s.protocol, s.started_at,
-                           s.bytes_up, s.bytes_down, s.upload_rate, s.download_rate,
-                           a.region_code, a.username
-                    FROM gateway_sessions s
-                    JOIN accounts a ON a.id=s.account_id
+                    SELECT a.id AS account_id,
+                           a.region_code,
+                           a.username,
+                           a.protocol,
+                           a.bytes_up,
+                           a.bytes_down,
+                           COUNT(s.session_id) AS active_connections,
+                           COALESCE(SUM(s.upload_rate), 0) AS upload_rate,
+                           COALESCE(SUM(s.download_rate), 0) AS download_rate,
+                           MIN(s.started_at) AS started_at
+                    FROM accounts a
+                    JOIN gateway_sessions s ON s.account_id=a.id
                     WHERE a.enabled=1
-                    ORDER BY s.started_at DESC
+                    GROUP BY a.id
+                    HAVING COUNT(s.session_id) > 0
+                    ORDER BY a.region_code, a.username, a.protocol, a.id
                 """).fetchall()
-                sessions = [dict(row) for row in rows]
+                accounts = [dict(row) for row in rows]
+                connection_count = sum(int(row["active_connections"] or 0) for row in rows)
         finally:
             conn.close()
-    response = jsonify({"sessions": sessions, "count": len(sessions), "updated_at": time.time()})
+    response = jsonify({
+        "accounts": accounts,
+        "count": len(accounts),
+        "connection_count": connection_count,
+        "updated_at": time.time(),
+    })
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
