@@ -3860,7 +3860,7 @@ REGION_HTML = """
             {% endif %}
             <p class="management-note">入口端口会在启动时自动初始化和分配，不需要提前手动生成 sing-box 配置。账号创建与上游绑定不是启动代理核心的前置条件，可以在服务启动后完成。</p>
             <form method="POST" action="{{ url_for('activate_region_proxy', group_id=data.region.id) }}"
-                  onsubmit="return confirm('系统将再次检查上游节点和地区配置。条件满足后，自动初始化入口、生成并校验 sing-box 配置，启用共享 sing-box，再同步并启动本地区网关。首次迁移旧版统一网关时可能出现短暂连接中断。继续？');">
+                  onsubmit="return confirm('系统将再次检查上游节点和地区配置。条件满足后，自动初始化入口、生成并校验 sing-box 配置，启用共享 sing-box，并同步全部地区网关；符合条件且已启用入口的地区实例会启动或更新。共享 sing-box 重启时，其他已运行地区可能短暂断连。首次迁移旧版统一网关时也可能出现短暂中断。继续？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit">{% if data.activation_blockers %}检查配置并显示下一步{% else %}检查配置并一键启动此地区代理{% endif %}</button>
             </form>
