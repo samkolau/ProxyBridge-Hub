@@ -1,4 +1,4 @@
-name: country gateway smoke test
+name: region gateway smoke test
 
 on:
   push:

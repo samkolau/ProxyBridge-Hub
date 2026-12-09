@@ -18,6 +18,6 @@
     ProxyPass        / http://127.0.0.1:50100/
     ProxyPassReverse / http://127.0.0.1:50100/
 
-    ErrorLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-error.log
-    CustomLog ${APACHE_LOG_DIR}/multicountry-proxy-admin-access.log combined
+    ErrorLog ${APACHE_LOG_DIR}/multiregion-proxy-admin-error.log
+    CustomLog ${APACHE_LOG_DIR}/multiregion-proxy-admin-access.log combined
 </VirtualHost>
