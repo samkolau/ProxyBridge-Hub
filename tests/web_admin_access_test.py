@@ -135,6 +135,18 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertLess(nav.index('data-nav="nodes"'), nav.index('data-nav="active-nodes"'))
         self.assertIn('["add-nodes","nodes","active-nodes","failed-nodes"]', self.source)
 
+    def test_region_overview_hides_obsolete_current_selected_node_column(self):
+        table_start = self.source.index("<th>地区代码</th>")
+        table_end = self.source.index("</table>", table_start)
+        table = self.source[table_start:table_end]
+        self.assertNotIn("<th>当前选择节点</th>", table)
+        self.assertNotIn("item.selected_node_id", table)
+        self.assertIn('<td colspan="6"', table)
+
+        region_query = self.source.split("region_rows = conn.execute", 1)[1].split('""").fetchall()', 1)[0]
+        self.assertNotIn("region_selections", region_query)
+        self.assertNotIn("selected_node_id", region_query)
+
     def test_sidebar_links_target_existing_dashboard_sections(self):
         self.assertIn('href="/?view=regions"', self.source)
         self.assertIn('href="/?view=nodes"', self.source)
