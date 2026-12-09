@@ -440,6 +440,7 @@ def inject_admin_shell(response):
             <details class="pbh-nav-group pbh-nav-nested" id="pbh-node-group">
               <summary><span class="pbh-nav-icon"></span>节点管理<span class="pbh-nav-chevron">›</span></summary>
               <div class="pbh-subnav">
+                <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点概览</a>
                 <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
                 <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
               </div>
