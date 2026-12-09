@@ -76,7 +76,7 @@ def certificate_matches(cert, key, host, is_ip):
             return False
         flag = "-checkip" if is_ip else "-checkhost"
         match = run(["openssl", "x509", "-in", str(cert), "-noout", flag, host], check=False)
-        if match.returncode:
+        if match.returncode or "does match certificate" not in match.stdout.lower():
             return False
         cert_pub = run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"]).stdout
         key_pub = run(["openssl", "pkey", "-passin", "pass:", "-in", str(key), "-pubout"]).stdout
