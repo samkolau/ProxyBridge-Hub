@@ -33,6 +33,7 @@ import pycountry
 from babel import Locale
 
 from pathlib import Path
+from markupsafe import escape as html_escape
 
 from flask import (
     Flask,
