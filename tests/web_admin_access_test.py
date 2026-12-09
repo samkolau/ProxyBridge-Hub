@@ -62,7 +62,7 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertNotIn("def set_proxy_access_mode():", self.source)
         self.assertNotIn(">设为当前</button>", self.source)
         self.assertIn('id="proxy-public-address"', self.source)
-        self.assertIn('url_for("set_proxy_public_host")', self.source)
+        self.assertIn("url_for('set_proxy_public_host')", self.source)
 
     def test_region_node_detection_and_delete_have_separate_columns(self):
         region_html = self.source.split('REGION_HTML =', 1)[1]
