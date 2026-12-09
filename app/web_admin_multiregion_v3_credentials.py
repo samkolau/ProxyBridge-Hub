@@ -437,9 +437,13 @@ def inject_admin_shell(response):
           <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></span>代理管理<span class="pbh-nav-chevron">›</span></summary>
           <div class="pbh-subnav">
             <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
-            <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点管理</a>
-            <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">　有效节点</a>
-            <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">　检测失败节点</a>
+            <details class="pbh-nav-group pbh-nav-nested" id="pbh-node-group">
+              <summary><span class="pbh-nav-icon"></span>节点管理<span class="pbh-nav-chevron">›</span></summary>
+              <div class="pbh-subnav">
+                <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
+                <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
+              </div>
+            </details>
             <a class="pbh-nav-link" data-nav="regions" href="/?view=regions">地区与上游</a>
           </div>
         </details>
@@ -3797,8 +3801,11 @@ DASHBOARD_HTML = """
     }
     if (box.innerHTML && !box.innerHTML.includes('暂时无法读取')) box.dataset.hasData = '1';
   }
-  refreshMonitor();
-  window.setInterval(refreshMonitor, 3000);
+  const monitorView = new URLSearchParams(window.location.search).get('view') === 'monitor';
+  if (monitorView) {
+    refreshMonitor();
+    window.setInterval(refreshMonitor, 3000);
+  }
 })();
 </script>
 </body>
