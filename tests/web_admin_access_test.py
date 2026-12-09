@@ -79,5 +79,26 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn("正被 {profile_refs} 个上游方案使用", self.source)
         self.assertIn("已从 nodes.db 永久删除。", self.source)
 
+    def test_authenticated_pages_use_shared_grouped_sidebar_shell(self):
+        self.assertIn("@app.after_request", self.source)
+        self.assertIn("def inject_admin_shell(response):", self.source)
+        self.assertIn('not session.get("admin_authenticated")', self.source)
+        self.assertIn('data-nav="dashboard"', self.source)
+        self.assertIn('data-nav="regions"', self.source)
+        self.assertIn('data-nav="nodes"', self.source)
+        self.assertIn('data-nav="monitor"', self.source)
+        self.assertIn('data-nav="settings"', self.source)
+        self.assertIn("credential_result", self.source)
+        self.assertIn("@media (max-width: 980px)", self.source)
+        self.assertIn("pbh-menu-toggle", self.source)
+
+    def test_sidebar_links_target_existing_dashboard_sections(self):
+        self.assertIn('href="/#region-management"', self.source)
+        self.assertIn('href="/#node-management"', self.source)
+        self.assertIn('href="/#gateway-monitor"', self.source)
+        self.assertIn('href="/#proxy-public-address"', self.source)
+        self.assertIn('id="region-management"', self.source)
+        self.assertIn('id="node-management"', self.source)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
