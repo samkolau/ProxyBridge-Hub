@@ -3923,7 +3923,9 @@ COUNTRY_HTML = """
 # ============================================================
 def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count: int, rejected: list[str]) -> None:
     """Run import/detection asynchronously and stream every CLI line to the live log."""
-    pid_path = DATA_DIR / "jobs" / "node-check.pid"
+    job_dir = DATA_DIR / "jobs"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    pid_path = job_dir / "node-check.pid"
     log_path = node_check_history_path()
     command = [
         sys.executable, str(MAIN_SCRIPT),
@@ -4062,7 +4064,9 @@ def add_nodes_page():
         flash("没有找到支持的节点链接。SOCKS5 分享链接不支持导入。", "error")
         return redirect(url_for("add_nodes_page"))
 
-    pid_path = DATA_DIR / "jobs" / "node-check.pid"
+    job_dir = DATA_DIR / "jobs"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    pid_path = job_dir / "node-check.pid"
     if pid_path.exists():
         try:
             old_pid = int(pid_path.read_text(encoding="ascii").strip())
