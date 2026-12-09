@@ -2409,6 +2409,25 @@ def gateway_db_validate_region(args):
     try:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "upstream_profiles" in tables:
+            profile_total = conn.execute("""
+                SELECT COUNT(*) FROM upstream_profiles p
+                JOIN region_groups g ON g.id=p.group_id
+                WHERE UPPER(g.region_code)=?
+            """, (code,)).fetchone()[0]
+            if not profile_total:
+                raise RuntimeError(
+                    f"{code} 尚未添加上游线路。请先在地区详情页“上游线路管理”中添加上游，"
+                    "并选择检测成功且出口地区匹配的节点。"
+                )
+            enabled_total = conn.execute("""
+                SELECT COUNT(*) FROM upstream_profiles p
+                JOIN region_groups g ON g.id=p.group_id
+                WHERE UPPER(g.region_code)=? AND p.enabled=1
+            """, (code,)).fetchone()[0]
+            if not enabled_total:
+                raise RuntimeError(
+                    f"{code} 已有上游线路，但没有启用的上游。请先添加或启用至少一条上游线路。"
+                )
             count = conn.execute("""
                 SELECT COUNT(*) FROM upstream_profiles p
                 JOIN region_groups g ON g.id=p.group_id
@@ -2421,15 +2440,10 @@ def gateway_db_validate_region(args):
                   AND n.group_id=g.id
             """, (code,)).fetchone()[0]
             if not count:
-                selected = conn.execute("""
-                    SELECT COUNT(*) FROM region_selections s
-                    JOIN region_groups g ON g.id=s.group_id
-                    JOIN nodes n ON n.id=s.node_id
-                    WHERE UPPER(g.region_code)=?
-                """, (code,)).fetchone()[0]
-                if not selected:
-                    raise RuntimeError(f"{code} 尚未选择可用出口节点。")
-                raise RuntimeError(f"{code} 没有检测成功且出口地区匹配的启用上游方案，请先在地区详情页添加或修复上游。")
+                raise RuntimeError(
+                    f"{code} 没有检测成功且出口地区匹配的启用上游方案。"
+                    "请先到“添加节点”页面重新检测节点，再回到地区详情页修复上游绑定。"
+                )
         else:
             selected = conn.execute("""
                 SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.region_code), UPPER(g.region_code)

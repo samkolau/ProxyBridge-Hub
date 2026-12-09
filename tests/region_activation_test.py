@@ -134,6 +134,43 @@ class RegionActivationTests(unittest.TestCase):
                 MODULE.activate_region("AA")
             migrate.assert_not_called()
 
+    def test_missing_upstream_profile_has_actionable_error_before_migration(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("""
+                CREATE TABLE upstream_profiles(
+                    id INTEGER PRIMARY KEY,
+                    profile_key TEXT,
+                    group_id INTEGER,
+                    name TEXT,
+                    node_id INTEGER,
+                    enabled INTEGER
+                )
+            """)
+        with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
+            with self.assertRaisesRegex(RuntimeError, "尚未添加上游线路"):
+                MODULE.activate_region("AA")
+            migrate.assert_not_called()
+
+    def test_disabled_upstream_profiles_are_reported_before_migration(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("""
+                CREATE TABLE upstream_profiles(
+                    id INTEGER PRIMARY KEY,
+                    profile_key TEXT,
+                    group_id INTEGER,
+                    name TEXT,
+                    node_id INTEGER,
+                    enabled INTEGER
+                )
+            """)
+            conn.execute(
+                "INSERT INTO upstream_profiles VALUES(1, 'up-1', 1, '上游1', 7, 0)"
+            )
+        with patch.object(MODULE, "migrate_legacy_gateway") as migrate:
+            with self.assertRaisesRegex(RuntimeError, "没有启用的上游"):
+                MODULE.activate_region("AA")
+            migrate.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

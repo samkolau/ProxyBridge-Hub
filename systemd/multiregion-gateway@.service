@@ -1,6 +1,7 @@
 [Unit]
 Description=Multi-region proxy gateway for %i
 Wants=network-online.target
+Requires=multiregion-singbox.service
 After=network-online.target multiregion-singbox.service
 PartOf=multiregion-gateway.target
 
