@@ -109,6 +109,15 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn('管理员密码已修改，请使用新密码重新登录。', self.source)
 
 
+
+    def test_public_proxy_host_falls_back_to_cached_server_ip_detection(self):
+        self.assertIn('def _detect_public_ip():', self.source)
+        self.assertIn('urllib.request.urlopen(request_obj, timeout=2)', self.source)
+        self.assertIn('ipaddress.ip_address(candidate)', self.source)
+        self.assertIn('_PUBLIC_IP_CACHE["expires"]', self.source)
+        self.assertIn('return value or _detect_public_ip()', self.source)
+        self.assertIn('无法自动检测服务器公网 IP', self.source)
+
     def test_dashboard_sections_are_split_into_independent_views(self):
         self.assertIn('dashboard: ["使用流程（请按顺序操作）", "代理入口概况"]', self.source)
         self.assertIn('monitor: ["实时连接监控"]', self.source)
