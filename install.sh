@@ -164,7 +164,7 @@ if [[ "$INITIAL_MODE" == "public" && ! -e "$MODE_FILE" ]]; then
   echo "警告：SOCKS5/HTTP 用户名密码认证不加密代理流量或认证信息。公网链路可能被监听。" >&2
   PUBLIC_CONFIRM=""
   read -r -p "确认初始启用公网监听？请输入 YES：" PUBLIC_CONFIRM || true
-  if [[ "$PUBLIC_CONFIRM" != "YES" ]]; then
+  if [[ "${PUBLIC_CONFIRM^^}" != "YES" ]]; then
     echo "未确认公网模式，安装已取消。" >&2
     exit 1
   fi
