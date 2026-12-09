@@ -18,8 +18,8 @@ def initialize_nodes_db(path: Path):
             server_port INTEGER NOT NULL,
             outbound_json TEXT NOT NULL,
             exit_ip TEXT,
-            country_code TEXT,
-            country_name TEXT,
+            region_code TEXT,
+            region_name TEXT,
             status TEXT NOT NULL DEFAULT 'pending',
             enabled INTEGER NOT NULL DEFAULT 1,
             group_id INTEGER,
@@ -33,20 +33,20 @@ def initialize_nodes_db(path: Path):
             conn.execute('ALTER TABLE nodes ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1')
         if 'group_id' not in cols:
             conn.execute('ALTER TABLE nodes ADD COLUMN group_id INTEGER')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_nodes_country ON nodes(country_code)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_nodes_region ON nodes(region_code)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_nodes_group ON nodes(group_id)')
-        conn.execute('''CREATE TABLE IF NOT EXISTS country_groups (
+        conn.execute('''CREATE TABLE IF NOT EXISTS region_groups (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
-            country_code TEXT NOT NULL UNIQUE,
+            region_code TEXT NOT NULL UNIQUE,
             created_at TEXT NOT NULL
         )''')
-        conn.execute('''CREATE TABLE IF NOT EXISTS country_selections (
+        conn.execute('''CREATE TABLE IF NOT EXISTS region_selections (
             group_id INTEGER PRIMARY KEY,
             node_id INTEGER NOT NULL,
             selected_at TEXT NOT NULL,
-            FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE,
+            FOREIGN KEY(group_id) REFERENCES region_groups(id) ON DELETE CASCADE,
             FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )''')
         conn.execute('''CREATE TABLE IF NOT EXISTS upstream_profiles (
@@ -59,14 +59,14 @@ def initialize_nodes_db(path: Path):
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(group_id, name),
-            FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE,
+            FOREIGN KEY(group_id) REFERENCES region_groups(id) ON DELETE CASCADE,
             FOREIGN KEY(node_id) REFERENCES nodes(id) ON DELETE CASCADE
         )''')
         conn.execute('''INSERT OR IGNORE INTO upstream_profiles
             (profile_key, group_id, name, node_id, enabled, created_at, updated_at)
             SELECT 'default-' || cs.group_id, cs.group_id, '上游1', cs.node_id, 1,
                    cs.selected_at, cs.selected_at
-            FROM country_selections cs
+            FROM region_selections cs
         ''')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_upstream_profiles_group ON upstream_profiles(group_id, enabled)')
         conn.execute('''CREATE TABLE IF NOT EXISTS proxy_endpoints (
@@ -80,7 +80,7 @@ def initialize_nodes_db(path: Path):
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(group_id, protocol),
-            FOREIGN KEY(group_id) REFERENCES country_groups(id) ON DELETE CASCADE
+            FOREIGN KEY(group_id) REFERENCES region_groups(id) ON DELETE CASCADE
         )''')
         endpoint_cols = {r[1] for r in conn.execute('PRAGMA table_info(proxy_endpoints)')}
         for column, definition in (
@@ -102,5 +102,5 @@ def initialize_nodes_db(path: Path):
 
 
 def initialize_account_db(path: Path):
-    from account_gateway_multicountry import init_db
+    from account_gateway_multiregion import init_db
     init_db(Path(path))

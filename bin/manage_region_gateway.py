@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-owned controller for one isolated country gateway instance."""
+"""Root-owned controller for one isolated region gateway instance."""
 from __future__ import annotations
 
 import argparse
@@ -16,28 +16,28 @@ import sys
 import tempfile
 import time
 
-PREFIX = Path("/opt/multicountry-proxy")
+PREFIX = Path("/opt/multiregion-proxy")
 DB_PATH = PREFIX / "data" / "nodes.db"
 CONFIG_DIR = PREFIX / "config"
 AGGREGATE_CONFIG = CONFIG_DIR / "gateway-endpoints.json"
-GATEWAY_DIR = Path("/var/lib/multicountry-proxy/gateways")
-MODE_FILE = Path("/var/lib/multicountry-proxy/access-mode.json")
-SERVICE_PREFIX = "multicountry-gateway@"
+GATEWAY_DIR = Path("/var/lib/multiregion-proxy/gateways")
+MODE_FILE = Path("/var/lib/multiregion-proxy/access-mode.json")
+SERVICE_PREFIX = "multiregion-gateway@"
 INTERNAL_HOST = "172.17.0.1"
 PUBLIC_HOST = "0.0.0.0"
 APP_PYTHON = PREFIX / "venv" / "bin" / "python"
-APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multicountry.py"
+APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multiregion.py"
 DATA_DIR = PREFIX / "data"
 SECRETS_DIR = PREFIX / "secrets"
 REPORT_FILE = CONFIG_DIR / "entrypoints-report.json"
-SINGBOX_CONFIG = CONFIG_DIR / "sing-box-country-entrypoints.json"
+SINGBOX_CONFIG = CONFIG_DIR / "sing-box-region-entrypoints.json"
 CREDENTIALS_FILE = SECRETS_DIR / "singbox-internal-credentials.txt"
 
 
-def normalize_country(value: str) -> str:
+def normalize_region(value: str) -> str:
     code = str(value).upper()
     if len(code) != 2 or not code.isascii() or not code.isalpha():
-        raise ValueError("国家代码必须是两个英文字母")
+        raise ValueError("地区代码必须是两个英文字母")
     return code
 
 
@@ -57,7 +57,7 @@ def validate_endpoint_conflicts(rows: list[dict], listen_host: str | None = None
     """Validate TCP collisions across both independent listener ranges."""
     active = []
     for row in rows:
-        code = normalize_country(row.get("country_code", ""))
+        code = normalize_region(row.get("region_code", ""))
         protocol = row.get("protocol")
         if protocol not in ("socks5", "http"):
             raise ValueError(f"{code} 的入口协议无效")
@@ -77,11 +77,11 @@ def validate_endpoint_conflicts(rows: list[dict], listen_host: str | None = None
                 if port == other["port"] and hosts_overlap(host, other["host"]):
                     raise ValueError(
                         f"端口冲突：{code}/{protocol}/{mode} 与 "
-                        f"{other['country']}/{other['protocol']}/{other['mode']} "
+                        f"{other['region']}/{other['protocol']}/{other['mode']} "
                         f"都占用 {host}:{port}"
                     )
             active.append({
-                "country": code, "protocol": protocol,
+                "region": code, "protocol": protocol,
                 "mode": mode, "port": port, "host": host,
             })
 
@@ -100,7 +100,7 @@ def read_app_json(path: Path, *, missing_ok: bool = False):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise RuntimeError(f"应用配置不是普通文件，拒绝读取：{path}")
-        if info.st_uid != pwd.getpwnam("multicountry").pw_uid:
+        if info.st_uid != pwd.getpwnam("multiregion").pw_uid:
             raise RuntimeError(f"应用配置所有者异常，拒绝读取：{path}")
         if info.st_size > 16 * 1024 * 1024:
             raise RuntimeError(f"应用配置文件过大，拒绝读取：{path}")
@@ -137,19 +137,19 @@ def load_endpoint_rows() -> list[dict]:
 
 
 def validate_gateway_directory() -> None:
-    group_id = grp.getgrnam("multicountry").gr_gid
+    group_id = grp.getgrnam("multiregion").gr_gid
     for directory in (GATEWAY_DIR.parent, GATEWAY_DIR):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode):
-            raise RuntimeError(f"国家网关配置路径不是普通目录：{directory}")
+            raise RuntimeError(f"地区网关配置路径不是普通目录：{directory}")
         if info.st_uid != 0 or info.st_gid != group_id or stat.S_IMODE(info.st_mode) != 0o750:
-            raise RuntimeError(f"国家网关配置目录权限异常，要求 root:multicountry 0750：{directory}")
+            raise RuntimeError(f"地区网关配置目录权限异常，要求 root:multiregion 0750：{directory}")
 
 
 def atomic_json(path: Path, value: dict) -> None:
     validate_gateway_directory()
     if path.parent != GATEWAY_DIR:
-        raise RuntimeError("拒绝写入国家网关配置目录以外的路径")
+        raise RuntimeError("拒绝写入地区网关配置目录以外的路径")
     fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -158,7 +158,7 @@ def atomic_json(path: Path, value: dict) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temp_name, 0o640)
-        os.chown(temp_name, -1, grp.getgrnam("multicountry").gr_gid)
+        os.chown(temp_name, -1, grp.getgrnam("multiregion").gr_gid)
         os.replace(temp_name, path)
     finally:
         try:
@@ -179,15 +179,15 @@ def run_as_app(*args: str, timeout: int = 180) -> subprocess.CompletedProcess:
     """Run the project CLI with the unprivileged application account."""
     env = {
         **os.environ,
-        "MULTICOUNTRY_DATA_DIR": str(DATA_DIR),
-        "MULTICOUNTRY_CONFIG_DIR": str(CONFIG_DIR),
-        "MULTICOUNTRY_SECRETS_DIR": str(SECRETS_DIR),
+        "MULTIREGION_DATA_DIR": str(DATA_DIR),
+        "MULTIREGION_CONFIG_DIR": str(CONFIG_DIR),
+        "MULTIREGION_SECRETS_DIR": str(SECRETS_DIR),
         "PYTHONIOENCODING": "utf-8",
     }
     return subprocess.run(
-        ["/usr/sbin/runuser", "-u", "multicountry", "--",
+        ["/usr/sbin/runuser", "-u", "multiregion", "--",
          "/usr/bin/env", *[f"{key}={value}" for key, value in env.items()
-                          if key.startswith("MULTICOUNTRY_") or key == "PYTHONIOENCODING"],
+                          if key.startswith("MULTIREGION_") or key == "PYTHONIOENCODING"],
          str(APP_PYTHON), str(APP_SCRIPT), "--db", str(DB_PATH), *map(str, args)],
         text=True, capture_output=True, timeout=timeout, check=False,
     )
@@ -202,7 +202,7 @@ def checked_app(*args: str, timeout: int = 180) -> str:
 
 
 def generate_global_config() -> None:
-    """Regenerate sing-box and country gateway config from the live DB."""
+    """Regenerate sing-box and region gateway config from the live DB."""
     mode = load_mode()
     listen_host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
     output = checked_app(
@@ -216,7 +216,7 @@ def generate_global_config() -> None:
         "--listen", listen_host,
     )
     check = subprocess.run(
-        ["/usr/sbin/runuser", "-u", "multicountry", "--",
+        ["/usr/sbin/runuser", "-u", "multiregion", "--",
          str(PREFIX / "bin" / "sing-box"), "check", "-c", str(SINGBOX_CONFIG)],
         text=True, capture_output=True, timeout=30, check=False,
     )
@@ -227,7 +227,7 @@ def generate_global_config() -> None:
 
 def migrate_legacy_gateway() -> None:
     """One-time, explicitly authorized migration from the old shared gateway."""
-    service = "multicountry-account-gateway.service"
+    service = "multiregion-account-gateway.service"
     active = run_systemctl("is-active", "--quiet", service).returncode == 0
     enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
     if active:
@@ -240,13 +240,13 @@ def migrate_legacy_gateway() -> None:
             raise RuntimeError((result.stderr or result.stdout or "旧版账号网关取消开机启动失败").strip())
     if run_systemctl("is-active", "--quiet", service).returncode == 0:
         raise RuntimeError("旧版账号网关停止后仍处于 active 状态")
-    print("旧版全国家账号网关已停止并禁用；后续由独立国家网关接管。")
+    print("旧版全地区账号网关已停止并禁用；后续由独立地区网关接管。")
 
 
-def activate_country(country: str) -> None:
-    """Provision and start one country if it has at least one valid upstream profile."""
-    code = normalize_country(country)
-    checked_app("gateway-db", "validate-country", code)
+def activate_region(region: str) -> None:
+    """Provision and start one region if it has at least one valid upstream profile."""
+    code = normalize_region(region)
+    checked_app("gateway-db", "validate-region", code)
 
     migrate_legacy_gateway()
     print(checked_app("endpoint", "init"))
@@ -261,32 +261,32 @@ def activate_country(country: str) -> None:
             initial_mode = "internal"
         if initial_mode not in ("internal", "public"):
             initial_mode = "internal"
-        checked_app("gateway-db", "activate-country", code, initial_mode)
+        checked_app("gateway-db", "activate-region", code, initial_mode)
 
     checked_app("gateway-db", "validate-ports", code)
     generate_global_config()
     singbox_active = run_systemctl(
-        "is-active", "--quiet", "multicountry-singbox.service"
+        "is-active", "--quiet", "multiregion-singbox.service"
     ).returncode == 0
     if singbox_active:
-        result = run_systemctl("restart", "multicountry-singbox.service")
+        result = run_systemctl("restart", "multiregion-singbox.service")
     else:
-        result = run_systemctl("enable", "multicountry-singbox.service")
+        result = run_systemctl("enable", "multiregion-singbox.service")
         if result.returncode:
             raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 开机启用失败").strip())
-        result = run_systemctl("start", "multicountry-singbox.service")
+        result = run_systemctl("start", "multiregion-singbox.service")
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 启动/重启失败").strip())
-    if run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
+    if run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode:
         raise RuntimeError("共享 sing-box 启动后未处于 active 状态")
     sync_all()
-    country_config = json.loads((GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8"))
-    verify_country_listeners(code, country_config.get("endpoints", []))
+    region_config = json.loads((GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8"))
+    verify_region_listeners(code, region_config.get("endpoints", []))
     print(f"{code} 已启动：多上游出口与内外双入口配置通过检查。")
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
-    # Skip only an unchanged binding already owned by this country's old gateway.
+    # Skip only an unchanged binding already owned by this region's old gateway.
     old_bindings = {
         (str(item.get("listen_host", "")), int(item.get("listen_port", 0)))
         for item in (previous or {}).get("endpoints", [])
@@ -307,17 +307,17 @@ def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
             sock.close()
 
 
-def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
+def verify_region_listeners(region: str, endpoints: list[dict]) -> None:
     """Wait for newly started gateway sockets before declaring activation failed."""
-    code = normalize_country(country)
+    code = normalize_region(region)
     service = f"{SERVICE_PREFIX}{code}.service"
     active = run_systemctl("is-active", "--quiet", service).returncode == 0
     if not endpoints:
         if active:
-            raise RuntimeError(f"{code} 没有启用入口，但国家网关仍处于 active 状态")
+            raise RuntimeError(f"{code} 没有启用入口，但地区网关仍处于 active 状态")
         return
     if not active:
-        raise RuntimeError(f"{code} 配置有启用入口，但国家网关未处于 active 状态")
+        raise RuntimeError(f"{code} 配置有启用入口，但地区网关未处于 active 状态")
 
     # systemctl start for Type=simple returns once the process is spawned,
     # not necessarily after its TCP listeners have finished binding.
@@ -344,10 +344,10 @@ def verify_country_listeners(country: str, endpoints: list[dict]) -> None:
             ) from last_error
 
 
-def restore_country_service_state(
-    country: str, was_active: bool, was_enabled: bool, previous_endpoints: list[dict]
+def restore_region_service_state(
+    region: str, was_active: bool, was_enabled: bool, previous_endpoints: list[dict]
 ) -> None:
-    code = normalize_country(country)
+    code = normalize_region(region)
     service = f"{SERVICE_PREFIX}{code}.service"
 
     def checked(*args: str, fallback: str) -> None:
@@ -378,16 +378,16 @@ def restore_country_service_state(
     if final_enabled != was_enabled:
         raise RuntimeError(f"{code} 网关 enabled 状态未恢复到变更前状态")
     if was_active and previous_endpoints:
-        verify_country_listeners(code, previous_endpoints)
+        verify_region_listeners(code, previous_endpoints)
 
 
 
 def apply_endpoint_transaction(
-    country: str, protocol: str, action: str, value: int | None = None,
+    region: str, protocol: str, action: str, value: int | None = None,
     access_mode: str = "internal",
 ) -> None:
-    """Transactionally update one internal or external listener for one country."""
-    code = normalize_country(country)
+    """Transactionally update one internal or external listener for one region."""
+    code = normalize_region(region)
     if protocol not in ("socks5", "http"):
         raise ValueError("协议只能是 socks5 或 http")
     if access_mode not in ("internal", "public"):
@@ -408,7 +408,7 @@ def apply_endpoint_transaction(
         snapshot = json.loads(snapshot_output.splitlines()[-1])
     except (ValueError, IndexError, TypeError) as exc:
         raise RuntimeError("应用程序未返回有效的数据库回滚快照") from exc
-    if snapshot.get("country") != code or snapshot.get("protocol") != protocol:
+    if snapshot.get("region") != code or snapshot.get("protocol") != protocol:
         raise RuntimeError("应用程序返回的数据库回滚快照与本次操作不匹配")
     try:
         aggregate = None
@@ -417,21 +417,21 @@ def apply_endpoint_transaction(
         if aggregate is not None:
             candidate_rows = load_endpoint_rows()
             validate_endpoint_conflicts(candidate_rows)
-            candidate_config = build_country_config(code, aggregate, candidate_rows, load_mode())
+            candidate_config = build_region_config(code, aggregate, candidate_rows, load_mode())
             path = GATEWAY_DIR / f"{code}.json"
             previous_config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
             probe_new_ports(candidate_config["endpoints"], previous_config if service_was_active else None)
     
     
-        sync_country(code)
+        sync_region(code)
         if aggregate is not None:
             path = GATEWAY_DIR / f"{code}.json"
             if not path.is_file():
-                raise RuntimeError(f"{code} 国家网关配置文件未生成")
+                raise RuntimeError(f"{code} 地区网关配置文件未生成")
             expected = (json.dumps(candidate_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             if path.read_bytes() != expected:
-                raise RuntimeError(f"{code} 国家网关配置与数据库变更不一致")
-            singbox_active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+                raise RuntimeError(f"{code} 地区网关配置与数据库变更不一致")
+            singbox_active = run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode == 0
             expected_active = bool(candidate_config["endpoints"]) and (service_was_active or singbox_active)
             expected_enabled = bool(candidate_config["endpoints"]) and (
                 service_was_enabled or (not service_was_active and singbox_active)
@@ -443,7 +443,7 @@ def apply_endpoint_transaction(
             if actual_enabled != expected_enabled:
                 raise RuntimeError(f"{code} 网关 enabled 状态与目标状态不一致")
             if singbox_active:
-                verify_country_listeners(code, candidate_config["endpoints"])
+                verify_region_listeners(code, candidate_config["endpoints"])
         print(f"{code} {access_mode} {protocol} 入口操作 {action} 已完成并通过配置/服务检查。")
     except Exception as apply_error:
         rollback_errors = []
@@ -463,45 +463,45 @@ def apply_endpoint_transaction(
         restored_config = None
         if database_restored:
             try:
-                sync_country(code)
+                sync_region(code)
             except Exception as exc:
-                rollback_errors.append(f"国家配置重新同步失败：{exc}")
+                rollback_errors.append(f"地区配置重新同步失败：{exc}")
             if aggregate is not None:
                 try:
                     restored_rows = load_endpoint_rows()
-                    restored_config = build_country_config(code, aggregate, restored_rows, load_mode())
+                    restored_config = build_region_config(code, aggregate, restored_rows, load_mode())
                     path = GATEWAY_DIR / f"{code}.json"
                     expected = (json.dumps(restored_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
                     if not path.is_file() or path.read_bytes() != expected:
-                        raise RuntimeError("恢复后的国家配置与数据库内容不一致")
+                        raise RuntimeError("恢复后的地区配置与数据库内容不一致")
                 except Exception as exc:
-                    rollback_errors.append(f"国家配置回滚核验失败：{exc}")
+                    rollback_errors.append(f"地区配置回滚核验失败：{exc}")
             try:
-                restore_country_service_state(
+                restore_region_service_state(
                     code, service_was_active, service_was_enabled,
                     (restored_config or {}).get("endpoints", []),
                 )
             except Exception as exc:
-                rollback_errors.append(f"国家网关服务回滚失败：{exc}")
+                rollback_errors.append(f"地区网关服务回滚失败：{exc}")
 
         if rollback_errors:
             raise RuntimeError(
                 f"入口应用失败：{apply_error}；回滚未能完全确认：" + "；".join(rollback_errors)
             ) from apply_error
         raise RuntimeError(
-            f"入口应用失败；数据库、国家配置和该国服务状态已恢复并复核：{apply_error}"
+            f"入口应用失败；数据库、地区配置和该国服务状态已恢复并复核：{apply_error}"
         ) from apply_error
 
 
-def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: str) -> dict:
-    code = normalize_country(country)
-    country_rows = [row for row in rows if str(row.get("country_code", "")).upper() == code]
+def build_region_config(region: str, aggregate: dict, rows: list[dict], mode: str) -> dict:
+    code = normalize_region(region)
+    region_rows = [row for row in rows if str(row.get("region_code", "")).upper() == code]
     upstream = aggregate.get("upstreams", {}).get(code)
     if not isinstance(upstream, dict):
-        return {"country_code": code, "endpoints": [], "upstreams": {}}
+        return {"region_code": code, "endpoints": [], "upstreams": {}}
 
     endpoints = []
-    for row in country_rows:
+    for row in region_rows:
         protocol = row.get("protocol")
         if protocol not in ("socks5", "http"):
             raise ValueError(f"{code} 存在不支持的入口协议：{protocol}")
@@ -511,7 +511,7 @@ def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: 
                 if not 1 <= port <= 65535:
                     raise ValueError(f"{code}/{protocol}/internal 启用入口端口无效")
                 endpoints.append({
-                    "country_code": code, "protocol": protocol,
+                    "region_code": code, "protocol": protocol,
                     "access_mode": "internal", "listen_host": INTERNAL_HOST,
                     "listen_port": port,
                 })
@@ -520,7 +520,7 @@ def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: 
                 if not 1 <= port <= 65535:
                     raise ValueError(f"{code}/{protocol}/external 启用入口端口无效")
                 endpoints.append({
-                    "country_code": code, "protocol": protocol,
+                    "region_code": code, "protocol": protocol,
                     "access_mode": "public", "listen_host": PUBLIC_HOST,
                     "listen_port": port,
                 })
@@ -529,34 +529,34 @@ def build_country_config(country: str, aggregate: dict, rows: list[dict], mode: 
             if not 1 <= port <= 65535:
                 raise ValueError(f"{code}/{protocol} 启用入口端口无效")
             endpoints.append({
-                "country_code": code, "protocol": protocol,
+                "region_code": code, "protocol": protocol,
                 "listen_host": PUBLIC_HOST if mode == "public" else INTERNAL_HOST,
                 "listen_port": port,
             })
     endpoints.sort(key=lambda item: (item["listen_port"], item["protocol"], item.get("access_mode", "")))
-    return {"country_code": code, "endpoints": endpoints, "upstreams": {code: upstream}}
+    return {"region_code": code, "endpoints": endpoints, "upstreams": {code: upstream}}
 
 
-def sync_country(country: str) -> None:
-    code = normalize_country(country)
+def sync_region(region: str) -> None:
+    code = normalize_region(region)
     legacy_active = run_systemctl(
-        "is-active", "--quiet", "multicountry-account-gateway.service"
+        "is-active", "--quiet", "multiregion-account-gateway.service"
     ).returncode == 0
     if legacy_active:
         raise RuntimeError(
-            "检测到旧版全国家网关 multicountry-account-gateway.service 仍在运行。"
-            "请先安排停机窗口执行旧版服务迁移，再同步国家网关配置。"
+            "检测到旧版全地区网关 multiregion-account-gateway.service 仍在运行。"
+            "请先安排停机窗口执行旧版服务迁移，再同步地区网关配置。"
         )
     aggregate = read_app_json(AGGREGATE_CONFIG, missing_ok=True)
     if aggregate is None:
-        print(f"{code} 尚未生成全国家代理配置；仅保存入口数据库，不启动网关。")
+        print(f"{code} 尚未生成全地区代理配置；仅保存入口数据库，不启动网关。")
         return
 
     rows = load_endpoint_rows()
     mode = load_mode()
     host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
     validate_endpoint_conflicts(rows)
-    updated = build_country_config(code, aggregate, rows, mode)
+    updated = build_region_config(code, aggregate, rows, mode)
 
     path = GATEWAY_DIR / f"{code}.json"
     previous_bytes = path.read_bytes() if path.exists() else None
@@ -568,7 +568,7 @@ def sync_country(country: str) -> None:
     was_active = run_systemctl("is-active", "--quiet", service).returncode == 0
     was_enabled = run_systemctl("is-enabled", "--quiet", service).returncode == 0
     singbox_active = run_systemctl(
-        "is-active", "--quiet", "multicountry-singbox.service"
+        "is-active", "--quiet", "multiregion-singbox.service"
     ).returncode == 0
 
     def checked(*args: str, fallback: str) -> None:
@@ -589,9 +589,9 @@ def sync_country(country: str) -> None:
             if not was_enabled:
                 checked("enable", service, fallback=f"{code} 网关启用失败")
             checked("start", service, fallback=f"{code} 网关启动失败")
-            verify_country_listeners(code, endpoints)
+            verify_region_listeners(code, endpoints)
         elif was_active:
-            verify_country_listeners(code, endpoints)
+            verify_region_listeners(code, endpoints)
         print(f"{code} 配置没有变化；该国网关状态检查通过。")
         return
 
@@ -609,7 +609,7 @@ def sync_country(country: str) -> None:
             return
 
         if not was_active and not singbox_active:
-            print(f"{code} 配置已更新；共享 sing-box 尚未运行，国家网关保持停止状态。")
+            print(f"{code} 配置已更新；共享 sing-box 尚未运行，地区网关保持停止状态。")
             return
 
         if was_active:
@@ -618,21 +618,21 @@ def sync_country(country: str) -> None:
             if not was_enabled:
                 checked("enable", service, fallback=f"{code} 网关启用失败")
             checked("start", service, fallback=f"{code} 网关启动失败")
-        verify_country_listeners(code, endpoints)
-        print(f"{code} 国家网关已按新入口配置更新，监听检查通过。")
+        verify_region_listeners(code, endpoints)
+        print(f"{code} 地区网关已按新入口配置更新，监听检查通过。")
     except Exception as apply_error:
         rollback_errors = []
         try:
             if previous_bytes is None:
                 path.unlink(missing_ok=True)
                 if path.exists():
-                    raise RuntimeError("新建的国家配置文件未能删除")
+                    raise RuntimeError("新建的地区配置文件未能删除")
             else:
                 atomic_json(path, previous)
                 if path.read_bytes() != previous_bytes:
-                    raise RuntimeError("恢复后的国家配置文件内容校验不一致")
+                    raise RuntimeError("恢复后的地区配置文件内容校验不一致")
         except Exception as exc:
-            rollback_errors.append(f"国家配置回滚失败：{exc}")
+            rollback_errors.append(f"地区配置回滚失败：{exc}")
 
         try:
             currently_active = run_systemctl(
@@ -647,7 +647,7 @@ def sync_country(country: str) -> None:
                 else:
                     checked("start", service, fallback=f"{code} 旧配置网关恢复启动失败")
                 if previous_endpoints:
-                    verify_country_listeners(code, previous_endpoints)
+                    verify_region_listeners(code, previous_endpoints)
             else:
                 if currently_active:
                     checked("stop", service, fallback=f"{code} 回滚时停止新网关失败")
@@ -666,7 +666,7 @@ def sync_country(country: str) -> None:
             if final_enabled != was_enabled:
                 raise RuntimeError("网关 enabled 状态与变更前不一致")
         except Exception as exc:
-            rollback_errors.append(f"国家网关服务回滚失败：{exc}")
+            rollback_errors.append(f"地区网关服务回滚失败：{exc}")
 
         if rollback_errors:
             raise RuntimeError(
@@ -674,42 +674,42 @@ def sync_country(country: str) -> None:
                 + "；".join(rollback_errors)
             ) from apply_error
         raise RuntimeError(
-            f"{code} 网关应用失败；国家配置和服务状态已恢复：{apply_error}"
+            f"{code} 网关应用失败；地区配置和服务状态已恢复：{apply_error}"
         ) from apply_error
 
 
 def sync_all() -> None:
     codes = sorted({
-        str(row.get("country_code", "")).upper()
+        str(row.get("region_code", "")).upper()
         for row in load_endpoint_rows()
-        if row.get("country_code")
+        if row.get("region_code")
     })
     errors = []
     for code in codes:
         try:
-            sync_country(code)
+            sync_region(code)
         except Exception as exc:
             errors.append(f"{code}: {exc}")
     if errors:
         raise RuntimeError("；".join(errors))
-    print(f"已同步全部 {len(codes)} 个国家的独立网关配置。")
+    print(f"已同步全部 {len(codes)} 个地区的独立网关配置。")
 
 
 def refresh_all() -> None:
     generate_global_config()
     legacy_active = run_systemctl(
-        "is-active", "--quiet", "multicountry-account-gateway.service"
+        "is-active", "--quiet", "multiregion-account-gateway.service"
     ).returncode == 0
     if legacy_active:
-        print("全局配置已自动更新；旧版统一网关仍在运行，未擅自中断它。点击国家详情页“一键启动”时才执行迁移。")
+        print("全局配置已自动更新；旧版统一网关仍在运行，未擅自中断它。点击地区详情页“一键启动”时才执行迁移。")
         return
-    active = run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode == 0
+    active = run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode == 0
     if active:
-        result = run_systemctl("restart", "multicountry-singbox.service")
-        if result.returncode or run_systemctl("is-active", "--quiet", "multicountry-singbox.service").returncode:
+        result = run_systemctl("restart", "multiregion-singbox.service")
+        if result.returncode or run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode:
             raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
         sync_all()
-        print("全局配置已自动刷新；共享 sing-box 已重载，各国家网关已核验。")
+        print("全局配置已自动刷新；共享 sing-box 已重载，各地区网关已核验。")
         return
     sync_all()
     print("共享 sing-box 当前未运行；全局配置已自动更新，未擅自启动代理服务。")
@@ -722,21 +722,21 @@ def main() -> int:
     try:
         validate_gateway_directory()
     except Exception as exc:
-        print(f"国家网关配置目录安全检查失败：{exc}", file=sys.stderr)
+        print(f"地区网关配置目录安全检查失败：{exc}", file=sys.stderr)
         return 1
-    parser = argparse.ArgumentParser(description="Manage isolated country gateway instances")
+    parser = argparse.ArgumentParser(description="Manage isolated region gateway instances")
     sub = parser.add_subparsers(dest="command", required=True)
-    sync = sub.add_parser("sync-country")
-    sync.add_argument("country")
-    activate = sub.add_parser("activate-country")
-    activate.add_argument("country")
+    sync = sub.add_parser("sync-region")
+    sync.add_argument("region")
+    activate = sub.add_parser("activate-region")
+    activate.add_argument("region")
     endpoint_set = sub.add_parser("endpoint-set")
-    endpoint_set.add_argument("country")
+    endpoint_set.add_argument("region")
     endpoint_set.add_argument("protocol", choices=("socks5", "http"))
     endpoint_set.add_argument("mode", choices=("internal", "public"))
     endpoint_set.add_argument("port", type=int)
     endpoint_state = sub.add_parser("endpoint-state")
-    endpoint_state.add_argument("country")
+    endpoint_state.add_argument("region")
     endpoint_state.add_argument("protocol", choices=("socks5", "http"))
     endpoint_state.add_argument("mode", choices=("internal", "public"))
     endpoint_state.add_argument("action", choices=("enable", "disable"))
@@ -744,21 +744,21 @@ def main() -> int:
     sub.add_parser("refresh-all")
     args = parser.parse_args()
     try:
-        if args.command == "sync-country":
-            sync_country(args.country)
-        elif args.command == "activate-country":
-            activate_country(args.country)
+        if args.command == "sync-region":
+            sync_region(args.region)
+        elif args.command == "activate-region":
+            activate_region(args.region)
         elif args.command == "endpoint-set":
-            apply_endpoint_transaction(args.country, args.protocol, "set", args.port, args.mode)
+            apply_endpoint_transaction(args.region, args.protocol, "set", args.port, args.mode)
         elif args.command == "endpoint-state":
-            apply_endpoint_transaction(args.country, args.protocol, args.action, access_mode=args.mode)
+            apply_endpoint_transaction(args.region, args.protocol, args.action, access_mode=args.mode)
         elif args.command == "sync-all":
             sync_all()
         elif args.command == "refresh-all":
             refresh_all()
         return 0
     except Exception as exc:
-        print(f"国家网关更新失败：{exc}", file=sys.stderr)
+        print(f"地区网关更新失败：{exc}", file=sys.stderr)
         return 1
 
 

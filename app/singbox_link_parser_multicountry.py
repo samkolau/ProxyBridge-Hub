@@ -3,7 +3,7 @@
 """
 sing-box 节点管理器（本地 Windows 版）
 保留原有 VLESS / VMess / Hysteria2 解析，并增加 Trojan / Shadowsocks、
-SQLite 去重、单节点出口 IP 检测和 GeoLite2 国家识别。
+SQLite 去重、单节点出口 IP 检测和 GeoLite2 地区识别。
 
 依赖：
     pip install maxminddb
@@ -44,8 +44,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("MULTICOUNTRY_DATA_DIR", SCRIPT_DIR.parent / "data")).resolve()
-CONFIG_DIR = Path(os.environ.get("MULTICOUNTRY_CONFIG_DIR", SCRIPT_DIR.parent / "config")).resolve()
+DATA_DIR = Path(os.environ.get("MULTIREGION_DATA_DIR", SCRIPT_DIR.parent / "data")).resolve()
+CONFIG_DIR = Path(os.environ.get("MULTIREGION_CONFIG_DIR", SCRIPT_DIR.parent / "config")).resolve()
 DEFAULT_INPUT = DATA_DIR / "nodes.txt"
 DEFAULT_DB = DATA_DIR / "nodes.db"
 DEFAULT_GEOIP = DATA_DIR / "GeoLite2-Country.mmdb"
@@ -363,8 +363,8 @@ def connect_db(path):
             server_port INTEGER NOT NULL,
             outbound_json TEXT NOT NULL,
             exit_ip TEXT,
-            country_code TEXT,
-            country_name TEXT,
+            region_code TEXT,
+            region_name TEXT,
             status TEXT NOT NULL DEFAULT 'pending',
             checked_at TEXT,
             last_success_at TEXT,
@@ -372,7 +372,7 @@ def connect_db(path):
             last_seen_at TEXT NOT NULL
         )
     """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_country ON nodes(country_code)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_region ON nodes(region_code)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status)")
     conn.commit()
     return conn
@@ -403,7 +403,7 @@ def import_nodes(args):
     for name, outbound in parsed:
         fp = fingerprint(outbound)
         row = conn.execute(
-            "SELECT id, status, exit_ip, country_code FROM nodes WHERE fingerprint=?",
+            "SELECT id, status, exit_ip, region_code FROM nodes WHERE fingerprint=?",
             (fp,),
         ).fetchone()
         if row:
@@ -417,7 +417,7 @@ def import_nodes(args):
             if (
                 row["status"] != "active"
                 or not row["exit_ip"]
-                or not row["country_code"]
+                or not row["region_code"]
             ):
                 recheck_existing.append(row["id"])
             continue
@@ -487,11 +487,11 @@ def load_geoip(path):
         raise RuntimeError(f"GeoIP 数据库无法打开：{exc}") from exc
 
 
-def geoip_country(reader, ip_text):
+def geoip_region(reader, ip_text):
     record = reader.get(ip_text) or {}
-    country = record.get("country") or record.get("registered_country") or {}
-    code = country.get("iso_code")
-    names = country.get("names") or {}
+    region = record.get("country") or record.get("__REG_REGION__") or {}
+    code = region.get("iso_code")
+    names = region.get("names") or {}
     name = names.get("zh-CN") or names.get("en") or code
     return code, name
 
@@ -563,10 +563,10 @@ def probe_one(node, singbox, geoip_reader, timeout):
                 raise RuntimeError(detail[-500:])
             ip_text = result.stdout.strip()
             ipaddress.ip_address(ip_text)
-            code, country_name = geoip_country(geoip_reader, ip_text)
+            code, region_name = geoip_region(geoip_reader, ip_text)
             if not code:
                 return ip_text, None, None, "unknown"
-            return ip_text, code, country_name, "active"
+            return ip_text, code, region_name, "active"
         finally:
             proc.terminate()
             try:
@@ -577,7 +577,7 @@ def probe_one(node, singbox, geoip_reader, timeout):
 
 
 def detect_ids(args, ids=None):
-    singbox = find_executable(args.singbox, os.environ.get("MULTICOUNTRY_SINGBOX_BIN", str(SCRIPT_DIR / ("sing-box.exe" if os.name == "nt" else "sing-box"))))
+    singbox = find_executable(args.singbox, os.environ.get("MULTIREGION_SINGBOX_BIN", str(SCRIPT_DIR / ("sing-box.exe" if os.name == "nt" else "sing-box"))))
     reader = load_geoip(args.geoip)
     conn = connect_db(args.db)
     if ids is None:
@@ -596,7 +596,7 @@ def detect_ids(args, ids=None):
         for i, node in enumerate(rows, 1):
             print(f"[{i}/{len(rows)}] 检测节点 #{node['id']} {node['name']} ({node['protocol']}) ……", flush=True)
             try:
-                ip_text, code, country_name, status = probe_one(
+                ip_text, code, region_name, status = probe_one(
                     node, singbox, reader, args.timeout
                 )
 
@@ -618,19 +618,19 @@ def detect_ids(args, ids=None):
                         checked_at=?,last_success_at=? WHERE id=?
                     """, (ip_text, utc_now(), utc_now(), node["id"]))
                     conn.commit()
-                    print(f"    连通性检测成功：出口 {ip_text}；GeoIP 暂时无法识别国家，保留在未分类区。")
+                    print(f"    连通性检测成功：出口 {ip_text}；GeoIP 暂时无法识别地区，保留在未分类区。")
                     continue
 
                 conn.execute("""
-                    UPDATE nodes SET exit_ip=?,country_code=?,country_name=?,
+                    UPDATE nodes SET exit_ip=?,region_code=?,region_name=?,
                     status='active',checked_at=?,last_success_at=? WHERE id=?
                 """, (
-                    ip_text, code, country_name, utc_now(),
+                    ip_text, code, region_name, utc_now(),
                     utc_now(), node["id"],
                 ))
                 conn.commit()
 
-                label = f"{code} / {country_name}"
+                label = f"{code} / {region_name}"
                 print(f"    成功：出口 {ip_text} | {label}")
             except Exception as exc:
                 conn.execute(
@@ -644,93 +644,93 @@ def detect_ids(args, ids=None):
         conn.close()
     return 0
 
-def add_country_group(args):
+def add_region_group(args):
     import sqlite3
 
     name = args.name.strip()
     code = args.code.strip().upper()
 
     if not name:
-        raise ValueError("国家分类名称不能为空")
+        raise ValueError("地区分类名称不能为空")
 
     if not re.fullmatch(r"[A-Z]{2}", code):
-        raise ValueError("国家代码必须是两个英文字母，例如 TH、JP、US")
+        raise ValueError("地区代码必须是两个英文字母，例如 TH、JP、US")
 
     conn = connect_db(args.db)
     try:
         conn.execute(
             """
-            INSERT INTO country_groups (name, country_code, created_at)
+            INSERT INTO region_groups (name, region_code, created_at)
             VALUES (?, ?, ?)
             """,
             (name, code, utc_now()),
         )
         conn.commit()
-        print(f"国家分类创建成功：{name} ({code})")
+        print(f"地区分类创建成功：{name} ({code})")
     except sqlite3.IntegrityError:
         conn.rollback()
-        raise ValueError(f"国家代码 {code} 已经存在，不能重复创建")
+        raise ValueError(f"地区代码 {code} 已经存在，不能重复创建")
     finally:
         conn.close()
 
     return 0
 
 
-def list_country_groups(args):
+def list_region_groups(args):
     conn = connect_db(args.db)
 
     rows = conn.execute("""
         SELECT
             g.id,
             g.name,
-            g.country_code,
+            g.region_code,
             COUNT(n.id) AS node_count,
             COALESCE(SUM(
-                CASE WHEN n.country_code = g.country_code THEN 1 ELSE 0 END
+                CASE WHEN n.region_code = g.region_code THEN 1 ELSE 0 END
             ), 0) AS matched_count,
             COALESCE(SUM(
                 CASE
-                    WHEN n.country_code IS NOT NULL
-                     AND n.country_code != g.country_code
+                    WHEN n.region_code IS NOT NULL
+                     AND n.region_code != g.region_code
                     THEN 1 ELSE 0
                 END
             ), 0) AS mismatched_count
-        FROM country_groups g
+        FROM region_groups g
         LEFT JOIN nodes n ON n.group_id = g.id
         GROUP BY g.id
-        ORDER BY g.country_code
+        ORDER BY g.region_code
     """).fetchall()
 
     if not rows:
-        print("目前没有国家分类。")
+        print("目前没有地区分类。")
     else:
-        print(f"国家分类数量：{len(rows)}")
+        print(f"地区分类数量：{len(rows)}")
         print("-" * 75)
 
         for row in rows:
             print(
                 f"ID：{row['id']} | "
-                f"{row['name']} ({row['country_code']}) | "
+                f"{row['name']} ({row['region_code']}) | "
                 f"节点：{row['node_count']} | "
-                f"国家匹配：{row['matched_count']} | "
-                f"国家不匹配：{row['mismatched_count']}"
+                f"地区匹配：{row['matched_count']} | "
+                f"地区不匹配：{row['mismatched_count']}"
             )
 
     conn.close()
     return 0
 
 
-def delete_country_group(args):
+def delete_region_group(args):
     conn = connect_db(args.db)
 
     group = conn.execute(
-        "SELECT * FROM country_groups WHERE id=?",
+        "SELECT * FROM region_groups WHERE id=?",
         (args.id,),
     ).fetchone()
 
     if not group:
         conn.close()
-        raise ValueError(f"找不到 ID 为 {args.id} 的国家分类")
+        raise ValueError(f"找不到 ID 为 {args.id} 的地区分类")
 
     node_count = conn.execute(
         "SELECT COUNT(*) FROM nodes WHERE group_id=?",
@@ -743,11 +743,11 @@ def delete_country_group(args):
     ).fetchone()[0]
 
     selection_count = conn.execute(
-        "SELECT COUNT(*) FROM country_selections WHERE group_id=?",
+        "SELECT COUNT(*) FROM region_selections WHERE group_id=?",
         (args.id,),
     ).fetchone()[0]
 
-    print(f"准备删除分类：{group['name']} ({group['country_code']})")
+    print(f"准备删除分类：{group['name']} ({group['region_code']})")
     print(f"关联节点：{node_count}")
     print(f"代理入口：{endpoint_count}")
     print(f"当前节点选择记录：{selection_count}")
@@ -758,13 +758,13 @@ def delete_country_group(args):
         return 1
 
     conn.execute(
-        "DELETE FROM country_groups WHERE id=?",
+        "DELETE FROM region_groups WHERE id=?",
         (args.id,),
     )
     conn.commit()
     conn.close()
 
-    print("国家分类已删除。")
+    print("地区分类已删除。")
     print("原分类下的节点已恢复为未分类状态。")
     print("关联的节点选择记录和代理入口记录已按外键规则删除。")
 
@@ -776,7 +776,7 @@ def check_one_node(args):
 
     singbox = find_executable(
         args.singbox,
-        os.environ.get("MULTICOUNTRY_SINGBOX_BIN", str(SCRIPT_DIR / ("sing-box.exe" if os.name == "nt" else "sing-box"))),
+        os.environ.get("MULTIREGION_SINGBOX_BIN", str(SCRIPT_DIR / ("sing-box.exe" if os.name == "nt" else "sing-box"))),
     )
     reader = load_geoip(args.geoip)
     conn = connect_db(args.db)
@@ -793,7 +793,7 @@ def check_one_node(args):
         print(f"开始手动检测节点 #{node['id']}：{node['name']}")
 
         try:
-            ip_text, code, country_name, status = probe_one(
+            ip_text, code, region_name, status = probe_one(
                 node, singbox, reader, args.timeout
             )
 
@@ -822,18 +822,18 @@ def check_one_node(args):
                 )
                 conn.commit()
                 print(f"节点 #{node['id']} 连通性检测成功，出口 IP：{ip_text}")
-                print("GeoIP 暂时无法识别国家，节点保留在未分类区，可手动归类。")
+                print("GeoIP 暂时无法识别地区，节点保留在未分类区，可手动归类。")
                 return 0
 
-            old_code = (node["country_code"] or "").upper()
+            old_code = (node["region_code"] or "").upper()
             new_code = code.upper()
 
             conn.execute(
                 """
                 UPDATE nodes
                 SET exit_ip=?,
-                    country_code=?,
-                    country_name=?,
+                    region_code=?,
+                    region_name=?,
                     status='active',
                     checked_at=?,
                     last_success_at=?
@@ -842,32 +842,32 @@ def check_one_node(args):
                 (
                     ip_text,
                     new_code,
-                    country_name,
+                    region_name,
                     utc_now(),
                     utc_now(),
                     node["id"],
                 ),
             )
 
-            # 如果出口国家发生变化，取消原来的当前节点选择。
+            # 如果出口地区发生变化，取消原来的当前节点选择。
             if old_code and old_code != new_code:
                 removed = conn.execute(
-                    "DELETE FROM country_selections WHERE node_id=?",
+                    "DELETE FROM region_selections WHERE node_id=?",
                     (node["id"],),
                 ).rowcount
 
                 if removed:
-                    print("出口国家已变化，原分类的当前节点选择已自动取消。")
+                    print("出口地区已变化，原分类的当前节点选择已自动取消。")
 
             conn.commit()
 
             print(f"检测成功：节点 #{node['id']}")
             print(f"出口 IP：{ip_text}")
-            print(f"实际出口国家：{new_code} / {country_name}")
+            print(f"实际出口地区：{new_code} / {region_name}")
 
             if old_code and old_code != new_code:
-                print(f"原出口国家：{old_code}")
-                print("请根据新的实际出口国家手动移动分类。")
+                print(f"原出口地区：{old_code}")
+                print("请根据新的实际出口地区手动移动分类。")
 
             return 0
 
@@ -908,7 +908,7 @@ def check_pending_nodes(args):
 
     if not node_ids:
         print("没有需要重新检测的节点。")
-        print("仍将执行一次国家自动归类，处理此前已检测成功但尚未归类的节点。")
+        print("仍将执行一次地区自动归类，处理此前已检测成功但尚未归类的节点。")
         auto_group_nodes(argparse.Namespace(db=args.db))
         return 0
 
@@ -973,7 +973,7 @@ def move_node(args):
     conn = connect_db(args.db)
 
     node = conn.execute(
-        "SELECT id, name, country_code, group_id FROM nodes WHERE id=?",
+        "SELECT id, name, region_code, group_id FROM nodes WHERE id=?",
         (args.id,),
     ).fetchone()
 
@@ -982,25 +982,25 @@ def move_node(args):
         raise ValueError(f"找不到节点 ID：{args.id}")
 
     group = conn.execute(
-        "SELECT id, name, country_code FROM country_groups WHERE id=?",
+        "SELECT id, name, region_code FROM region_groups WHERE id=?",
         (args.group_id,),
     ).fetchone()
 
     if not group:
         conn.close()
-        raise ValueError(f"找不到国家分类 ID：{args.group_id}")
+        raise ValueError(f"找不到地区分类 ID：{args.group_id}")
 
-    if not node["country_code"]:
+    if not node["region_code"]:
         conn.close()
         raise ValueError(
-            f"节点 #{args.id} 没有已识别的出口国家，不能归类。"
+            f"节点 #{args.id} 没有已识别的出口地区，不能归类。"
         )
 
-    if node["country_code"].upper() != group["country_code"].upper():
+    if node["region_code"].upper() != group["region_code"].upper():
         conn.close()
         raise ValueError(
-            f"国家不匹配：节点实际出口国家为 {node['country_code']}，"
-            f"目标分类为 {group['country_code']}。"
+            f"地区不匹配：节点实际出口地区为 {node['region_code']}，"
+            f"目标分类为 {group['region_code']}。"
         )
 
 
@@ -1014,7 +1014,7 @@ def move_node(args):
     # 移动分类时，清除该节点在原分类中的当前选择记录。
     if old_group_id is not None and old_group_id != group["id"]:
         conn.execute(
-            "DELETE FROM country_selections WHERE node_id=? AND group_id=?",
+            "DELETE FROM region_selections WHERE node_id=? AND group_id=?",
             (node["id"], old_group_id),
         )
 
@@ -1024,7 +1024,7 @@ def move_node(args):
 
     print(
         f"节点移动成功：#{node['id']} {node['name']} "
-        f"→ {group['name']} ({group['country_code']})"
+        f"→ {group['name']} ({group['region_code']})"
     )
 
     return 0
@@ -1059,7 +1059,7 @@ def ungroup_node(args):
 
 
 def select_node(args):
-    """将指定节点设为所属国家的当前使用节点。"""
+    """将指定节点设为所属地区的当前使用节点。"""
     conn = connect_db(args.db)
 
     try:
@@ -1072,12 +1072,12 @@ def select_node(args):
                 n.status,
                 n.enabled,
                 n.group_id,
-                n.country_code,
+                n.region_code,
                 n.exit_ip,
                 g.name AS group_name,
-                g.country_code AS group_country_code
+                g.region_code AS group_region_code
             FROM nodes n
-            LEFT JOIN country_groups g ON g.id = n.group_id
+            LEFT JOIN region_groups g ON g.id = n.group_id
             WHERE n.id = ?
         """, (args.id,)).fetchone()
 
@@ -1086,7 +1086,7 @@ def select_node(args):
 
         if node["group_id"] is None:
             raise ValueError(
-                f"节点 #{args.id} 尚未归入国家分类，不能设为当前节点。"
+                f"节点 #{args.id} 尚未归入地区分类，不能设为当前节点。"
             )
 
         if node["status"] != "active":
@@ -1099,20 +1099,20 @@ def select_node(args):
                 f"节点 #{args.id} 已禁用，不能选择。"
             )
 
-        if not node["exit_ip"] or not node["country_code"]:
+        if not node["exit_ip"] or not node["region_code"]:
             raise ValueError(
-                f"节点 #{args.id} 缺少出口 IP 或国家信息，不能选择。"
+                f"节点 #{args.id} 缺少出口 IP 或地区信息，不能选择。"
             )
 
-        if node["country_code"].upper() != node["group_country_code"].upper():
+        if node["region_code"].upper() != node["group_region_code"].upper():
             raise ValueError(
-                f"节点 #{args.id} 的实际出口国家与所属分类不一致。"
+                f"节点 #{args.id} 的实际出口地区与所属分类不一致。"
             )
 
         now = utc_now()
 
         conn.execute("""
-            INSERT INTO country_selections (group_id, node_id, selected_at)
+            INSERT INTO region_selections (group_id, node_id, selected_at)
             VALUES (?, ?, ?)
             ON CONFLICT(group_id) DO UPDATE SET
                 node_id = excluded.node_id,
@@ -1130,8 +1130,8 @@ def select_node(args):
 
         print("当前节点选择成功：")
         print(
-            f"国家：{node['group_name']} "
-            f"({node['group_country_code']})"
+            f"地区：{node['group_name']} "
+            f"({node['group_region_code']})"
         )
         print(f"节点：#{node['id']} {node['name']}")
         print(f"出口 IP：{node['exit_ip']}")
@@ -1147,7 +1147,7 @@ def select_node(args):
 
 
 def list_current_nodes(args):
-    """查看所有国家当前选择的节点。"""
+    """查看所有地区当前选择的节点。"""
     conn = connect_db(args.db)
 
     try:
@@ -1155,7 +1155,7 @@ def list_current_nodes(args):
             SELECT
                 g.id AS group_id,
                 g.name AS group_name,
-                g.country_code,
+                g.region_code,
                 n.id AS node_id,
                 n.name AS node_name,
                 n.protocol,
@@ -1163,15 +1163,15 @@ def list_current_nodes(args):
                 n.status,
                 n.enabled,
                 s.selected_at
-            FROM country_groups g
-            LEFT JOIN country_selections s
+            FROM region_groups g
+            LEFT JOIN region_selections s
                 ON s.group_id = g.id
             LEFT JOIN nodes n
                 ON n.id = s.node_id
-            ORDER BY g.country_code
+            ORDER BY g.region_code
         """).fetchall()
 
-        print(f"国家分类数量：{len(rows)}")
+        print(f"地区分类数量：{len(rows)}")
         print("-" * 90)
 
         selected_count = 0
@@ -1179,7 +1179,7 @@ def list_current_nodes(args):
         for row in rows:
             if row["node_id"] is None:
                 print(
-                    f"{row['group_name']} ({row['country_code']})"
+                    f"{row['group_name']} ({row['region_code']})"
                     "：尚未选择当前节点"
                 )
                 continue
@@ -1187,7 +1187,7 @@ def list_current_nodes(args):
             selected_count += 1
 
             print(
-                f"{row['group_name']} ({row['country_code']})"
+                f"{row['group_name']} ({row['region_code']})"
                 f" | 节点 #{row['node_id']}"
                 f" | {row['protocol']}"
                 f" | {row['exit_ip']}"
@@ -1198,7 +1198,7 @@ def list_current_nodes(args):
                 print("    警告：当前选择的节点已失效或被禁用。")
 
         print("-" * 90)
-        print(f"已选择当前节点的国家：{selected_count}")
+        print(f"已选择当前节点的地区：{selected_count}")
 
     finally:
         conn.close()
@@ -1207,23 +1207,23 @@ def list_current_nodes(args):
 
 
 def unselect_node(args):
-    """取消指定国家的当前节点选择。"""
+    """取消指定地区的当前节点选择。"""
     conn = connect_db(args.db)
 
     try:
         group = conn.execute("""
-            SELECT id, name, country_code
-            FROM country_groups
+            SELECT id, name, region_code
+            FROM region_groups
             WHERE id = ?
         """, (args.group_id,)).fetchone()
 
         if not group:
             raise ValueError(
-                f"找不到国家分类 ID：{args.group_id}"
+                f"找不到地区分类 ID：{args.group_id}"
             )
 
         cursor = conn.execute(
-            "DELETE FROM country_selections WHERE group_id = ?",
+            "DELETE FROM region_selections WHERE group_id = ?",
             (args.group_id,),
         )
         conn.commit()
@@ -1231,11 +1231,11 @@ def unselect_node(args):
         if cursor.rowcount:
             print(
                 f"已取消 {group['name']} "
-                f"({group['country_code']}) 的当前节点选择。"
+                f"({group['region_code']}) 的当前节点选择。"
             )
         else:
             print(
-                f"{group['name']} ({group['country_code']}) "
+                f"{group['name']} ({group['region_code']}) "
                 "原本就没有选择当前节点。"
             )
 
@@ -1255,18 +1255,18 @@ def list_nodes(args):
             n.server,
             n.server_port,
             n.exit_ip,
-            n.country_code,
-            n.country_name,
+            n.region_code,
+            n.region_name,
             n.status,
             n.enabled,
             n.group_id,
             g.name AS group_name,
-            g.country_code AS group_country_code
+            g.region_code AS group_region_code
         FROM nodes n
-        LEFT JOIN country_groups g ON g.id = n.group_id
+        LEFT JOIN region_groups g ON g.id = n.group_id
         ORDER BY
-            n.country_code IS NULL,
-            n.country_code,
+            n.region_code IS NULL,
+            n.region_code,
             n.id
     """).fetchall()
 
@@ -1276,14 +1276,14 @@ def list_nodes(args):
         print(f"节点总数：{len(rows)}")
 
         for r in rows:
-            country = (
-                f"{r['country_code']} / {r['country_name']}"
-                if r["country_code"]
+            region = (
+                f"{r['region_code']} / {r['region_name']}"
+                if r["region_code"]
                 else "Unknown"
             )
 
             group = (
-                f"{r['group_name']} ({r['group_country_code']})"
+                f"{r['group_name']} ({r['group_region_code']})"
                 if r["group_id"] is not None
                 else "未分类"
             )
@@ -1295,7 +1295,7 @@ def list_nodes(args):
             print(
                 f"#{r['id']:>3} | "
                 f"{r['protocol']:<11} | "
-                f"{country:<22} | "
+                f"{region:<22} | "
                 f"{r['status']:<7} | "
                 f"{enabled:<4} | "
                 f"{group:<20} | "
@@ -1347,7 +1347,7 @@ def build_config(parsed, listen="127.0.0.1", port=DEFAULT_TEST_PORT):
 
 
 
-COUNTRY_PORTS = {
+REGION_PORTS = {
     "US": (21001, 21002),
     "JP": (21003, 21004),
     "SG": (21005, 21006),
@@ -1360,8 +1360,8 @@ COUNTRY_PORTS = {
 }
 
 
-def load_country_ports(setting_key="internal_start_port", default_start=21001):
-    """Load a stable per-country port map for one listener range."""
+def load_region_ports(setting_key="internal_start_port", default_start=21001):
+    """Load a stable per-region port map for one listener range."""
     path = CONFIG_DIR / "endpoint-port-settings.json"
     if not path.exists():
         start = default_start
@@ -1372,22 +1372,22 @@ def load_country_ports(setting_key="internal_start_port", default_start=21001):
             start = int(settings.get(setting_key, fallback))
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             start = default_start
-    if not 1024 <= start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+    if not 1024 <= start <= 65535 - (2 * len(REGION_PORTS) - 1):
         start = default_start
     return {
         code: (start + index * 2, start + index * 2 + 1)
-        for index, code in enumerate(COUNTRY_PORTS)
+        for index, code in enumerate(REGION_PORTS)
     }
 
 
-COUNTRY_PORTS = load_country_ports()
-EXTERNAL_COUNTRY_PORTS = load_country_ports("external_start_port", 27001)
+REGION_PORTS = load_region_ports()
+EXTERNAL_REGION_PORTS = load_region_ports("external_start_port", 27001)
 
 
 
-def read_active_country_nodes(db_path):
+def read_active_region_nodes(db_path):
     """
-    只读取 country_selections 中手动选择的当前节点。
+    只读取 region_selections 中手动选择的当前节点。
     不探测节点，不修改数据库，不自动回退到其他节点。
     """
     db_path = Path(db_path).resolve()
@@ -1414,8 +1414,8 @@ def read_active_country_nodes(db_path):
         # 统计已经选择、但当前不符合使用条件的记录
         invalid_count = conn.execute("""
             SELECT COUNT(*)
-            FROM country_selections s
-            LEFT JOIN country_groups g
+            FROM region_selections s
+            LEFT JOIN region_groups g
                 ON g.id = s.group_id
             LEFT JOIN nodes n
                 ON n.id = s.node_id
@@ -1426,8 +1426,8 @@ def read_active_country_nodes(db_path):
                 OR COALESCE(n.enabled, 0) != 1
                 OR n.exit_ip IS NULL
                 OR n.exit_ip = ''
-                OR n.country_code IS NULL
-                OR UPPER(n.country_code) != UPPER(g.country_code)
+                OR n.region_code IS NULL
+                OR UPPER(n.region_code) != UPPER(g.region_code)
                 OR n.group_id != g.id
         """).fetchone()[0]
 
@@ -1438,12 +1438,12 @@ def read_active_country_nodes(db_path):
                 n.protocol,
                 n.outbound_json,
                 n.exit_ip,
-                n.country_code,
+                n.region_code,
                 n.last_success_at,
                 g.name AS group_name,
-                g.country_code AS group_country_code
-            FROM country_selections s
-            JOIN country_groups g
+                g.region_code AS group_region_code
+            FROM region_selections s
+            JOIN region_groups g
                 ON g.id = s.group_id
             JOIN nodes n
                 ON n.id = s.node_id
@@ -1451,10 +1451,10 @@ def read_active_country_nodes(db_path):
               AND n.enabled = 1
               AND n.exit_ip IS NOT NULL
               AND n.exit_ip != ''
-              AND n.country_code IS NOT NULL
-              AND UPPER(n.country_code) = UPPER(g.country_code)
+              AND n.region_code IS NOT NULL
+              AND UPPER(n.region_code) = UPPER(g.region_code)
               AND n.group_id = g.id
-            ORDER BY g.country_code
+            ORDER BY g.region_code
         """).fetchall()
 
     finally:
@@ -1463,14 +1463,14 @@ def read_active_country_nodes(db_path):
     countries = {}
 
     for row in rows:
-        code = row["group_country_code"].upper()
+        code = row["group_region_code"].upper()
 
         outbound = json.loads(row["outbound_json"])
         tag = f"node-{row['id']:04d}"
         outbound["tag"] = tag
 
         countries[code] = {
-            "country_name": row["group_name"],
+            "region_name": row["group_name"],
             "nodes": [{
                 "id": row["id"],
                 "name": row["name"],
@@ -1485,8 +1485,8 @@ def read_active_country_nodes(db_path):
     return countries, status_counts, invalid_count
 
 
-def build_country_pools(args):
-    countries, status_counts, invalid_count = read_active_country_nodes(args.db)
+def build_region_pools(args):
+    countries, status_counts, invalid_count = read_active_region_nodes(args.db)
 
     if not countries:
         raise RuntimeError(
@@ -1498,7 +1498,7 @@ def build_country_pools(args):
     report = {
         "database": str(args.db.resolve()),
         "status_counts": status_counts,
-        "country_count": len(countries),
+        "region_count": len(countries),
         "selected_node_count": 0,
         "invalid_selections": invalid_count,
         "countries": {},
@@ -1513,7 +1513,7 @@ def build_country_pools(args):
         report["selected_node_count"] += 1
 
         report["countries"][code] = {
-            "country_name": data["country_name"],
+            "region_name": data["region_name"],
             "node_count": 1,
             "selected_node": {
                 k: node[k]
@@ -1544,14 +1544,14 @@ def build_country_pools(args):
 
     print("手动选择节点配置生成完成")
     print(f"数据库节点总数：{sum(status_counts.values())}")
-    print(f"已选择国家：{len(countries)}")
+    print(f"已选择地区：{len(countries)}")
     print(f"已导出节点：{len(outbounds)}")
     print(f"无效选择记录：{invalid_count}")
 
     for code, data in sorted(countries.items()):
         node = data["nodes"][0]
         print(
-            f"{code} / {data['country_name']}: "
+            f"{code} / {data['region_name']}: "
             f"节点 #{node['id']} | "
             f"{node['protocol']} | "
             f"{node['exit_ip']}"
@@ -1603,20 +1603,20 @@ def init_proxy_endpoints(args):
     initial_mode = settings.get("initial_mode", "internal")
     if initial_mode not in ("internal", "public"):
         initial_mode = "internal"
-    if not 1024 <= internal_start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+    if not 1024 <= internal_start <= 65535 - (2 * len(REGION_PORTS) - 1):
         raise ValueError("内部入口起始端口超出有效范围")
-    if not 1024 <= external_start <= 65535 - (2 * len(COUNTRY_PORTS) - 1):
+    if not 1024 <= external_start <= 65535 - (2 * len(REGION_PORTS) - 1):
         raise ValueError("外部入口起始端口超出有效范围")
     if not 5000 <= abs(external_start - internal_start) <= 10000:
         raise ValueError("内外入口起始端口必须相差 5000-10000")
 
     internal_map = {
         code: (internal_start + index * 2, internal_start + index * 2 + 1)
-        for index, code in enumerate(COUNTRY_PORTS)
+        for index, code in enumerate(REGION_PORTS)
     }
     external_map = {
         code: (external_start + index * 2, external_start + index * 2 + 1)
-        for index, code in enumerate(COUNTRY_PORTS)
+        for index, code in enumerate(REGION_PORTS)
     }
     reserved = {
         int(port)
@@ -1628,8 +1628,8 @@ def init_proxy_endpoints(args):
     try:
         conn.execute("BEGIN IMMEDIATE")
         groups = conn.execute("""
-            SELECT id, country_code FROM country_groups
-            ORDER BY UPPER(country_code), id
+            SELECT id, region_code FROM region_groups
+            ORDER BY UPPER(region_code), id
         """).fetchall()
         existing = conn.execute("""
             SELECT internal_port, external_port, listen_port FROM proxy_endpoints
@@ -1670,7 +1670,7 @@ def init_proxy_endpoints(args):
             raise RuntimeError(f"没有可用的{mode}代理 TCP 端口，请调整安装器端口范围。")
 
         for group in groups:
-            code = str(group["country_code"]).upper()
+            code = str(group["region_code"]).upper()
             preferred_internal = internal_map.get(code)
             preferred_external = external_map.get(code)
             for index, protocol in enumerate(("socks5", "http")):
@@ -1732,7 +1732,7 @@ def init_proxy_endpoints(args):
         conn.commit()
         print(f"入口初始化完成：新增记录 {created} 条，自动分配端口 {assigned} 个。")
         print(f"内部端口段起始：{internal_start}；外部端口段起始：{external_start}。")
-        print(f"内部与外部入口使用独立端口；首次一键启动国家代理时默认启用 {initial_mode} 入口。")
+        print(f"内部与外部入口使用独立端口；首次一键启动地区代理时默认启用 {initial_mode} 入口。")
     except Exception:
         conn.rollback()
         raise
@@ -1747,8 +1747,8 @@ def list_proxy_endpoints(args):
     try:
         rows = conn.execute("""
             SELECT
-                g.country_code,
-                g.name AS country_name,
+                g.region_code,
+                g.name AS region_name,
                 e.protocol,
                 e.enabled,
                 e.listen_host,
@@ -1758,8 +1758,8 @@ def list_proxy_endpoints(args):
                 e.external_enabled,
                 e.external_port
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id = e.group_id
-            ORDER BY g.country_code,
+            JOIN region_groups g ON g.id = e.group_id
+            ORDER BY g.region_code,
                 CASE e.protocol
                     WHEN 'socks5' THEN 1
                     ELSE 2
@@ -1770,7 +1770,7 @@ def list_proxy_endpoints(args):
             print("尚未初始化入口配置，请先执行 endpoint init。")
             return 0
 
-        print(f"{'国家':<8} {'协议':<8} {'状态':<8} {'监听地址'}")
+        print(f"{'地区':<8} {'协议':<8} {'状态':<8} {'监听地址'}")
         print("-" * 55)
 
         for row in rows:
@@ -1782,7 +1782,7 @@ def list_proxy_endpoints(args):
             )
 
             print(
-                f"{row['country_code']:<8} "
+                f"{row['region_code']:<8} "
                 f"{row['protocol']:<8} "
                 f"{status:<8} "
                 f"{address}"
@@ -1796,7 +1796,7 @@ def list_proxy_endpoints(args):
 
 def set_proxy_endpoint(args):
     protocol = normalize_endpoint_protocol(args.protocol)
-    country = args.country.upper()
+    region = args.region.upper()
     mode = getattr(args, "mode", "internal")
     if mode not in ("internal", "public"):
         raise ValueError("入口模式只能是 internal 或 public")
@@ -1808,11 +1808,11 @@ def set_proxy_endpoint(args):
             SELECT e.id, e.internal_enabled, e.internal_port,
                    e.external_enabled, e.external_port
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=? AND e.protocol=?
-        """, (country, protocol)).fetchone()
+            JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=? AND e.protocol=?
+        """, (region, protocol)).fetchone()
         if not row:
-            raise RuntimeError(f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。")
+            raise RuntimeError(f"{region} 的 {protocol} 入口不存在，请先执行 endpoint init。")
         if mode == "internal":
             conflict = conn.execute("""
                 SELECT COUNT(*) FROM proxy_endpoints
@@ -1842,7 +1842,7 @@ def set_proxy_endpoint(args):
                 WHERE id=?
             """, (args.port, utc_now(), row["id"]))
         conn.commit()
-        print(f"{country} {protocol} {mode} 端口已设置为 {args.port}")
+        print(f"{region} {protocol} {mode} 端口已设置为 {args.port}")
     finally:
         conn.close()
     return 0
@@ -1850,17 +1850,17 @@ def set_proxy_endpoint(args):
 
 def clear_proxy_endpoint(args):
     protocol = normalize_endpoint_protocol(args.protocol)
-    country = args.country.upper()
+    region = args.region.upper()
     mode = getattr(args, "mode", "internal")
     conn = connect_db(args.db)
     try:
         row = conn.execute("""
             SELECT e.id FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=? AND e.protocol=?
-        """, (country, protocol)).fetchone()
+            JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=? AND e.protocol=?
+        """, (region, protocol)).fetchone()
         if not row:
-            raise RuntimeError(f"{country} 的 {protocol} 入口不存在。")
+            raise RuntimeError(f"{region} 的 {protocol} 入口不存在。")
         if mode == "internal":
             conn.execute("""
                 UPDATE proxy_endpoints SET internal_port=NULL, listen_port=NULL,
@@ -1872,14 +1872,14 @@ def clear_proxy_endpoint(args):
                     updated_at=? WHERE id=?
             """, (utc_now(), row["id"]))
         conn.commit()
-        print(f"{country} {protocol} {mode} 入口端口已清空。")
+        print(f"{region} {protocol} {mode} 入口端口已清空。")
     finally:
         conn.close()
     return 0
 
 
 def change_proxy_endpoint_state(args):
-    country = args.country.upper()
+    region = args.region.upper()
     protocol = normalize_endpoint_protocol(args.protocol)
     mode = getattr(args, "mode", "internal")
     if mode not in ("internal", "public"):
@@ -1894,11 +1894,11 @@ def change_proxy_endpoint_state(args):
                    e.{port_column} AS listener_port,
                    e.internal_enabled, e.external_enabled
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=? AND e.protocol=?
-        """, (country, protocol)).fetchone()
+            JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=? AND e.protocol=?
+        """, (region, protocol)).fetchone()
         if not row:
-            raise RuntimeError(f"{country} 的 {protocol} 入口不存在，请先执行 endpoint init。")
+            raise RuntimeError(f"{region} 的 {protocol} 入口不存在，请先执行 endpoint init。")
         if enabled and not row["listener_port"]:
             raise RuntimeError("该入口尚未设置端口，请先执行 endpoint set。")
         if enabled:
@@ -1924,14 +1924,14 @@ def change_proxy_endpoint_state(args):
                 WHERE id=?
             """, (enabled, utc_now(), row["id"]))
         conn.commit()
-        print(f"{country} {protocol} {mode} 入口已{'启用' if enabled else '停用'}。")
+        print(f"{region} {protocol} {mode} 入口已{'启用' if enabled else '停用'}。")
     finally:
         conn.close()
     return 0
 
 
-def read_active_country_profiles(db_path):
-    """Read enabled upstream profiles whose selected nodes passed country validation."""
+def read_active_region_profiles(db_path):
+    """Read enabled upstream profiles whose selected nodes passed region validation."""
     db_path = Path(db_path).resolve()
     if not db_path.exists():
         raise FileNotFoundError(f"节点数据库不存在：{db_path}")
@@ -1945,14 +1945,14 @@ def read_active_country_profiles(db_path):
         rows = conn.execute("""
             SELECT p.id, p.profile_key, p.name, p.group_id, p.node_id,
                    n.name AS node_name, n.protocol, n.outbound_json, n.exit_ip,
-                   n.country_code AS node_country_code, n.status, n.enabled AS node_enabled,
-                   g.name AS country_name, g.country_code AS group_country_code,
+                   n.region_code AS node_region_code, n.status, n.enabled AS node_enabled,
+                   g.name AS region_name, g.region_code AS group_region_code,
                    n.group_id AS node_group_id, n.last_success_at
             FROM upstream_profiles p
-            JOIN country_groups g ON g.id=p.group_id
+            JOIN region_groups g ON g.id=p.group_id
             JOIN nodes n ON n.id=p.node_id
             WHERE p.enabled=1
-            ORDER BY UPPER(g.country_code), p.id
+            ORDER BY UPPER(g.region_code), p.id
         """).fetchall()
     finally:
         conn.close()
@@ -1964,20 +1964,20 @@ def read_active_country_profiles(db_path):
             row["status"] == "active"
             and row["node_enabled"] == 1
             and bool(row["exit_ip"])
-            and bool(row["node_country_code"])
-            and str(row["node_country_code"]).upper() == str(row["group_country_code"]).upper()
+            and bool(row["node_region_code"])
+            and str(row["node_region_code"]).upper() == str(row["group_region_code"]).upper()
             and row["node_group_id"] == row["group_id"]
         )
         if not valid:
             invalid_count += 1
             continue
-        code = str(row["group_country_code"]).upper()
+        code = str(row["group_region_code"]).upper()
         outbound = json.loads(row["outbound_json"])
         tag = f"node-{row['node_id']:04d}"
         outbound["tag"] = tag
         countries.setdefault(code, {
             "group_id": row["group_id"],
-            "country_name": row["country_name"],
+            "region_name": row["region_name"],
             "profiles": [],
         })
         countries[code]["profiles"].append({
@@ -1996,11 +1996,11 @@ def read_active_country_profiles(db_path):
     return countries, status_counts, invalid_count
 
 
-def build_country_entrypoints(args):
-    """Generate private sing-box SOCKS inbounds plus per-country profile mapping."""
+def build_region_entrypoints(args):
+    """Generate private sing-box SOCKS inbounds plus per-region profile mapping."""
     schema_conn = connect_db(args.db)
     schema_conn.close()
-    countries, status_counts, invalid_count = read_active_country_profiles(args.db)
+    countries, status_counts, invalid_count = read_active_region_profiles(args.db)
     if not countries:
         raise RuntimeError("没有可用的上游方案，未生成入口配置。")
 
@@ -2011,14 +2011,14 @@ def build_country_entrypoints(args):
     conn.row_factory = sqlite3.Row
     try:
         endpoint_rows = conn.execute("""
-            SELECT g.country_code, e.protocol, e.enabled,
+            SELECT g.region_code, e.protocol, e.enabled,
                    e.listen_host, e.listen_port,
                    e.internal_enabled, e.internal_port,
                    e.external_enabled, e.external_port
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id = e.group_id
+            JOIN region_groups g ON g.id = e.group_id
             WHERE e.internal_enabled=1 OR e.external_enabled=1
-            ORDER BY g.country_code, e.protocol
+            ORDER BY g.region_code, e.protocol
         """).fetchall()
     finally:
         conn.close()
@@ -2026,7 +2026,7 @@ def build_country_entrypoints(args):
     endpoints = {}
     reserved_gateway_ports = set()
     for row in endpoint_rows:
-        code = row["country_code"].upper()
+        code = row["region_code"].upper()
         item = dict(row)
         endpoints.setdefault(code, []).append(item)
         if item.get("internal_enabled") and item.get("internal_port"):
@@ -2060,14 +2060,14 @@ def build_country_entrypoints(args):
         "listen": "gateway owns client ports; sing-box binds 127.0.0.1 only",
         "api": "127.0.0.1:9090",
         "status_counts": status_counts,
-        "country_count": 0,
+        "region_count": 0,
         "profile_count": 0,
         "selected_node_count": 0,
         "invalid_selections": invalid_count,
         "countries": {},
         "automatic_failover": False,
         "automatic_node_switching": False,
-        "note": "每个国家可配置多个手动上游方案；账号绑定方案；不同方案允许选择同一原始节点。",
+        "note": "每个地区可配置多个手动上游方案；账号绑定方案；不同方案允许选择同一原始节点。",
     }
 
     internal_start = int(args.internal_port_start)
@@ -2075,7 +2075,7 @@ def build_country_entrypoints(args):
         raise RuntimeError("内部 sing-box 端口起始值必须在 1024-65535。")
 
     for code, data in sorted(countries.items()):
-        country_endpoints = endpoints.get(code, [])
+        region_endpoints = endpoints.get(code, [])
         profile_configs = {}
         profile_reports = []
         for profile in data["profiles"]:
@@ -2134,13 +2134,13 @@ def build_country_entrypoints(args):
             "profiles": profile_configs,
         }
 
-        country_report = {
-            "country_name": data["country_name"],
+        region_report = {
+            "region_name": data["region_name"],
             "profile_count": len(profile_reports),
             "profiles": profile_reports,
             "automatic_failover": False,
         }
-        for endpoint in country_endpoints:
+        for endpoint in region_endpoints:
             protocol = endpoint["protocol"]
             if protocol not in ("socks5", "http"):
                 raise RuntimeError(f"{code} 存在不支持的入口协议：{protocol}")
@@ -2166,16 +2166,16 @@ def build_country_entrypoints(args):
                         )
                 used_public.add((host, port, code, protocol))
                 gateway_endpoints.append({
-                    "country_code": code,
+                    "region_code": code,
                     "protocol": protocol,
                     "access_mode": access_mode,
                     "listen_host": host,
                     "listen_port": port,
                 })
-                country_report.setdefault(protocol, {})[access_mode] = {
+                region_report.setdefault(protocol, {})[access_mode] = {
                     "listen": f"{host}:{port}", "owner": "account_gateway"
                 }
-        report["countries"][code] = country_report
+        report["countries"][code] = region_report
         report["profile_count"] += len(profile_reports)
         report["selected_node_count"] += len(profile_reports)
 
@@ -2210,20 +2210,20 @@ def build_country_entrypoints(args):
         os.chmod(args.credentials, 0o600)
     except OSError:
         pass
-    report["country_count"] = len(report["countries"])
+    report["region_count"] = len(report["countries"])
     report["config"] = str(args.output.resolve())
     report["gateway_config"] = str(args.gateway_config.resolve())
     report["credentials_file"] = str(args.credentials.resolve())
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print("国家代理配置生成完成（尚未启动任何服务）")
-    print(f"启用国家数：{report['country_count']}")
+    print("地区代理配置生成完成（尚未启动任何服务）")
+    print(f"启用地区数：{report['region_count']}")
     print(f"上游方案数量：{report['profile_count']}")
     print(f"sing-box 内部入口数量：{len(inbounds)}")
     print(f"网关入口数量：{len(gateway_endpoints)}")
     print(f"无效上游方案：{invalid_count}")
     for code, data in sorted(report["countries"].items()):
-        print(f"{code} / {data['country_name']}: {data['profile_count']} 个上游方案")
+        print(f"{code} / {data['region_name']}: {data['profile_count']} 个上游方案")
         for profile in data["profiles"]:
             print(
                 f"  {profile['name']}: 节点 #{profile['node_id']} "
@@ -2240,35 +2240,35 @@ def auto_group_nodes(args):
     conn = connect_db(args.db)
 
     try:
-        # 先为所有已识别出口国家创建缺失的分类；不识别国家的节点保持未分类。
+        # 先为所有已识别出口地区创建缺失的分类；不识别地区的节点保持未分类。
         conn.execute("BEGIN IMMEDIATE")
-        country_rows = conn.execute("""
-            SELECT country_code, MAX(country_name) AS country_name
+        region_rows = conn.execute("""
+            SELECT region_code, MAX(region_name) AS region_name
             FROM nodes
             WHERE status='active'
-              AND country_code IS NOT NULL AND country_code != ''
-            GROUP BY UPPER(country_code)
+              AND region_code IS NOT NULL AND region_code != ''
+            GROUP BY UPPER(region_code)
         """).fetchall()
         created = 0
-        for country in country_rows:
-            code = str(country["country_code"]).upper()
-            name = (country["country_name"] or code).strip()
+        for region in region_rows:
+            code = str(region["region_code"]).upper()
+            name = (region["region_name"] or code).strip()
             if not re.fullmatch(r"[A-Z]{2}", code):
                 continue
             cursor = conn.execute("""
-                INSERT OR IGNORE INTO country_groups (name, country_code, created_at)
+                INSERT OR IGNORE INTO region_groups (name, region_code, created_at)
                 VALUES (?, ?, ?)
             """, (name, code, utc_now()))
             created += max(0, cursor.rowcount)
 
         rows = conn.execute("""
-            SELECT n.id, n.country_code, g.id AS group_id, g.name AS group_name
+            SELECT n.id, n.region_code, g.id AS group_id, g.name AS group_name
             FROM nodes n
-            JOIN country_groups g ON UPPER(n.country_code) = UPPER(g.country_code)
+            JOIN region_groups g ON UPPER(n.region_code) = UPPER(g.region_code)
             WHERE n.status='active'
-              AND n.country_code IS NOT NULL AND n.country_code != ''
+              AND n.region_code IS NOT NULL AND n.region_code != ''
               AND (n.group_id IS NULL OR n.group_id != g.id)
-            ORDER BY n.country_code, n.id
+            ORDER BY n.region_code, n.id
         """).fetchall()
 
         moved = {}
@@ -2278,16 +2278,16 @@ def auto_group_nodes(args):
                 (node["group_id"], node["id"], node["group_id"]),
             )
             if conn.execute("SELECT changes()").fetchone()[0]:
-                code = node["country_code"].upper()
+                code = node["region_code"].upper()
                 moved[code] = moved.get(code, 0) + 1
 
         conn.commit()
-        print(f"自动创建国家分类：{created} 个")
+        print(f"自动创建地区分类：{created} 个")
         print("自动归类完成：")
         total = 0
         for code, count in sorted(moved.items()):
             group = conn.execute(
-                "SELECT name FROM country_groups WHERE UPPER(country_code)=?",
+                "SELECT name FROM region_groups WHERE UPPER(region_code)=?",
                 (code,),
             ).fetchone()
             print(f"  {code} / {group['name']}：{count} 条")
@@ -2298,7 +2298,7 @@ def auto_group_nodes(args):
             SELECT COUNT(*) FROM nodes
             WHERE status='active' AND group_id IS NULL
         """).fetchone()[0]
-        print(f"仍未分类的有效节点：{remaining} 条（通常是国家尚未识别）")
+        print(f"仍未分类的有效节点：{remaining} 条（通常是地区尚未识别）")
 
     except Exception:
         conn.rollback()
@@ -2313,7 +2313,7 @@ def auto_group_nodes(args):
 def gateway_db_list_countries(args):
     conn = connect_db(args.db)
     try:
-        rows = conn.execute("SELECT UPPER(country_code) FROM country_groups ORDER BY UPPER(country_code)").fetchall()
+        rows = conn.execute("SELECT UPPER(region_code) FROM region_groups ORDER BY UPPER(region_code)").fetchall()
         print(json.dumps([str(row[0]) for row in rows], ensure_ascii=False))
     finally:
         conn.close()
@@ -2340,7 +2340,7 @@ def gateway_db_access_mode_apply(args):
                 WHERE external_port IS NULL OR external_port < 1
             """).fetchone()[0]
             if missing:
-                raise RuntimeError("部分国家尚未分配外部端口，请先执行入口初始化")
+                raise RuntimeError("部分地区尚未分配外部端口，请先执行入口初始化")
             conn.execute("""
                 UPDATE proxy_endpoints
                 SET external_enabled=CASE WHEN internal_enabled=1 OR external_enabled=1 THEN 1 ELSE 0 END,
@@ -2402,54 +2402,54 @@ def gateway_db_access_mode_rollback(args):
     return 0
 
 
-def gateway_db_validate_country(args):
+def gateway_db_validate_region(args):
     import sqlite3
-    code = args.country.upper()
+    code = args.region.upper()
     conn = connect_db(args.db)
     try:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "upstream_profiles" in tables:
             count = conn.execute("""
                 SELECT COUNT(*) FROM upstream_profiles p
-                JOIN country_groups g ON g.id=p.group_id
+                JOIN region_groups g ON g.id=p.group_id
                 JOIN nodes n ON n.id=p.node_id
-                WHERE UPPER(g.country_code)=? AND p.enabled=1
+                WHERE UPPER(g.region_code)=? AND p.enabled=1
                   AND n.status='active' AND n.enabled=1
                   AND n.exit_ip IS NOT NULL AND n.exit_ip!=''
-                  AND n.country_code IS NOT NULL
-                  AND UPPER(n.country_code)=UPPER(g.country_code)
+                  AND n.region_code IS NOT NULL
+                  AND UPPER(n.region_code)=UPPER(g.region_code)
                   AND n.group_id=g.id
             """, (code,)).fetchone()[0]
             if not count:
                 selected = conn.execute("""
-                    SELECT COUNT(*) FROM country_selections s
-                    JOIN country_groups g ON g.id=s.group_id
+                    SELECT COUNT(*) FROM region_selections s
+                    JOIN region_groups g ON g.id=s.group_id
                     JOIN nodes n ON n.id=s.node_id
-                    WHERE UPPER(g.country_code)=?
+                    WHERE UPPER(g.region_code)=?
                 """, (code,)).fetchone()[0]
                 if not selected:
                     raise RuntimeError(f"{code} 尚未选择可用出口节点。")
-                raise RuntimeError(f"{code} 没有检测成功且出口国家匹配的启用上游方案，请先在国家详情页添加或修复上游。")
+                raise RuntimeError(f"{code} 没有检测成功且出口地区匹配的启用上游方案，请先在地区详情页添加或修复上游。")
         else:
             selected = conn.execute("""
-                SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.country_code), UPPER(g.country_code)
-                FROM country_selections s
+                SELECT n.id, n.status, n.enabled, n.exit_ip, UPPER(n.region_code), UPPER(g.region_code)
+                FROM region_selections s
                 JOIN nodes n ON n.id=s.node_id
-                JOIN country_groups g ON g.id=s.group_id
-                WHERE UPPER(g.country_code)=?
+                JOIN region_groups g ON g.id=s.group_id
+                WHERE UPPER(g.region_code)=?
             """, (code,)).fetchone()
             if not selected:
                 raise RuntimeError(f"{code} 尚未选择可用出口节点。")
             if selected[1] != "active" or not selected[2] or not selected[3] or selected[4] != selected[5]:
-                raise RuntimeError(f"{code} 当前出口节点不可用或出口国家不匹配，请重新选择节点。")
+                raise RuntimeError(f"{code} 当前出口节点不可用或出口地区不匹配，请重新选择节点。")
     finally:
         conn.close()
     return 0
 
 
-def gateway_db_activate_country(args):
+def gateway_db_activate_region(args):
     import sqlite3
-    code = args.country.upper()
+    code = args.region.upper()
     if args.mode not in ("internal", "public"):
         raise ValueError("入口模式只能是 internal 或 public")
     conn = connect_db(args.db)
@@ -2459,20 +2459,20 @@ def gateway_db_activate_country(args):
             conn.execute("""
                 UPDATE proxy_endpoints
                 SET internal_enabled=1, enabled=1, listen_host='172.17.0.1'
-                WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                WHERE group_id=(SELECT id FROM region_groups WHERE UPPER(region_code)=?)
                   AND internal_enabled=0 AND external_enabled=0
             """, (code,))
         else:
             conn.execute("""
                 UPDATE proxy_endpoints
                 SET external_enabled=1, enabled=0
-                WHERE group_id=(SELECT id FROM country_groups WHERE UPPER(country_code)=?)
+                WHERE group_id=(SELECT id FROM region_groups WHERE UPPER(region_code)=?)
                   AND internal_enabled=0 AND external_enabled=0
             """, (code,))
         rows = conn.execute("""
             SELECT e.id, e.internal_port, e.external_port
-            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=?
+            FROM proxy_endpoints e JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=?
         """, (code,)).fetchall()
         if len(rows) != 2 or any(not row["internal_port"] or not row["external_port"] for row in rows):
             raise RuntimeError(f"{code} 的内部/外部 SOCKS5 / HTTP 入口端口未能完整分配。")
@@ -2489,13 +2489,13 @@ def gateway_db_activate_country(args):
 
 def gateway_db_validate_ports(args):
     import sqlite3
-    code = args.country.upper()
+    code = args.region.upper()
     conn = connect_db(args.db)
     try:
         rows = conn.execute("""
             SELECT e.id, e.internal_port, e.external_port
-            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=?
+            FROM proxy_endpoints e JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=?
         """, (code,)).fetchall()
         if len(rows) != 2 or any(not row["internal_port"] or not row["external_port"] for row in rows):
             raise RuntimeError(f"{code} 的内部/外部 SOCKS5 / HTTP 入口端口未能完整分配。")
@@ -2509,13 +2509,13 @@ def gateway_db_list_endpoints(args):
     conn = connect_db(args.db)
     try:
         rows = conn.execute("""
-            SELECT UPPER(g.country_code) AS country_code,
+            SELECT UPPER(g.region_code) AS region_code,
                    e.protocol, e.enabled, e.listen_host, e.listen_port,
                    e.internal_enabled, e.internal_port,
                    e.external_enabled, e.external_port
             FROM proxy_endpoints e
-            JOIN country_groups g ON g.id=e.group_id
-            ORDER BY UPPER(g.country_code), e.protocol
+            JOIN region_groups g ON g.id=e.group_id
+            ORDER BY UPPER(g.region_code), e.protocol
         """).fetchall()
         print(json.dumps([dict(row) for row in rows], ensure_ascii=False))
     finally:
@@ -2525,11 +2525,11 @@ def gateway_db_list_endpoints(args):
 
 def _gateway_db_endpoint_rows(conn):
     rows = conn.execute("""
-        SELECT UPPER(g.country_code) AS country_code,
+        SELECT UPPER(g.region_code) AS region_code,
                e.protocol, e.enabled, e.listen_host, e.listen_port,
                e.internal_enabled, e.internal_port,
                e.external_enabled, e.external_port
-        FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
+        FROM proxy_endpoints e JOIN region_groups g ON g.id=e.group_id
     """).fetchall()
     return [dict(row) for row in rows]
 
@@ -2537,7 +2537,7 @@ def _gateway_db_endpoint_rows(conn):
 def _gateway_db_validate_endpoint_rows(rows):
     active = []
     for row in rows:
-        code = str(row.get("country_code", "")).upper()
+        code = str(row.get("region_code", "")).upper()
         if row.get("protocol") not in ("socks5", "http"):
             raise ValueError(f"{code} 的入口协议无效")
         listeners = []
@@ -2561,12 +2561,12 @@ def _gateway_db_validate_endpoint_rows(rows):
 
 def gateway_db_endpoint_apply(args):
     import sqlite3
-    code = args.country.upper()
+    code = args.region.upper()
     protocol = args.protocol
     mode = args.mode
     action = args.action
     if len(code) != 2 or not code.isascii() or not code.isalpha():
-        raise ValueError("国家代码必须是两个英文字母")
+        raise ValueError("地区代码必须是两个英文字母")
     if protocol not in ("socks5", "http") or mode not in ("internal", "public"):
         raise ValueError("入口协议或模式无效")
     if action not in ("set", "enable", "disable"):
@@ -2579,8 +2579,8 @@ def gateway_db_endpoint_apply(args):
         row = conn.execute("""
             SELECT e.id, e.enabled, e.listen_host, e.listen_port,
                    e.internal_enabled, e.internal_port, e.external_enabled, e.external_port
-            FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
-            WHERE UPPER(g.country_code)=? AND e.protocol=?
+            FROM proxy_endpoints e JOIN region_groups g ON g.id=e.group_id
+            WHERE UPPER(g.region_code)=? AND e.protocol=?
         """, (code, protocol)).fetchone()
         if row is None:
             raise RuntimeError(f"{code} 的 {protocol} 入口不存在，请先初始化入口")
@@ -2605,7 +2605,7 @@ def gateway_db_endpoint_apply(args):
             else:
                 conn.execute(f"UPDATE proxy_endpoints SET {enabled_col}=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (enabled, row["id"]))
         _gateway_db_validate_endpoint_rows(_gateway_db_endpoint_rows(conn))
-        snapshot = {"country": code, "protocol": protocol, "row_id": int(row["id"]), "old_values": old_values}
+        snapshot = {"region": code, "protocol": protocol, "row_id": int(row["id"]), "old_values": old_values}
         conn.commit()
         print(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")))
     except Exception:
@@ -2619,7 +2619,7 @@ def gateway_db_endpoint_apply(args):
 def gateway_db_endpoint_rollback(args):
     import sqlite3
     snapshot = json.loads(args.snapshot)
-    code = str(snapshot.get("country", "")).upper()
+    code = str(snapshot.get("region", "")).upper()
     protocol = snapshot.get("protocol")
     row_id = snapshot.get("row_id")
     old = snapshot.get("old_values")
@@ -2630,8 +2630,8 @@ def gateway_db_endpoint_rollback(args):
     try:
         conn.execute("BEGIN IMMEDIATE")
         found = conn.execute("""
-            SELECT e.id FROM proxy_endpoints e JOIN country_groups g ON g.id=e.group_id
-            WHERE e.id=? AND e.protocol=? AND UPPER(g.country_code)=?
+            SELECT e.id FROM proxy_endpoints e JOIN region_groups g ON g.id=e.group_id
+            WHERE e.id=? AND e.protocol=? AND UPPER(g.region_code)=?
         """, (row_id, protocol, code)).fetchone()
         if not found:
             raise RuntimeError("数据库回滚目标记录不存在或不匹配")
@@ -2660,7 +2660,7 @@ def gateway_db_endpoint_rollback(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="sing-box 节点导入、SQLite 去重、出口 IP 检测和 GeoLite2 国家识别"
+        description="sing-box 节点导入、SQLite 去重、出口 IP 检测和 GeoLite2 地区识别"
     )
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="SQLite 数据库路径")
     parser.add_argument("--geoip", type=Path, default=DEFAULT_GEOIP, help="GeoLite2-Country.mmdb 路径")
@@ -2680,39 +2680,39 @@ def main():
     p_list = sub.add_parser("list", help="查看节点数据库")
     p_list.set_defaults(func=list_nodes)
 
-    # 国家分类管理
-    p_group = sub.add_parser("group", help="国家分类管理")
+    # 地区分类管理
+    p_group = sub.add_parser("group", help="地区分类管理")
     group_sub = p_group.add_subparsers(dest="group_command")
 
-    p_group_add = group_sub.add_parser("add", help="创建国家分类")
+    p_group_add = group_sub.add_parser("add", help="创建地区分类")
     p_group_add.add_argument("--name", required=True, help="分类名称，例如泰国")
-    p_group_add.add_argument("--code", required=True, help="ISO 国家代码，例如 TH")
-    p_group_add.set_defaults(func=add_country_group)
+    p_group_add.add_argument("--code", required=True, help="ISO 地区代码，例如 TH")
+    p_group_add.set_defaults(func=add_region_group)
 
-    p_group_list = group_sub.add_parser("list", help="查看国家分类")
-    p_group_list.set_defaults(func=list_country_groups)
+    p_group_list = group_sub.add_parser("list", help="查看地区分类")
+    p_group_list.set_defaults(func=list_region_groups)
 
-    p_group_delete = group_sub.add_parser("delete", help="删除国家分类")
+    p_group_delete = group_sub.add_parser("delete", help="删除地区分类")
     p_group_delete.add_argument("--id", type=int, required=True)
     p_group_delete.add_argument(
         "--yes",
         action="store_true",
         help="确认删除分类及其关联的入口和选择记录",
     )
-    p_group_delete.set_defaults(func=delete_country_group)
+    p_group_delete.set_defaults(func=delete_region_group)
 
     # 节点分类管理
     p_node = sub.add_parser("node", help="节点分类管理")
     node_sub = p_node.add_subparsers(dest="node_command")
 
-    p_node_move = node_sub.add_parser("move", help="移动节点到国家分类")
+    p_node_move = node_sub.add_parser("move", help="移动节点到地区分类")
     p_node_move.add_argument("--id", type=int, required=True, help="节点 ID")
     p_node_move.add_argument("--group-id", type=int, required=True, help="目标分类 ID")
     p_node_move.set_defaults(func=move_node)
 
     p_node_check = node_sub.add_parser(
         "check",
-        help="手动检测单个节点的出口 IP 和国家",
+        help="手动检测单个节点的出口 IP 和地区",
     )
     p_node_check.add_argument(
         "--id",
@@ -2754,14 +2754,14 @@ def main():
 
     p_node_auto = node_sub.add_parser(
         "auto-group",
-        help="根据实际出口国家自动归类节点",
+        help="根据实际出口地区自动归类节点",
     )
     p_node_auto.set_defaults(func=auto_group_nodes)
 
 
     p_node_select = node_sub.add_parser(
         "select",
-        help="选择国家当前使用节点",
+        help="选择地区当前使用节点",
     )
     p_node_select.add_argument(
         "--id",
@@ -2773,31 +2773,31 @@ def main():
 
     p_node_current = node_sub.add_parser(
         "current",
-        help="查看各国家当前选择的节点",
+        help="查看各地区当前选择的节点",
     )
     p_node_current.set_defaults(func=list_current_nodes)
 
     p_node_unselect = node_sub.add_parser(
         "unselect",
-        help="取消国家当前节点选择",
+        help="取消地区当前节点选择",
     )
     p_node_unselect.add_argument(
         "--group-id",
         type=int,
         required=True,
-        help="国家分类 ID",
+        help="地区分类 ID",
     )
     p_node_unselect.set_defaults(func=unselect_node)
 
-    p_pool = sub.add_parser("pool", help="统计可用节点并生成国家节点池片段")
-    p_pool.add_argument("-o", "--output", type=Path, default=CONFIG_DIR / "sing-box-country-pools.json")
-    p_pool.add_argument("--report", type=Path, default=CONFIG_DIR / "country-pool-report.json")
-    p_pool.set_defaults(func=build_country_pools)
+    p_pool = sub.add_parser("pool", help="统计可用节点并生成地区节点池片段")
+    p_pool.add_argument("-o", "--output", type=Path, default=CONFIG_DIR / "sing-box-region-pools.json")
+    p_pool.add_argument("--report", type=Path, default=CONFIG_DIR / "region-pool-report.json")
+    p_pool.set_defaults(func=build_region_pools)
 
-    p_entry = sub.add_parser("entrypoints", help="生成每个国家的 SOCKS5 / HTTP 本地入口配置")
-    p_entry.add_argument("-o", "--output", type=Path, default=CONFIG_DIR / "sing-box-country-entrypoints.json")
-    p_entry.add_argument("--report", type=Path, default=CONFIG_DIR / "country-entrypoints-report.json")
-    p_entry.add_argument("--credentials", type=Path, default=CONFIG_DIR / "country-proxy-credentials.txt")
+    p_entry = sub.add_parser("entrypoints", help="生成每个地区的 SOCKS5 / HTTP 本地入口配置")
+    p_entry.add_argument("-o", "--output", type=Path, default=CONFIG_DIR / "sing-box-region-entrypoints.json")
+    p_entry.add_argument("--report", type=Path, default=CONFIG_DIR / "region-entrypoints-report.json")
+    p_entry.add_argument("--credentials", type=Path, default=CONFIG_DIR / "region-proxy-credentials.txt")
     p_entry.add_argument("--gateway-config", type=Path, default=CONFIG_DIR / "gateway-endpoints.json")
     p_entry.add_argument("--internal-port-start", type=int, default=24000)
     p_entry.add_argument("--api-port", type=int, default=29090, help="sing-box 本机 API 端口")
@@ -2806,25 +2806,25 @@ def main():
     p_entry.add_argument("--username", default="localproxy")
     p_entry.add_argument("--password", default=None, help="不指定时自动生成随机密码")
     p_entry.add_argument("--log-level", default="info", choices=["trace", "debug", "info", "warn", "error", "fatal", "panic"])
-    p_entry.set_defaults(func=build_country_entrypoints)
+    p_entry.set_defaults(func=build_region_entrypoints)
 
 
-    p_gateway_db = sub.add_parser("gateway-db", help="受控的国家网关数据库事务")
+    p_gateway_db = sub.add_parser("gateway-db", help="受控的地区网关数据库事务")
     gateway_db_sub = p_gateway_db.add_subparsers(dest="gateway_db_command", required=True)
-    p_gv = gateway_db_sub.add_parser("validate-country")
-    p_gv.add_argument("country")
-    p_gv.set_defaults(func=gateway_db_validate_country)
-    p_ga = gateway_db_sub.add_parser("activate-country")
-    p_ga.add_argument("country")
+    p_gv = gateway_db_sub.add_parser("validate-region")
+    p_gv.add_argument("region")
+    p_gv.set_defaults(func=gateway_db_validate_region)
+    p_ga = gateway_db_sub.add_parser("activate-region")
+    p_ga.add_argument("region")
     p_ga.add_argument("mode", choices=("internal", "public"))
-    p_ga.set_defaults(func=gateway_db_activate_country)
+    p_ga.set_defaults(func=gateway_db_activate_region)
     p_gvp = gateway_db_sub.add_parser("validate-ports")
-    p_gvp.add_argument("country")
+    p_gvp.add_argument("region")
     p_gvp.set_defaults(func=gateway_db_validate_ports)
     p_gl = gateway_db_sub.add_parser("list-endpoints")
     p_gl.set_defaults(func=gateway_db_list_endpoints)
     p_ge = gateway_db_sub.add_parser("endpoint-apply")
-    p_ge.add_argument("country")
+    p_ge.add_argument("region")
     p_ge.add_argument("protocol", choices=("socks5", "http"))
     p_ge.add_argument("mode", choices=("internal", "public"))
     p_ge.add_argument("action", choices=("set", "enable", "disable"))
@@ -2842,40 +2842,40 @@ def main():
     p_gmr.add_argument("snapshot")
     p_gmr.set_defaults(func=gateway_db_access_mode_rollback)
 
-    # 国家代理入口管理
-    p_endpoint = sub.add_parser("endpoint", help="国家代理入口管理")
+    # 地区代理入口管理
+    p_endpoint = sub.add_parser("endpoint", help="地区代理入口管理")
     endpoint_sub = p_endpoint.add_subparsers(dest="endpoint_command")
 
     p_endpoint_init = endpoint_sub.add_parser(
-        "init", help="初始化各国家 SOCKS5 / HTTP 入口"
+        "init", help="初始化各地区 SOCKS5 / HTTP 入口"
     )
     p_endpoint_init.set_defaults(func=init_proxy_endpoints)
 
     p_endpoint_list = endpoint_sub.add_parser(
-        "list", help="查看各国家入口配置"
+        "list", help="查看各地区入口配置"
     )
     p_endpoint_list.set_defaults(func=list_proxy_endpoints)
 
     p_endpoint_set = endpoint_sub.add_parser(
-        "set", help="设置国家入口端口"
+        "set", help="设置地区入口端口"
     )
-    p_endpoint_set.add_argument("--country", required=True, help="国家代码，例如 AE")
+    p_endpoint_set.add_argument("--region", required=True, help="地区代码，例如 AE")
     p_endpoint_set.add_argument("--protocol", required=True, choices=["socks5", "http"])
     p_endpoint_set.add_argument("--port", required=True, type=int)
     p_endpoint_set.add_argument("--mode", choices=["internal", "public"], default="internal")
     p_endpoint_set.set_defaults(func=set_proxy_endpoint)
 
-    p_endpoint_clear = endpoint_sub.add_parser("clear", help="清空国家入口端口")
-    p_endpoint_clear.add_argument("--country", required=True)
+    p_endpoint_clear = endpoint_sub.add_parser("clear", help="清空地区入口端口")
+    p_endpoint_clear.add_argument("--region", required=True)
     p_endpoint_clear.add_argument("--protocol", required=True, choices=["socks5", "http"])
     p_endpoint_clear.add_argument("--mode", choices=["internal", "public"], default="internal")
     p_endpoint_clear.set_defaults(func=clear_proxy_endpoint)
 
     for action in ("enable", "disable"):
         p_state = endpoint_sub.add_parser(
-            action, help=f"{'启用' if action == 'enable' else '停用'}国家入口"
+            action, help=f"{'启用' if action == 'enable' else '停用'}地区入口"
         )
-        p_state.add_argument("--country", required=True)
+        p_state.add_argument("--region", required=True)
         p_state.add_argument("--protocol", required=True, choices=["socks5", "http"])
         p_state.add_argument("--mode", choices=["internal", "public"], default="internal")
         p_state.set_defaults(

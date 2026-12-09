@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("MULTICOUNTRY_DATA_DIR", BASE_DIR.parent / "data")).resolve()
+DATA_DIR = Path(os.environ.get("MULTIREGION_DATA_DIR", BASE_DIR.parent / "data")).resolve()
 DEFAULT_DB = DATA_DIR / "account-gateway.db"
 CHUNK = 64 * 1024
 HASH_ROUNDS = 310_000
@@ -53,7 +53,7 @@ def db_connect(path):
 def init_db(path):
     """Create or safely migrate the isolated gateway account database.
 
-    Legacy accounts are assigned country_code=ZZ (unassigned); no country is
+    Legacy accounts are assigned region_code=ZZ (unassigned); no region is
     guessed. IDs, password hashes, notes, enabled state and traffic totals are
     retained. A timestamped SQLite backup is created before any migration.
     """
@@ -64,7 +64,7 @@ def init_db(path):
         if "accounts" not in tables:
             conn.execute("""CREATE TABLE accounts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                country_code TEXT NOT NULL DEFAULT 'ZZ',
+                region_code TEXT NOT NULL DEFAULT 'ZZ',
                 protocol TEXT NOT NULL CHECK(protocol IN ('socks5','http')),
                 username TEXT NOT NULL,
                 salt BLOB NOT NULL,
@@ -75,19 +75,19 @@ def init_db(path):
                 last_connect TEXT,
                 bytes_up INTEGER NOT NULL DEFAULT 0,
                 bytes_down INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(country_code, protocol, username)
+                UNIQUE(region_code, protocol, username)
             )""")
         else:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)")}
-            unique_country = False
+            unique_region = False
             for idx in conn.execute("PRAGMA index_list(accounts)"):
                 if idx[2]:
                     names = [x[2] for x in conn.execute(f"PRAGMA index_info('{idx[1]}')")]
-                    if names == ['country_code', 'protocol', 'username']:
-                        unique_country = True
-            if 'country_code' not in cols or not unique_country:
+                    if names == ['region_code', 'protocol', 'username']:
+                        unique_region = True
+            if 'region_code' not in cols or not unique_region:
                 from datetime import datetime
-                backup = path.with_name(path.stem + '.before-country-migration-' + datetime.now().strftime('%Y%m%d-%H%M%S') + path.suffix)
+                backup = path.with_name(path.stem + '.before-region-migration-' + datetime.now().strftime('%Y%m%d-%H%M%S') + path.suffix)
                 if path.exists() and path.stat().st_size:
                     backup_conn = sqlite3.connect(str(backup))
                     try:
@@ -99,7 +99,7 @@ def init_db(path):
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("""CREATE TABLE accounts_new (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    country_code TEXT NOT NULL DEFAULT 'ZZ',
+                    region_code TEXT NOT NULL DEFAULT 'ZZ',
                     protocol TEXT NOT NULL CHECK(protocol IN ('socks5','http')),
                     username TEXT NOT NULL,
                     salt BLOB NOT NULL,
@@ -110,13 +110,13 @@ def init_db(path):
                     last_connect TEXT,
                     bytes_up INTEGER NOT NULL DEFAULT 0,
                     bytes_down INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE(country_code, protocol, username)
+                    UNIQUE(region_code, protocol, username)
                 )""")
                 old_cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)")}
-                country_expr = "country_code" if "country_code" in old_cols else "'ZZ'"
+                region_expr = "region_code" if "region_code" in old_cols else "'ZZ'"
                 conn.execute(f"""INSERT INTO accounts_new
-                    (id,country_code,protocol,username,salt,password_hash,note,enabled,created_at,last_connect,bytes_up,bytes_down)
-                    SELECT id,{country_expr},protocol,username,salt,password_hash,note,enabled,created_at,last_connect,bytes_up,bytes_down FROM accounts""")
+                    (id,region_code,protocol,username,salt,password_hash,note,enabled,created_at,last_connect,bytes_up,bytes_down)
+                    SELECT id,{region_expr},protocol,username,salt,password_hash,note,enabled,created_at,last_connect,bytes_up,bytes_down FROM accounts""")
                 if "gateway_sessions" in tables:
                     conn.execute("""CREATE TABLE sessions_new (
                         session_id TEXT PRIMARY KEY, account_id INTEGER NOT NULL,
@@ -157,10 +157,10 @@ def make_password_hash(password, salt=None):
     return salt, digest
 
 
-def add_account(path, country_code, protocol, username, password, note, upstream_profile_key=""):
-    country_code = str(country_code).upper()
-    if len(country_code) != 2 or not country_code.isalpha():
-        raise ValueError("国家代码必须是两个英文字母")
+def add_account(path, region_code, protocol, username, password, note, upstream_profile_key=""):
+    region_code = str(region_code).upper()
+    if len(region_code) != 2 or not region_code.isalpha():
+        raise ValueError("地区代码必须是两个英文字母")
     if protocol not in ("socks5", "http"):
         raise ValueError("protocol 必须是 socks5 或 http")
     if not username or len(username.encode("utf-8")) > 255:
@@ -171,13 +171,13 @@ def add_account(path, country_code, protocol, username, password, note, upstream
     with db_connect(path) as conn:
         conn.execute("""
             INSERT INTO accounts
-                (country_code, protocol, username, salt, password_hash, note, enabled, created_at, upstream_profile_key)
+                (region_code, protocol, username, salt, password_hash, note, enabled, created_at, upstream_profile_key)
             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-        """, (country_code, protocol, username, salt, digest, note, now_text(), str(upstream_profile_key or "")))
+        """, (region_code, protocol, username, salt, digest, note, now_text(), str(upstream_profile_key or "")))
         conn.commit()
 
 
-def verify_account(path, country_code, protocol, username, password):
+def verify_account(path, region_code, protocol, username, password):
     # SOCKS5 RFC 1929 的用户名/密码字段最多 255 字节；HTTP Basic 也统一限制，
     # 避免超长凭据触发不必要的 PBKDF2 计算。
     if len(str(username).encode("utf-8")) > 255 or len(str(password).encode("utf-8")) > 255:
@@ -185,8 +185,8 @@ def verify_account(path, country_code, protocol, username, password):
     with db_connect(path) as conn:
         row = conn.execute("""
             SELECT * FROM accounts
-            WHERE country_code=? AND protocol=? AND username=? AND enabled=1
-        """, (country_code.upper(), protocol, username)).fetchone()
+            WHERE region_code=? AND protocol=? AND username=? AND enabled=1
+        """, (region_code.upper(), protocol, username)).fetchone()
     if row is None:
         make_password_hash(password, b"\0" * 16)
         return None
@@ -199,7 +199,7 @@ def verify_account(path, country_code, protocol, username, password):
 def list_accounts(path):
     with db_connect(path) as conn:
         rows = conn.execute("""
-            SELECT a.id, a.country_code, a.protocol, a.username, a.note, a.enabled, a.created_at,
+            SELECT a.id, a.region_code, a.protocol, a.username, a.note, a.enabled, a.created_at,
                    a.last_connect, a.bytes_up, a.bytes_down, a.upstream_profile_key,
                    COUNT(s.session_id) AS active_connections,
                    COALESCE(SUM(s.upload_rate), 0) AS upload_rate,
@@ -207,7 +207,7 @@ def list_accounts(path):
             FROM accounts a
             LEFT JOIN gateway_sessions s ON s.account_id=a.id
             GROUP BY a.id
-            ORDER BY a.country_code, a.protocol, a.id
+            ORDER BY a.region_code, a.protocol, a.id
         """).fetchall()
     return rows
 
@@ -238,12 +238,12 @@ def set_account_upstream_profile(path, account_id, profile_key):
         return cur.rowcount > 0
 
 
-def set_account_country(path, account_id, country_code):
-    country_code = country_code.upper()
-    if len(country_code) != 2 or not country_code.isalpha():
-        raise ValueError("国家代码必须是两个英文字母")
+def set_account_region(path, account_id, region_code):
+    region_code = region_code.upper()
+    if len(region_code) != 2 or not region_code.isalpha():
+        raise ValueError("地区代码必须是两个英文字母")
     with db_connect(path) as conn:
-        cur = conn.execute("UPDATE accounts SET country_code=? WHERE id=?", (country_code, account_id))
+        cur = conn.execute("UPDATE accounts SET region_code=? WHERE id=?", (region_code, account_id))
         conn.commit()
         return cur.rowcount > 0
 
@@ -342,7 +342,7 @@ async def upstream_socks_connect(host, port, upstream_host, upstream_port, upstr
 class Gateway:
     def __init__(self, args):
         self.args = args
-        self.country = (getattr(args, "country", None) or "").upper() or None
+        self.region = (getattr(args, "region", None) or "").upper() or None
         self.db = Path(args.db)
         self.active = {}       # account_id -> set(StreamWriter)
         self.sessions = {}     # session_id -> live session dict
@@ -351,14 +351,14 @@ class Gateway:
         self.endpoints = self.config.get("endpoints", [])
 
     def upstream_for(self, account):
-        country = str(account["country_code"]).upper()
-        item = self.upstreams.get(country)
+        region = str(account["region_code"]).upper()
+        item = self.upstreams.get(region)
         if not isinstance(item, dict):
-            raise ConnectionError(f"未配置国家 {country} 的 sing-box 上游")
+            raise ConnectionError(f"未配置地区 {region} 的 sing-box 上游")
 
-        # New format: one country contains multiple named upstream profiles.
+        # New format: one region contains multiple named upstream profiles.
         # Accounts are pinned to a profile key; an empty key is kept compatible
-        # with legacy accounts and resolves to the country's default profile.
+        # with legacy accounts and resolves to the region's default profile.
         if isinstance(item.get("profiles"), dict):
             profile_key = str(account.get("upstream_profile_key") or item.get("default_profile") or "")
             selected = item["profiles"].get(profile_key)
@@ -371,23 +371,23 @@ class Gateway:
         # Backward compatibility with the previous single-upstream config.
         if "host" in item and "port" in item:
             return item
-        raise ConnectionError(f"国家 {country} 的上游配置格式无效")
+        raise ConnectionError(f"地区 {region} 的上游配置格式无效")
 
     async def start(self):
         if not self.upstreams:
-            raise RuntimeError("国家网关配置必须包含 upstreams")
-        if self.country and set(self.upstreams) != {self.country}:
-            raise RuntimeError("国家网关配置包含其他国家的上游，拒绝启动")
+            raise RuntimeError("地区网关配置必须包含 upstreams")
+        if self.region and set(self.upstreams) != {self.region}:
+            raise RuntimeError("地区网关配置包含其他地区的上游，拒绝启动")
         if not self.endpoints:
-            raise RuntimeError("该国家没有启用的外部入口，不应启动网关服务")
+            raise RuntimeError("该地区没有启用的外部入口，不应启动网关服务")
         seen = set()
         for endpoint in self.endpoints:
-            country = str(endpoint.get("country_code", "")).upper()
+            region = str(endpoint.get("region_code", "")).upper()
             protocol = endpoint.get("protocol")
             host = endpoint.get("listen_host", "127.0.0.1")
             port = int(endpoint.get("listen_port", 0))
-            if (country not in self.upstreams
-                    or (self.country and country != self.country)
+            if (region not in self.upstreams
+                    or (self.region and region != self.region)
                     or protocol not in ("socks5", "http")
                     or not 1 <= port <= 65535):
                 raise ValueError(f"无效网关入口配置：{endpoint}")
@@ -400,17 +400,17 @@ class Gateway:
         servers = []
         try:
             for endpoint in self.endpoints:
-                country = str(endpoint["country_code"]).upper()
+                region = str(endpoint["region_code"]).upper()
                 protocol = endpoint["protocol"]
                 host = endpoint.get("listen_host", "127.0.0.1")
                 port = int(endpoint["listen_port"])
                 callback = self.handle_socks if protocol == "socks5" else self.handle_http
                 server = await asyncio.start_server(
-                    partial(callback, country_code=country), host, port,
+                    partial(callback, region_code=region), host, port,
                     limit=65536, start_serving=False,
                 )
                 servers.append(server)
-                print(f"[{country} {protocol.upper()} TCP] {host}:{port}")
+                print(f"[{region} {protocol.upper()} TCP] {host}:{port}")
         except Exception:
             for server in servers:
                 server.close()
@@ -418,20 +418,20 @@ class Gateway:
             raise
 
         with db_connect(self.db) as conn:
-            if self.country:
+            if self.region:
                 conn.execute("""
                     DELETE FROM gateway_sessions
                     WHERE account_id IN (
-                        SELECT id FROM accounts WHERE country_code=?
+                        SELECT id FROM accounts WHERE region_code=?
                     )
-                """, (self.country,))
+                """, (self.region,))
             else:
                 conn.execute("DELETE FROM gateway_sessions")
             conn.commit()
         for server in servers:
             await server.start_serving()
 
-        print(f"[国家上游数] {len(self.upstreams)}")
+        print(f"[地区上游数] {len(self.upstreams)}")
         print(f"[账号数据库] {self.db}")
         monitor = asyncio.create_task(self.monitor_disabled_accounts())
         stats_task = asyncio.create_task(self.publish_live_stats())
@@ -448,13 +448,13 @@ class Gateway:
                 for writer in list(writers):
                     writer.close()
             with db_connect(self.db) as conn:
-                if self.country:
+                if self.region:
                     conn.execute("""
                         DELETE FROM gateway_sessions
                         WHERE account_id IN (
-                            SELECT id FROM accounts WHERE country_code=?
+                            SELECT id FROM accounts WHERE region_code=?
                         )
-                    """, (self.country,))
+                    """, (self.region,))
                 else:
                     conn.execute("DELETE FROM gateway_sessions")
                 conn.commit()
@@ -549,7 +549,7 @@ class Gateway:
             if not writers:
                 self.active.pop(account_id, None)
 
-    async def authenticate_socks(self, reader, writer, country_code):
+    async def authenticate_socks(self, reader, writer, region_code):
         head = await asyncio.wait_for(read_exact(reader, 2), timeout=10)
         if head[0] != 5:
             return None
@@ -566,15 +566,15 @@ class Gateway:
         username = (await read_exact(reader, ulen)).decode("utf-8", "strict")
         plen = (await read_exact(reader, 1))[0]
         password = (await read_exact(reader, plen)).decode("utf-8", "strict")
-        account = verify_account(self.db, country_code, "socks5", username, password)
+        account = verify_account(self.db, region_code, "socks5", username, password)
         writer.write(b"\x01\x00" if account else b"\x01\x01")
         await writer.drain()
         return account
 
-    async def handle_socks(self, reader, writer, country_code):
+    async def handle_socks(self, reader, writer, region_code):
         session = None
         try:
-            account = await self.authenticate_socks(reader, writer, country_code)
+            account = await self.authenticate_socks(reader, writer, region_code)
             if not account:
                 return
             req = await asyncio.wait_for(read_exact(reader, 4), timeout=15)
@@ -613,7 +613,7 @@ class Gateway:
             except Exception:
                 pass
 
-    async def handle_http(self, reader, writer, country_code):
+    async def handle_http(self, reader, writer, region_code):
         session = None
         up_writer = None
         try:
@@ -640,7 +640,7 @@ class Gateway:
             except Exception:
                 await self.http_error(writer, 407, "Proxy Authentication Required", b"Invalid proxy credentials")
                 return
-            account = verify_account(self.db, country_code, "http", username, password)
+            account = verify_account(self.db, region_code, "http", username, password)
             if not account:
                 await self.http_error(writer, 407, "Proxy Authentication Required", b"Invalid proxy credentials")
                 return
@@ -763,7 +763,7 @@ def command_add(args):
     confirm = getpass.getpass("再次输入密码: ")
     if password != confirm:
         raise SystemExit("两次密码不一致")
-    add_account(args.db, args.country, args.protocol, args.username, password, args.note)
+    add_account(args.db, args.region, args.protocol, args.username, password, args.note)
     print("账号创建成功（密码仅保存为 PBKDF2 哈希）")
 
 
@@ -773,10 +773,10 @@ def command_list(args):
     if not rows:
         print("暂无账号")
         return
-    print("ID 国家 协议 用户名 状态 在线连接 上传速率 下载速率 累计上传 累计下载 备注 上次连接")
+    print("ID 地区 协议 用户名 状态 在线连接 上传速率 下载速率 累计上传 累计下载 备注 上次连接")
     for r in rows:
         print(
-            f'{r["id"]} {r["country_code"]} {r["protocol"]} {r["username"]} '
+            f'{r["id"]} {r["region_code"]} {r["protocol"]} {r["username"]} '
             f'{"启用" if r["enabled"] else "停用"} {r["active_connections"]} '
             f'{r["upload_rate"]}/s {r["download_rate"]}/s '
             f'{r["bytes_up"]} {r["bytes_down"]} {r["note"]} {r["last_connect"] or "-"}'
@@ -792,7 +792,7 @@ def command_stats(args):
         print("ID 协议 用户名 状态 在线 上传速率 下载速率 累计上传 累计下载")
         for r in rows:
             print(
-                f'{r["id"]} {r["country_code"]} {r["protocol"]} {r["username"]} '
+                f'{r["id"]} {r["region_code"]} {r["protocol"]} {r["username"]} '
                 f'{"启用" if r["enabled"] else "停用"} {r["active_connections"]} '
                 f'{r["upload_rate"]} B/s {r["download_rate"]} B/s '
                 f'{r["bytes_up"]} B {r["bytes_down"]} B'
@@ -845,7 +845,7 @@ def build_parser():
     sub = p.add_subparsers(dest="command", required=True)
 
     add = sub.add_parser("add")
-    add.add_argument("--country", required=True, help="ISO 3166-1 alpha-2 国家代码")
+    add.add_argument("--region", required=True, help="ISO 3166-1 alpha-2 地区代码")
     add.add_argument("--protocol", choices=["socks5", "http"], required=True)
     add.add_argument("--username", required=True)
     add.add_argument("--note", default="")
@@ -882,8 +882,8 @@ def build_parser():
     delete.set_defaults(func=command_delete)
 
     serve = sub.add_parser("serve")
-    serve.add_argument("--config", required=True, help="国家专属 gateway 配置文件")
-    serve.add_argument("--country", default=None, help="国家代码；systemd 模板实例必须指定")
+    serve.add_argument("--config", required=True, help="地区专属 gateway 配置文件")
+    serve.add_argument("--region", default=None, help="地区代码；systemd 模板实例必须指定")
     serve.set_defaults(func=command_serve)
     return p
 
