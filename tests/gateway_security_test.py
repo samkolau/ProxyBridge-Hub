@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,6 +98,27 @@ class GatewaySecurityTests(unittest.IsolatedAsyncioTestCase):
             ))
             self.assertEqual(verify.call_count, MODULE.AUTH_FAILURE_LIMIT)
         self.assertTrue(self.gateway.auth_rate_limited("198.51.100.25"))
+
+    async def test_queued_authentication_hashes_stop_after_rate_limit(self):
+        writer = DummyWriter("198.51.100.26")
+
+        def slow_failure(*args):
+            time.sleep(0.003)
+            return None
+
+        with patch.object(MODULE, "verify_account", side_effect=slow_failure) as verify:
+            await asyncio.gather(*(
+                self.gateway.verify_client_account(
+                    writer, "JP", "socks5", "bad-user", "bad-password"
+                )
+                for _ in range(60)
+            ))
+        # A few already-running worker threads may finish after the threshold,
+        # but queued requests must re-check the limiter before starting a hash.
+        self.assertLessEqual(
+            verify.call_count,
+            MODULE.AUTH_FAILURE_LIMIT + MODULE.AUTH_HASH_CONCURRENCY,
+        )
 
     async def test_successful_authentication_clears_failure_history(self):
         writer = DummyWriter("203.0.113.8")

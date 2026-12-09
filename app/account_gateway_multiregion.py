@@ -625,6 +625,10 @@ class Gateway:
         if self.auth_rate_limited(client_ip):
             return None
         async with self.auth_semaphore:
+            # Re-check after waiting: queued requests must not keep running
+            # expensive hashes after this IP has crossed the failure threshold.
+            if self.auth_rate_limited(client_ip):
+                return None
             account = await asyncio.to_thread(
                 verify_account, self.db, region_code, protocol, username, password
             )
