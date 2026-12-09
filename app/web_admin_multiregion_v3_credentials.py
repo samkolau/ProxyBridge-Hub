@@ -228,6 +228,11 @@ APP_SHELL_STYLE = """
     --pbh-sidebar-width: 258px;
 }
 html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+.pbh-connection-examples { background:#101b2d !important; color:#e7eef8 !important; border-color:#33465f !important; }
+.pbh-connection-examples h3,.pbh-connection-examples p,.pbh-connection-examples strong { color:#e7eef8 !important; }
+.pbh-connection-examples code { background:#1b2940 !important; color:#d8b4fe !important; border:1px solid #3b4263 !important; }
+.pbh-brand-name { display:block; max-width:190px; white-space:normal; line-height:1.45; font-size:14px; }
+.pbh-brand-sub { display:block; white-space:normal; line-height:1.5; font-size:10px; }
 body {
     background: var(--pbh-bg) !important;
     color: var(--pbh-text) !important;
@@ -421,7 +426,7 @@ def inject_admin_shell(response):
     <aside class="pbh-sidebar" id="pbh-sidebar">
       <a class="pbh-brand" href="/">
         <span class="pbh-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.7 7.5 4.4 7.5-4.4M12 12v9"/></svg></span>
-        <span><span class="pbh-brand-name">ProxyBridge Hub</span><span class="pbh-brand-sub">PROXY OPERATIONS</span></span>
+        <span><span class="pbh-brand-name">多协议代理桥接与流量中转管理平台</span><span class="pbh-brand-sub">Multi-Protocol Proxy Gateway</span><span class="pbh-brand-sub">多协议上游 · 统一代理入口 · 智能路由与流量管理</span></span>
       </a>
       <div class="pbh-nav-label">工作台</div>
       <nav class="pbh-nav" aria-label="主导航">
@@ -431,17 +436,17 @@ def inject_admin_shell(response):
         <details class="pbh-nav-group" id="pbh-proxy-group" open>
           <summary><span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg></span>代理管理<span class="pbh-nav-chevron">›</span></summary>
           <div class="pbh-subnav">
-            <a class="pbh-nav-link" data-nav="regions" href="/#region-management">地区与上游</a>
-            <a class="pbh-nav-link" data-nav="nodes" href="/#node-management">节点管理</a>
             <a class="pbh-nav-link" data-nav="add-nodes" href="{url_for('add_nodes_page')}">添加节点</a>
-            <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">有效节点</a>
-            <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">检测失败节点</a>
+            <a class="pbh-nav-link" data-nav="nodes" href="/?view=nodes">节点管理</a>
+            <a class="pbh-nav-link" data-nav="active-nodes" href="{url_for('failed_nodes_page', status='active')}">　有效节点</a>
+            <a class="pbh-nav-link" data-nav="failed-nodes" href="{url_for('failed_nodes_page', status='failed')}">　检测失败节点</a>
+            <a class="pbh-nav-link" data-nav="regions" href="/?view=regions">地区与上游</a>
           </div>
         </details>
-        <a class="pbh-nav-link" data-nav="monitor" href="/#gateway-monitor">
+        <a class="pbh-nav-link" data-nav="monitor" href="/?view=monitor">
           <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>连接监控
         </a>
-        <a class="pbh-nav-link" data-nav="settings" href="/#proxy-public-address">
+        <a class="pbh-nav-link" data-nav="settings" href="/?view=settings">
           <span class="pbh-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 3.1-.2-.1a1.7 1.7 0 0 0-1.8.1l-.2.1h-3.6l-.1-.2a1.7 1.7 0 0 0-1.5-1h-.2l-3.1-1.8.1-.2a1.7 1.7 0 0 0-.1-1.8l-.1-.2V11l.2-.1a1.7 1.7 0 0 0 1-1.5v-.2l1.8-3.1.2.1a1.7 1.7 0 0 0 1.8-.1l.2-.1h3.6l.1.2a1.7 1.7 0 0 0 1.5 1h.2l3.1 1.8-.1.2a1.7 1.7 0 0 0 .1 1.8l.1.2z"/></svg></span>系统设置
         </a>
       </nav>
@@ -483,7 +488,9 @@ def inject_admin_shell(response):
 
       const path = window.location.pathname;
       const hash = window.location.hash;
-      let active = "dashboard";
+      const params = new URLSearchParams(window.location.search);
+      const view = path === "/" ? (params.get("view") || "dashboard") : "";
+      let active = view || "dashboard";
       if (path.startsWith("/region/") || hash === "#region-management") active = "regions";
       else if (path === "/nodes/add") active = "add-nodes";
       else if (path === "/nodes/active") active = "active-nodes";
@@ -491,6 +498,43 @@ def inject_admin_shell(response):
       else if (hash === "#node-management") active = "nodes";
       else if (hash === "#gateway-monitor") active = "monitor";
       else if (hash === "#proxy-public-address") active = "settings";
+
+      if (path === "/") {
+        const views = {
+          dashboard: ["使用流程（请按顺序操作）", "代理入口概况"],
+          monitor: ["实时连接监控"],
+          nodes: ["节点检测状态"],
+          regions: ["未分类节点", "地区分类管理与节点分布"],
+          settings: ["系统设置"]
+        };
+        const keep = views[view] || views.dashboard;
+        document.querySelectorAll(".pbh-main .section").forEach(section => {
+          const name = (section.querySelector("h2")?.textContent || "").trim();
+          if (!keep.includes(name)) section.remove();
+        });
+        const cards = document.querySelector(".pbh-main .cards");
+        if (cards) cards.style.display = view === "dashboard" ? "" : "none";
+        document.querySelectorAll(".pbh-main .cards .card").forEach(card => {
+          if ((card.querySelector(".label")?.textContent || "").trim() === "当前选择节点") card.remove();
+        });
+        document.querySelectorAll(".pbh-main .section").forEach(section => {
+          if ((section.querySelector("h2")?.textContent || "").trim() === "当前使用节点") section.remove();
+        });
+        if (view === "regions") {
+          const unclassified = [...document.querySelectorAll(".pbh-main .section")].find(x => (x.querySelector("h2")?.textContent || "").trim() === "未分类节点");
+          const region = [...document.querySelectorAll(".pbh-main .section")].find(x => (x.querySelector("h2")?.textContent || "").trim() === "地区分类管理与节点分布");
+          const form = region?.querySelector('form[action*="auto-group"]');
+          const panel = unclassified?.querySelector(".panel");
+          if (form && panel) { const wrap=form.parentElement; panel.insertBefore(form,panel.firstChild); wrap?.remove(); }
+        }
+        if (view === "settings") {
+          const section=[...document.querySelectorAll(".pbh-main .section")].find(x=>(x.querySelector("h2")?.textContent||"").trim()==="系统设置");
+          section?.querySelectorAll(".panel").forEach(panel=>{if((panel.textContent||"").includes("公网连接地址"))panel.remove();});
+        }
+        const names={dashboard:"仪表盘",monitor:"实时连接监控",nodes:"节点管理",regions:"地区与上游",settings:"系统设置"};
+        if(title) title.textContent=names[view]||names.dashboard;
+        document.title=(names[view]||names.dashboard)+" · Multi-Protocol Proxy Gateway";
+      }
 
       document.querySelectorAll(".pbh-nav-link[data-nav]").forEach(link => {
         const selected = link.dataset.nav === active;
@@ -3087,7 +3131,7 @@ DASHBOARD_HTML = """
             </ol>
             <p class="management-note" style="margin:10px 0 0;">可选访问方式：默认仅 VPS/Docker 内部访问；只有确实需要公网设备连接时，才切换为“允许外部设备连接”，并在云安全组/UFW 放行对应 TCP 端口。填写公网 IP/域名只是生成连接地址，不会自动开放公网监听。</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
-                <a class="btn" href="{{ url_for('add_nodes_page') }}">导入与检测节点</a>
+                
             </div>
         </div>
     </section>
@@ -3108,10 +3152,7 @@ DASHBOARD_HTML = """
             <div class="number">{{ data.regions|length }}</div>
         </div>
 
-        <div class="card">
-            <div class="label">当前选择节点</div>
-            <div class="number">{{ data.selected_nodes|length }}</div>
-        </div>
+        
     </section>
 
     <section class="section">
@@ -3695,19 +3736,8 @@ DASHBOARD_HTML = """
         </div>
     </section>
 
-    <section class="section" id="proxy-public-address">
+    <section class="section" id="admin-password">
         <h2>系统设置</h2>
-        <div class="panel" style="padding:18px">
-            <h3>公网连接地址</h3>
-            <p>当前配置：<strong>{{ public_proxy_host or '尚未设置' }}</strong></p>
-            <form method="POST" action="{{ url_for('set_proxy_public_host') }}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <input name="public_host" value="{{ public_proxy_host }}" placeholder="例如 proxy.example.com 或公网 IP" maxlength="253" style="min-width:260px;">
-                <button type="submit">保存公网连接地址</button>
-            </form>
-            <p class="muted" style="margin-top:12px">此地址用于生成外部代理连接示例，不会自动开放监听。请进入对应地区详情页，独立启用需要的内部或外部代理入口，并在云安全组/UFW 放行相应 TCP 端口。</p>
-        </div>
-
         <div class="panel" id="admin-password" style="padding:18px;margin-top:15px">
             <h3>修改管理员密码</h3>
             <p class="muted">修改后将使所有已登录的管理员会话失效，需要使用新密码重新登录。</p>
@@ -3737,6 +3767,7 @@ DASHBOARD_HTML = """
   const box = document.getElementById('gateway-monitor-content');
   const count = document.getElementById('gateway-connection-count');
   const updated = document.getElementById('gateway-monitor-updated');
+  if (!box || !count || !updated) return;
   const fmt = (n) => {
     n = Number(n || 0);
     const units = ['B','KB','MB','GB','TB'];
@@ -4251,7 +4282,7 @@ REGION_HTML = """
             </form>
         </div>
         <div class="panel" style="padding:18px 20px;overflow-x:auto;margin-top:12px;">
-            <div id="proxy-connection-examples" data-api="{{ proxy_examples_api }}" style="padding:14px 16px;margin-bottom:16px;border:1px solid var(--border,#d0d5dd);border-radius:9px;background:var(--soft,#f8fafc);">
+            <div id="proxy-connection-examples" class="pbh-connection-examples" data-api="{{ proxy_examples_api }}" style="padding:14px 16px;margin-bottom:16px;border:1px solid #33465f;border-radius:9px;background:#101b2d;color:#e7eef8;">
                 <h3 style="margin:0 0 8px;">连接地址示例 <span id="proxy-example-mode" class="status">内外入口（独立开关）</span></h3>
                 <p id="proxy-example-description" class="management-note">{{ proxy_examples.description }}</p>
                 <div id="proxy-example-list">
@@ -4259,7 +4290,7 @@ REGION_HTML = """
                     <div style="margin:8px 0;">
                         <strong>{{ item.label }} {{ item.protocol|upper }}</strong>
                         {% if item.uri %}
-                        <code style="display:block;overflow-wrap:anywhere;margin-top:4px;">{{ item.uri }}</code>
+                        <code style="display:block;overflow-wrap:anywhere;margin-top:4px;padding:9px 11px;border-radius:7px;background:#1b2940;color:#d8b4fe;border:1px solid #3b4263;">{{ item.uri }}</code>
                         {% else %}
                         <span class="status off">未配置公网连接地址</span>
                         {% endif %}
