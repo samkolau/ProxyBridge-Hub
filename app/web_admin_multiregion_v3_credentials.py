@@ -16,6 +16,8 @@ sing-box 节点管理后台 - 只读版
 """
 
 import sqlite3
+import ipaddress
+import urllib.request
 import subprocess
 import sys
 import secrets
@@ -67,6 +69,7 @@ PUBLIC_PROXY_HOST_PATH = CONFIG_DIR / "proxy-public-host.txt"
 ACCESS_MODE_PATH = Path("/var/lib/multiregion-proxy/access-mode.json")
 GATEWAY_HELPER = Path(os.environ.get("MULTIREGION_GATEWAY_HELPER", "/usr/local/sbin/multiregion-manage-region-gateway"))
 _pending_credentials = {}
+_PUBLIC_IP_CACHE = {"value": "", "expires": 0.0}
 
 HOST = "127.0.0.1"
 PORT = 5000
@@ -4633,8 +4636,35 @@ def _read_access_mode():
     return value if value in ("internal", "public") else "internal"
 
 
+def _detect_public_ip():
+    """通过 HTTPS 服务自动检测本机公网 IP，并缓存结果，避免频繁请求。"""
+    now = time.time()
+    if _PUBLIC_IP_CACHE["expires"] > now:
+        return _PUBLIC_IP_CACHE["value"]
+
+    detected = ""
+    for url in ("https://api.ipify.org", "https://checkip.amazonaws.com"):
+        try:
+            request_obj = urllib.request.Request(
+                url,
+                headers={"User-Agent": "ProxyBridge-Hub/1.0"},
+            )
+            with urllib.request.urlopen(request_obj, timeout=2) as response:
+                candidate = response.read(64).decode("ascii", errors="ignore").strip()
+            address = ipaddress.ip_address(candidate)
+            if address.is_global:
+                detected = str(address)
+                break
+        except Exception:
+            continue
+
+    _PUBLIC_IP_CACHE["value"] = detected
+    _PUBLIC_IP_CACHE["expires"] = now + (600 if detected else 60)
+    return detected
+
+
 def _public_proxy_host():
-    """读取管理员配置的对外 IP/域名；不把 0.0.0.0/127.0.0.1 当作公网地址。"""
+    """优先使用管理员保留的域名/地址配置；未配置时自动检测服务器公网 IP。"""
     value = ""
     if PUBLIC_PROXY_HOST_PATH.exists():
         try:
@@ -4644,9 +4674,9 @@ def _public_proxy_host():
     if not value:
         value = os.environ.get("PROXY_PUBLIC_HOST", "").strip()
     value = value.removeprefix("http://").removeprefix("https://").strip().strip("/")
-    if value in ("0.0.0.0", "127.0.0.1", "localhost", "::", ""):
-        return ""
-    return value
+    if value in ("0.0.0.0", "127.0.0.1", "localhost", "::"):
+        value = ""
+    return value or _detect_public_ip()
 
 
 def _store_one_time_credentials(payload):
@@ -4981,7 +5011,7 @@ def _get_region_proxy_examples(region_code, endpoints=None, access_mode=None):
             })
     description = "内部和外部入口可以独立运行。内部地址供 VPS/Docker 网桥内的服务使用；外部地址供远程设备使用，请只开放需要的 TCP 端口。"
     if not public_host:
-        description += " 尚未设置公网 IP/域名，因此外部连接示例暂不显示完整地址。"
+        description += " 无法自动检测服务器公网 IP；请检查 VPS 的出站 HTTPS 网络是否可用。"
     return {"mode": "dual", "host": public_host or "", "description": description, "examples": examples}
 
 
