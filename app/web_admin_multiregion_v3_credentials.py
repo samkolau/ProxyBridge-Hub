@@ -2894,7 +2894,119 @@ button.danger:hover {
 }
 
 
+/* 通用表格排序 */
+table thead th:not(.no-sort) {
+    cursor: pointer;
+    user-select: none;
+}
+table thead th:not(.no-sort):hover {
+    color: #2864c5;
+    background: #f0f5ff;
+}
+table thead th.sort-asc::after {
+    content: " ▲";
+    color: #2864c5;
+    font-size: 10px;
+}
+table thead th.sort-desc::after {
+    content: " ▼";
+    color: #2864c5;
+    font-size: 10px;
+}
+
 </style>
+
+<script>
+(() => {
+  const actionHeaders = /^(操作|处理|详情|手动检测|动作)$/;
+  const collator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
+  const parseValue = (raw) => {
+    const value = String(raw || '').trim().replace(/^#/, '').replace(/,/g, '');
+    if (!value || value === '-') return {kind:'empty', value:''};
+    const unit = value.match(/^(-?\\d+(?:\\.\\d+)?)\\s*(B|KB|MB|GB|TB)(?:\\/s)?$/i);
+    if (unit) {
+      const power = {B:0,KB:1,MB:2,GB:3,TB:4}[unit[2].toUpperCase()];
+      return {kind:'number', value:Number(unit[1]) * Math.pow(1024,power)};
+    }
+    if (/^-?\\d+(?:\\.\\d+)?%?$/.test(value)) {
+      return {kind:'number', value:parseFloat(value)};
+    }
+    if (/^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}/.test(value)) {
+      const timestamp=Date.parse(value.replace(/年|月/g,'-').replace('日',''));
+      if (Number.isFinite(timestamp)) return {kind:'date',value:timestamp};
+    }
+    return {kind:'text',value};
+  };
+  const sortableHeader = (th) => !actionHeaders.test((th.textContent || '').trim());
+  function sortTable(table, column, direction) {
+    const body = table.tBodies[0];
+    if (!body) return;
+    const allRows = Array.from(body.rows);
+    const rows = allRows.filter(row => !row.querySelector('td.empty') && !row.querySelector('td[colspan]'));
+    const fixedRows = allRows.filter(row => !rows.includes(row));
+    const values = rows.map((row,index) => ({
+      row,index,
+      parsed:parseValue(row.cells[column]?.innerText || row.cells[column]?.textContent || '')
+    }));
+    values.sort((a,b) => {
+      let result=0;
+      if (a.parsed.kind === 'empty' || b.parsed.kind === 'empty') {
+        result = a.parsed.kind === b.parsed.kind ? 0 : (a.parsed.kind === 'empty' ? 1 : -1);
+      } else if (a.parsed.kind === b.parsed.kind && (a.parsed.kind === 'number' || a.parsed.kind === 'date')) {
+        result = a.parsed.value - b.parsed.value;
+      } else {
+        result = collator.compare(String(a.parsed.value),String(b.parsed.value));
+      }
+      return (direction === 'desc' ? -result : result) || a.index-b.index;
+    });
+    values.forEach(item => body.appendChild(item.row));
+    fixedRows.forEach(row => body.appendChild(row));
+    table.querySelectorAll('thead th').forEach((th,index) => {
+      th.classList.remove('sort-asc','sort-desc');
+      th.removeAttribute('aria-sort');
+      if (index === column) {
+        th.classList.add(direction === 'asc' ? 'sort-asc' : 'sort-desc');
+        th.setAttribute('aria-sort', direction === 'asc' ? 'ascending' : 'descending');
+      }
+    });
+    table.dataset.sortColumn=String(column);
+    table.dataset.sortDirection=direction;
+  }
+  function decorateTables(root=document) {
+    if (root.matches?.('table')) decorateOneTable(root);
+    root.querySelectorAll?.('table').forEach(decorateOneTable);
+  }
+  function decorateOneTable(table) {
+    table.querySelectorAll('thead th').forEach(th => {
+      if (sortableHeader(th)) th.title='点击按此列排序（再次点击切换升序/降序）';
+      else th.classList.add('no-sort');
+    });
+    if (table.dataset.sortColumn !== undefined) {
+      sortTable(table,Number(table.dataset.sortColumn),table.dataset.sortDirection || 'asc');
+    }
+  }
+  document.addEventListener('click', event => {
+    const th=event.target.closest?.('table thead th');
+    if (!th || !sortableHeader(th)) return;
+    const table=th.closest('table');
+    const column=Array.from(th.parentElement.children).indexOf(th);
+    const direction=table.dataset.sortColumn === String(column) && table.dataset.sortDirection === 'asc' ? 'desc' : 'asc';
+    sortTable(table,column,direction);
+  });
+  document.addEventListener('DOMContentLoaded',() => {
+    decorateTables();
+    const observer=new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1) decorateTables(node);
+        }
+      }
+    });
+    observer.observe(document.body,{childList:true,subtree:true});
+  });
+})();
+</script>
+
 """
 
 
