@@ -3848,6 +3848,12 @@ REGION_HTML = """
                         <li style="margin:6px 0;">{{ item }}</li>
                     {% endfor %}
                     </ol>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                        {% if not data.node_count or not data.profile_nodes %}
+                        <a class="btn" href="{{ url_for('add_nodes_page') }}">前往导入 / 检测节点</a>
+                        {% endif %}
+                        <a class="btn" href="#region-upstreams">前往上游线路管理</a>
+                    </div>
                 </div>
             {% else %}
                 <p class="status good">前置条件检查通过：至少有一条启用的上游线路，其绑定节点检测成功且出口地区匹配。</p>

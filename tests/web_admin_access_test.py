@@ -45,6 +45,8 @@ class WebAdminAccessTests(unittest.TestCase):
         self.assertIn("检测成功", self.source)
         self.assertIn("启动前自动检查", self.source)
         self.assertIn("检查配置并一键启动此地区代理", self.source)
+        self.assertIn("前往导入 / 检测节点", self.source)
+        self.assertIn("前往上游线路管理", self.source)
         self.assertLess(
             self.source.index("blockers = region_activation_blockers(data)"),
             self.source.index("success, message = activate_region_gateway(code)"),
