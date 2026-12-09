@@ -2971,6 +2971,11 @@ table thead th.sort-desc::after {
     });
     table.dataset.sortColumn=String(column);
     table.dataset.sortDirection=direction;
+    const stableContainer=table.closest('[id]');
+    if (stableContainer) {
+      stableContainer.dataset.tableSortColumn=String(column);
+      stableContainer.dataset.tableSortDirection=direction;
+    }
   }
   function decorateTables(root=document) {
     if (root.matches?.('table')) decorateOneTable(root);
@@ -2981,6 +2986,13 @@ table thead th.sort-desc::after {
       if (sortableHeader(th)) th.title='点击按此列排序（再次点击切换升序/降序）';
       else th.classList.add('no-sort');
     });
+    if (table.dataset.sortColumn === undefined) {
+      const stableContainer=table.closest('[id]');
+      if (stableContainer && stableContainer.dataset.tableSortColumn !== undefined) {
+        table.dataset.sortColumn=stableContainer.dataset.tableSortColumn;
+        table.dataset.sortDirection=stableContainer.dataset.tableSortDirection || 'asc';
+      }
+    }
     if (table.dataset.sortColumn !== undefined) {
       sortTable(table,Number(table.dataset.sortColumn),table.dataset.sortDirection || 'asc');
     }
