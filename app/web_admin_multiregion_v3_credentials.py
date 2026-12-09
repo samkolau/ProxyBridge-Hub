@@ -2626,7 +2626,7 @@ DASHBOARD_HTML = """
 
 <header>
     <h1>多协议代理桥接与流量中转管理平台</h1>
-    <p class="brand-subtitle">ProxyBridge Hub — Multi-Protocol Proxy Gateway</p>
+    <p class="brand-subtitle">Multi-Protocol Proxy Gateway</p>
     <p>多协议上游 · 统一代理入口 · 智能路由与流量管理</p>
 </header>
 
