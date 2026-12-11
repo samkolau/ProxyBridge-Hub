@@ -443,7 +443,7 @@ def inject_admin_shell(response):
     # Favicon 声明同时覆盖登录页和已登录页面。
     if 'rel="icon"' not in html.lower():
         html = re.sub(
-            r"(<head\\b[^>]*>)",
+            r"(<head\b[^>]*>)",
             lambda m: m.group(1) + '<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1"><link rel="alternate icon" href="/favicon.ico?v=1">',
             html,
             count=1,
