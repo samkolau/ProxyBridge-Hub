@@ -725,6 +725,7 @@ def get_dashboard_data():
 
         endpoint_rows = conn.execute("""
             SELECT
+                g.id AS group_id,
                 g.region_code,
                 g.name AS region_name,
                 e.protocol,
@@ -3813,6 +3814,7 @@ DASHBOARD_HTML = """
                         <th>协议</th>
                         <th>状态</th>
                         <th>监听地址</th>
+                        <th>快速入口</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -3833,6 +3835,9 @@ DASHBOARD_HTML = """
                             {% else %}
                                 未分配端口
                             {% endif %}
+                        </td>
+                        <td>
+                            <a href="{{ url_for('region_detail', group_id=item.group_id) }}">节点详情</a>
                         </td>
                     </tr>
                     {% endfor %}
