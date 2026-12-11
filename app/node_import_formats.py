@@ -81,8 +81,17 @@ def _convert_clash_proxy(proxy, index):
             outbound["security"] = str(proxy.get("cipher") or "auto")
         if protocol == "vless" and proxy.get("flow"):
             outbound["flow"] = str(proxy["flow"])
-        if _truth(proxy.get("tls")) or proxy.get("servername") or proxy.get("sni"):
-            outbound["tls"] = _tls(proxy)
+        reality_opts = proxy.get("reality-opts") or proxy.get("reality_opts") or {}
+        if _truth(proxy.get("tls")) or proxy.get("servername") or proxy.get("sni") or reality_opts:
+            tls = _tls(proxy)
+            if protocol == "vless" and isinstance(reality_opts, dict):
+                public_key = reality_opts.get("public-key") or reality_opts.get("public_key")
+                short_id = reality_opts.get("short-id") or reality_opts.get("short_id")
+                if public_key:
+                    tls["reality"] = {"enabled": True, "public_key": str(public_key)}
+                    if short_id:
+                        tls["reality"]["short_id"] = str(short_id)
+            outbound["tls"] = tls
         _transport(proxy, outbound, protocol)
     elif protocol in ("trojan", "anytls", "hysteria2", "hy2"):
         password = proxy.get("password")
@@ -186,7 +195,7 @@ def parse_import_content(text, parse_link, read_singbox_json):
             pass
 
     # Clash YAML (safe_load only; no custom constructors).
-    if re.search(r"(?m)^\s*proxies\s*:", source) or source.lstrip().startswith("- {"):
+    if re.search(r"(?m)^\s*proxies\s*:", source) or re.match(r"(?s)^\s*-\s+", source):
         try:
             import yaml
         except ImportError as exc:
