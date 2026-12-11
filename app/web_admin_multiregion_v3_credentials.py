@@ -210,7 +210,7 @@ def check_csrf_token():
 
 @app.before_request
 def require_admin_login():
-    if request.endpoint in ("admin_login", "admin_healthz", "favicon") or request.endpoint is None:
+    if request.endpoint in ("admin_login", "admin_healthz", "favicon", "favicon_svg") or request.endpoint is None:
         return None
     if not session.get("admin_authenticated"):
         return redirect(url_for("admin_login", next=request.path))
