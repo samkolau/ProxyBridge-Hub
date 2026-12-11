@@ -18,6 +18,8 @@ sing-box 节点管理后台 - 只读版
 import sqlite3
 import ipaddress
 import urllib.request
+import http.client
+import socket
 import subprocess
 import sys
 import secrets
@@ -30,7 +32,7 @@ import json
 import hashlib
 import getpass
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import pycountry
 from babel import Locale
 
@@ -75,6 +77,7 @@ HOST = "127.0.0.1"
 PORT = 5000
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 + 64 * 1024
 
 # 只有安装器明确配置了受信任的本机反向代理时才信任转发头。
 # 公网 HTTP 直连和 SSH/本机模式不能信任客户端自行伪造的 X-Forwarded-*。
@@ -3109,7 +3112,7 @@ a {
 <body>
 <header>
     <h2>添加节点</h2>
-    <div>粘贴分享链接，自动导入、检测出口并分配地区分类</div>
+    <div>多格式节点导入 · 自动解析、检测出口并分配地区分类</div>
 </header>
 
 <main>
@@ -3130,15 +3133,38 @@ a {
             如果相同节点已存在，数据库不会重复新增；已有节点若检测失败或未识别地区，会自动重新检测。
         </div>
 
-        <form method="post" enctype="multipart/form-data" onsubmit="return confirm('确认导入这些节点？导入后会逐个检测新节点。');">
+        <div class="notice">
+            支持自动识别协议分享链接、Clash YAML（proxies）、Base64 订阅文本、sing-box JSON。<br>
+            支持 VMess、VLESS、Trojan、Shadowsocks、Hysteria2、AnyTLS、TUIC、SOCKS5、HTTP 等协议。<br>
+            可粘贴内容、填写 HTTPS 订阅 URL，或上传 .yaml / .yml / .json / .txt 文件。<br>
+            导入内容上限 2 MiB；订阅 URL 不跟随跳转，并拒绝解析到非公网地址的域名。<br>
+            解析后仍沿用现有节点去重、逐个检测出口 IP 和地区自动归类流程。
+        </div>
+
+        <h3>方式一：粘贴节点或订阅内容</h3>
+        <form method="post" onsubmit="return confirm('确认解析并导入粘贴的内容？导入后会逐个检测节点。');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-
-            <textarea name="links" placeholder="在这里粘贴节点分享链接，每行一条……"></textarea>
-            <p style="margin:14px 0 6px;font-weight:bold;">或上传 sing-box JSON 文件</p>
-            <input type="file" name="singbox_json" accept=".json,application/json">
-
+            <textarea name="links" placeholder="可粘贴 vmess://、vless:// 等链接；也可粘贴完整 Clash YAML、Base64 订阅或 sing-box JSON……"></textarea>
             <div class="actions">
-                <button type="submit">导入并检测节点</button>
+                <button type="submit">识别格式并导入检测</button>
+            </div>
+        </form>
+
+        <h3 style="margin-top:26px;">方式二：通过 HTTPS 订阅地址导入</h3>
+        <form method="post" onsubmit="return confirm('确认由服务器获取此 HTTPS 订阅并导入节点？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="url" name="subscription_url" required placeholder="https://example.com/subscribe?token=..." style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:6px;">
+            <div class="actions">
+                <button type="submit">获取订阅并导入检测</button>
+            </div>
+        </form>
+
+        <h3 style="margin-top:26px;">方式三：上传配置文件</h3>
+        <form method="post" enctype="multipart/form-data" onsubmit="return confirm('确认解析并导入上传的配置文件？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="file" name="node_file" accept=".yaml,.yml,.json,.txt,.conf,.list" required>
+            <div class="actions">
+                <button type="submit">上传并导入检测</button>
                 <a href="{{ url_for('dashboard') }}">取消</a>
             </div>
         </form>
@@ -4547,7 +4573,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
         with log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(
                 f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
-                f"开始导入并检测：本次提交 {valid_count} 条节点，导入类型：{'sing-box JSON' if import_kind == 'import-json' else '分享链接'}。\n"
+                f"开始导入并检测：提交内容约 {valid_count} 行，导入类型：{'sing-box JSON' if import_kind == 'import-json' else '自动识别多格式' if import_kind == 'import-mixed' else '分享链接'}。\n"
             )
             log_file.flush()
             process = subprocess.Popen(
@@ -4590,7 +4616,6 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
                 for row in groups
             }
             assigned = unclassified = failed = 0
-            duplicates_or_existing = valid_count - len(new_nodes)
             for node in new_nodes:
                 if node["status"] != "active":
                     if node["status"] == "failed":
@@ -4612,9 +4637,8 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
 
         summary = (
             "导入检测完成：\n"
-            f"本次提交：{valid_count} 条链接\n"
+            f"输入非空行：{valid_count} 行（YAML / Base64 等格式的节点数量以解析日志为准）\n"
             f"新增节点：{len(new_nodes)} 条\n"
-            f"未新增（重复、无效或不支持）：{max(0, duplicates_or_existing)} 条\n"
             f"自动分配地区分类：{assigned} 条\n"
             f"检测失败：{failed} 条\n"
             f"暂未归类：{unclassified} 条"
@@ -4633,6 +4657,75 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
             pass
 
 
+def _fetch_subscription_content(url):
+    """Fetch a bounded HTTPS subscription using a DNS-validated, pinned public IP."""
+    parsed = urlsplit((url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("订阅地址必须使用 HTTPS，并包含有效域名。")
+    if parsed.username or parsed.password:
+        raise ValueError("订阅 URL 不允许在地址中嵌入用户名或密码。")
+    if parsed.port not in (None, 443):
+        raise ValueError("订阅地址仅允许 HTTPS 默认端口 443。")
+    try:
+        addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"无法解析订阅域名：{exc}") from exc
+    public_ips = []
+    for item in addresses:
+        address = ipaddress.ip_address(item[4][0].split("%", 1)[0])
+        if not address.is_global:
+            raise ValueError("订阅域名解析到了非公网地址，已拒绝访问。")
+        if str(address) not in public_ips:
+            public_ips.append(str(address))
+    if not public_ips:
+        raise ValueError("订阅域名没有可用的公网 DNS 地址。")
+    pinned_ip = public_ips[0]
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def __init__(self, host, **kwargs):
+            super().__init__(host, **kwargs)
+
+        def connect(self):
+            sock = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPSConnection, req)
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    request_obj = urllib.request.Request(
+        url.strip(),
+        headers={
+            "User-Agent": "ProxyBridge-Hub/1.0",
+            "Accept": "text/plain, application/yaml, application/json, */*",
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PinnedHTTPSHandler, _NoRedirect)
+    try:
+        with opener.open(request_obj, timeout=15) as response:
+            if response.getcode() != 200:
+                raise ValueError(f"订阅服务器返回 HTTP {response.getcode()}。")
+            data = response.read(2 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            raise ValueError("订阅地址返回了跳转。为避免不安全的跨站跳转，请使用最终 HTTPS 订阅地址。") from exc
+        raise ValueError(f"获取订阅失败：HTTP {exc.code}") from exc
+    except Exception as exc:
+        raise ValueError(f"获取订阅失败：{exc}") from exc
+    if len(data) > 2 * 1024 * 1024:
+        raise ValueError("订阅内容超过 2 MiB 限制。")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("订阅内容不是有效的 UTF-8 文本。") from exc
+
+
 @app.route("/nodes/add", methods=["GET", "POST"])
 def add_nodes_page():
     if request.method == "GET":
@@ -4649,57 +4742,46 @@ def add_nodes_page():
             check_history=check_history,
         )
 
-    raw_text = request.form.get("links", "")
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    json_upload = request.files.get("singbox_json")
-    has_json_upload = bool(json_upload and json_upload.filename)
-    if has_json_upload and lines:
-        flash("分享链接和 JSON 文件请分开提交，一次只选择一种导入方式。", "error")
-        return redirect(url_for("add_nodes_page"))
-    if not has_json_upload and not lines:
-        flash("请粘贴分享链接或选择 sing-box JSON 文件。", "error")
+    raw_text = request.form.get("links", "").strip()
+    subscription_url = request.form.get("subscription_url", "").strip()
+    upload = request.files.get("node_file") or request.files.get("singbox_json")
+    has_upload = bool(upload and upload.filename)
+    supplied = sum(bool(x) for x in (raw_text, subscription_url, has_upload))
+    if supplied != 1:
+        flash("请只选择一种导入方式：粘贴内容、订阅 URL 或上传文件。", "error")
         return redirect(url_for("add_nodes_page"))
 
-    import_kind = "import"
-    valid_links = []
-    rejected = []
-    valid_count = 0
-    upload_bytes = None
-    if has_json_upload:
-        if not json_upload.filename.lower().endswith(".json"):
-            flash("请上传 .json 格式的 sing-box 配置文件。", "error")
-            return redirect(url_for("add_nodes_page"))
-        upload_bytes = json_upload.read()
-        if not upload_bytes:
-            flash("上传的 JSON 文件为空。", "error")
-            return redirect(url_for("add_nodes_page"))
-        try:
-            json_data = json.loads(upload_bytes.decode("utf-8-sig"))
-            json_outbounds = json_data if isinstance(json_data, list) else json_data.get("outbounds") if isinstance(json_data, dict) else None
-            if not isinstance(json_outbounds, list):
-                raise ValueError("顶层必须是包含 outbounds 数组的 sing-box 配置，或 outbound 数组")
-            valid_count = len(json_outbounds)
-        except Exception as exc:
-            flash(f"JSON 文件格式无效：{exc}", "error")
-            return redirect(url_for("add_nodes_page"))
-        import_kind = "import-json"
-    else:
-        supported = {
-            "vless", "vmess", "hysteria2", "hy2", "trojan", "ss",
-            "http", "https", "socks", "socks5", "tuic", "anytls",
-        }
-        for line in lines:
-            if line.startswith("#"):
-                continue
-            scheme = line.partition("://")[0].lower()
-            if scheme in supported:
-                valid_links.append(line)
-            else:
-                rejected.append(scheme or "未知格式")
-        if not valid_links:
-            flash("没有找到支持的节点分享链接。", "error")
-            return redirect(url_for("add_nodes_page"))
-        valid_count = len(valid_links)
+    try:
+        if subscription_url:
+            source_text = _fetch_subscription_content(subscription_url)
+            source_label = "订阅 URL"
+        elif has_upload:
+            suffix = Path(upload.filename).suffix.lower()
+            if suffix not in {".yaml", ".yml", ".json", ".txt", ".conf", ".list"}:
+                flash("文件格式不支持，请上传 YAML、JSON 或文本文件。", "error")
+                return redirect(url_for("add_nodes_page"))
+            data = upload.read(2 * 1024 * 1024 + 1)
+            if not data:
+                flash("上传文件为空。", "error")
+                return redirect(url_for("add_nodes_page"))
+            if len(data) > 2 * 1024 * 1024:
+                flash("上传文件超过 2 MiB 限制。", "error")
+                return redirect(url_for("add_nodes_page"))
+            source_text = data.decode("utf-8-sig")
+            source_label = f"上传文件：{upload.filename}"
+        else:
+            source_text = raw_text
+            source_label = "粘贴内容"
+    except (UnicodeDecodeError, ValueError) as exc:
+        flash(f"无法读取导入内容：{exc}", "error")
+        return redirect(url_for("add_nodes_page"))
+
+    if not source_text.strip():
+        flash("导入内容为空。", "error")
+        return redirect(url_for("add_nodes_page"))
+    if len(source_text.encode("utf-8")) > 2 * 1024 * 1024:
+        flash("导入内容超过 2 MiB 限制。", "error")
+        return redirect(url_for("add_nodes_page"))
 
     job_dir = DATA_DIR / "jobs"
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -4722,56 +4804,38 @@ def add_nodes_page():
 
         import_dir = DATA_DIR / "tmp"
         import_dir.mkdir(parents=True, exist_ok=True)
-        if has_json_upload:
-            with tempfile.NamedTemporaryFile(
-                mode="wb", suffix=".json", prefix="web-singbox-import-",
-                dir=str(import_dir), delete=False,
-            ) as handle:
-                handle.write(upload_bytes)
-                temp_path = Path(handle.name)
-        else:
-            nodes_file = DATA_DIR / "nodes.txt"
-            if nodes_file.exists() and nodes_file.stat().st_size > 0:
-                with nodes_file.open("rb") as handle:
-                    handle.seek(-1, os.SEEK_END)
-                    last_byte = handle.read(1)
-                with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
-                    if last_byte not in (b"\n", b"\r"):
-                        handle.write("\n")
-                    handle.write("\n".join(valid_links) + "\n")
-            else:
-                with nodes_file.open("a", encoding="utf-8", newline="\n") as handle:
-                    handle.write("\n".join(valid_links) + "\n")
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", suffix=".txt",
-                prefix="web-import-", dir=str(import_dir), delete=False,
-            ) as handle:
-                handle.write("\n".join(valid_links) + "\n")
-                temp_path = Path(handle.name)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".txt",
+            prefix="web-multiformat-import-", dir=str(import_dir), delete=False,
+        ) as handle:
+            handle.write(source_text)
+            temp_path = Path(handle.name)
+        os.chmod(temp_path, 0o600)
 
+        nonempty_lines = sum(1 for line in source_text.splitlines() if line.strip())
         append_node_check_history(
-            f"收到导入任务：{valid_count} 条节点，类型：{'sing-box JSON' if has_json_upload else '分享链接'}，准备逐条检测。"
+            f"收到导入任务：来源：{source_label}；内容 {len(source_text.encode('utf-8'))} 字节，"
+            f"{nonempty_lines} 个非空文本行。正在自动识别格式并准备逐条检测。"
         )
         worker = threading.Thread(
             target=run_import_detection_job,
-            args=(temp_path, previous_max_id, valid_count, rejected, import_kind),
+            args=(temp_path, previous_max_id, nonempty_lines, [], "import-mixed"),
             daemon=True,
             name="node-import-detection",
         )
         worker.start()
         flash(
-            f"已提交 {valid_count} 条节点，后台检测已启动。"
-            "检测结果会逐条实时显示在下方记录区。",
+            "导入任务已提交，系统将自动识别协议链接、Base64、Clash YAML 或 sing-box JSON，"
+            "解析后逐个检测出口并自动归类。详情见下方过程记录。",
             "success",
         )
     except Exception as exc:
         if temp_path and temp_path.exists():
             temp_path.unlink(missing_ok=True)
-        app.logger.exception("创建节点导入任务失败")
+        app.logger.exception("创建多格式节点导入任务失败")
         flash(f"添加节点时发生错误：{exc}", "error")
 
     return redirect(url_for("add_nodes_page"))
-
 
 @app.route("/healthz")
 def admin_healthz():

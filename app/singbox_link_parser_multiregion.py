@@ -629,6 +629,20 @@ def import_json_nodes(args):
     return import_outbound_records(args, parsed, errors, "sing-box JSON")
 
 
+def import_mixed_nodes(args):
+    try:
+        from node_import_formats import parse_import_content
+        source = args.input.read_text(encoding="utf-8-sig")
+        parsed, errors, detected_format = parse_import_content(
+            source, parse_link, read_singbox_json
+        )
+    except Exception as exc:
+        print(f"多格式导入失败：{exc}")
+        return 1
+    print(f"自动识别输入格式：{detected_format}")
+    return import_outbound_records(args, parsed, errors, detected_format)
+
+
 def find_executable(value, fallback):
     candidate = value or fallback
     found = shutil.which(candidate)
@@ -2875,6 +2889,12 @@ def main():
     p_import_json.add_argument("--no-detect", action="store_true", help="导入后暂不检测")
     p_import_json.add_argument("--timeout", type=int, default=20)
     p_import_json.set_defaults(func=import_json_nodes)
+
+    p_import_mixed = sub.add_parser("import-mixed", help="自动识别分享链接、Base64、Clash YAML 或 sing-box JSON")
+    p_import_mixed.add_argument("-i", "--input", type=Path, required=True)
+    p_import_mixed.add_argument("--no-detect", action="store_true", help="导入后暂不检测")
+    p_import_mixed.add_argument("--timeout", type=int, default=20)
+    p_import_mixed.set_defaults(func=import_mixed_nodes)
 
     p_detect = sub.add_parser("detect", help="检测尚未成功识别的节点")
     p_detect.add_argument("--timeout", type=int, default=20)
