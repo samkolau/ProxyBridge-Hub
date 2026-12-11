@@ -3131,15 +3131,38 @@ a {
             如果相同节点已存在，数据库不会重复新增；已有节点若检测失败或未识别地区，会自动重新检测。
         </div>
 
-        <form method="post" enctype="multipart/form-data" onsubmit="return confirm('确认导入这些节点？导入后会逐个检测新节点。');">
+        <div class="notice">
+            支持自动识别协议分享链接、Clash YAML（proxies）、Base64 订阅文本、sing-box JSON。<br>
+            支持 VMess、VLESS、Trojan、Shadowsocks、Hysteria2、AnyTLS、TUIC、SOCKS5、HTTP 等协议。<br>
+            可粘贴内容、填写 HTTPS 订阅 URL，或上传 .yaml / .yml / .json / .txt 文件。<br>
+            导入内容上限 2 MiB；订阅 URL 不跟随跳转，并拒绝解析到非公网地址的域名。<br>
+            解析后仍沿用现有节点去重、逐个检测出口 IP 和地区自动归类流程。
+        </div>
+
+        <h3>方式一：粘贴节点或订阅内容</h3>
+        <form method="post" onsubmit="return confirm('确认解析并导入粘贴的内容？导入后会逐个检测节点。');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-
-            <textarea name="links" placeholder="在这里粘贴节点分享链接，每行一条……"></textarea>
-            <p style="margin:14px 0 6px;font-weight:bold;">或上传 sing-box JSON 文件</p>
-            <input type="file" name="singbox_json" accept=".json,application/json">
-
+            <textarea name="links" placeholder="可粘贴 vmess://、vless:// 等链接；也可粘贴完整 Clash YAML、Base64 订阅或 sing-box JSON……"></textarea>
             <div class="actions">
-                <button type="submit">导入并检测节点</button>
+                <button type="submit">识别格式并导入检测</button>
+            </div>
+        </form>
+
+        <h3 style="margin-top:26px;">方式二：通过 HTTPS 订阅地址导入</h3>
+        <form method="post" onsubmit="return confirm('确认由服务器获取此 HTTPS 订阅并导入节点？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="url" name="subscription_url" required placeholder="https://example.com/subscribe?token=..." style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:6px;">
+            <div class="actions">
+                <button type="submit">获取订阅并导入检测</button>
+            </div>
+        </form>
+
+        <h3 style="margin-top:26px;">方式三：上传配置文件</h3>
+        <form method="post" enctype="multipart/form-data" onsubmit="return confirm('确认解析并导入上传的配置文件？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="file" name="node_file" accept=".yaml,.yml,.json,.txt,.conf,.list" required>
+            <div class="actions">
+                <button type="submit">上传并导入检测</button>
                 <a href="{{ url_for('dashboard') }}">取消</a>
             </div>
         </form>
@@ -4548,7 +4571,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
         with log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(
                 f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n"
-                f"开始导入并检测：本次提交 {valid_count} 条节点，导入类型：{'sing-box JSON' if import_kind == 'import-json' else '分享链接'}。\n"
+                f"开始导入并检测：提交内容约 {valid_count} 行，导入类型：{'sing-box JSON' if import_kind == 'import-json' else '自动识别多格式' if import_kind == 'import-mixed' else '分享链接'}。\n"
             )
             log_file.flush()
             process = subprocess.Popen(
