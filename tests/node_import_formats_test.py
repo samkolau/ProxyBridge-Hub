@@ -88,6 +88,55 @@ class MultiFormatImportTests(unittest.TestCase):
         self.assertEqual(outbound["transport"]["type"], "ws")
         self.assertEqual(outbound["transport"]["headers"]["Host"], "cdn.example.com")
 
+    def test_clash_shadowsocks_obfs_plugin(self):
+        source = """proxies:
+  - name: 香港 01
+    type: ss
+    server: ss.example.com
+    port: 12022
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: http
+      host: cdn.example.com
+    udp: true
+  - name: 香港 02
+    type: ss
+    server: ss.example.com
+    port: 12023
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: tls.example.com
+"""
+        parsed, errors, detected = parse_import_content(source, fake_parse_link, fake_read_json)
+        self.assertEqual(detected, "Clash YAML")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(parsed), 2)
+        first = parsed[0][1]
+        self.assertEqual(first["type"], "shadowsocks")
+        self.assertEqual(first["plugin"], "obfs-local")
+        self.assertEqual(first["plugin_opts"], "obfs=http;obfs-host=cdn.example.com")
+        self.assertNotIn("network", first)
+        self.assertEqual(parsed[1][1]["plugin_opts"], "obfs=tls;obfs-host=tls.example.com")
+
+    def test_clash_shadowsocks_rejects_unknown_plugin(self):
+        source = """proxies:
+  - name: unsupported
+    type: ss
+    server: ss.example.com
+    port: 12022
+    cipher: aes-128-gcm
+    password: secret
+    plugin: v2ray-plugin
+"""
+        parsed, errors, _ = parse_import_content(source, fake_parse_link, fake_read_json)
+        self.assertEqual(parsed, [])
+        self.assertIn("暂不支持 Clash Shadowsocks 插件", errors[0][1])
+
     def test_base64_subscription(self):
         raw = "vless://00000000-0000-0000-0000-000000000000@example.com:443#test"
         source = base64.b64encode(raw.encode()).decode()
