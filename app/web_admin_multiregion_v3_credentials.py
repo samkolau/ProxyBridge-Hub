@@ -21,6 +21,7 @@ import urllib.request
 import http.client
 import socket
 import subprocess
+import signal
 import sys
 import secrets
 import hmac
@@ -1084,6 +1085,65 @@ def node_check_history_api():
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     return response
+
+
+@app.route("/nodes/check-stop", methods=["POST"])
+def stop_node_check_job():
+    """Stop the active node-check process group and discard its remaining queue."""
+    job_dir = DATA_DIR / "jobs"
+    pid_path = job_dir / "node-check.pid"
+    if not pid_path.exists():
+        flash("当前没有正在运行的检测任务。", "error")
+        return redirect(url_for("add_nodes_page"))
+
+    try:
+        pid = int(pid_path.read_text(encoding="ascii").strip())
+        command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(
+            b"\\x00", b" "
+        ).decode("utf-8", "replace")
+        if str(MAIN_SCRIPT) not in command_line or not any(
+            token in command_line for token in ("node", "import")
+        ):
+            if pid_path.exists() and pid_path.read_text(encoding="ascii").strip() == str(pid):
+                pid_path.unlink(missing_ok=True)
+            flash("检测进程已结束或状态已过期。", "error")
+            return redirect(url_for("add_nodes_page"))
+
+        # 检测子进程使用 start_new_session=True，PID 同时是其独立进程组 ID。
+        os.killpg(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                Path(f"/proc/{pid}/cmdline").read_bytes()
+            except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
+                break
+            time.sleep(0.1)
+
+        # 防止 CLI 已退出但其启动的 sing-box 子进程仍留在同一进程组。
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+        if pid_path.exists() and pid_path.read_text(encoding="ascii").strip() == str(pid):
+            pid_path.unlink(missing_ok=True)
+        append_node_check_history(
+            f"已停止当前检测任务（PID {pid}）；本批次尚未检测的节点已取消，已完成结果保留。"
+        )
+        flash("当前检测任务已停止，剩余待检测节点已取消。现在可以立即导入新批次。", "success")
+    except (ValueError, ProcessLookupError, FileNotFoundError):
+        try:
+            pid_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        flash("检测任务已经结束，无需停止。", "error")
+    except PermissionError:
+        flash("没有权限停止检测进程，请检查后台服务运行用户。", "error")
+    except Exception as exc:
+        app.logger.exception("停止节点检测任务失败")
+        flash(f"停止检测任务失败：{exc}", "error")
+
+    return redirect(url_for("add_nodes_page"))
 
 
 @app.route("/nodes/check-history/clear", methods=["POST"])
@@ -3211,6 +3271,10 @@ a {
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit">重新检测全部节点</button>
             </form>
+            <form method="post" action="{{ url_for('stop_node_check_job') }}" onsubmit="return confirm('确定停止当前检测任务？正在检测的节点会被中止，本批次剩余节点不再检测；已完成结果和节点数据库保留。');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button id="stop-check-task-button" type="submit" disabled style="background:#b42318">停止当前检测任务</button>
+            </form>
             <form method="post" action="{{ url_for('clear_node_check_history') }}" onsubmit="return confirm('只清空检测过程记录，不删除节点数据库，确定继续？');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" style="background:#64748b">清空检测记录</button>
@@ -3229,6 +3293,7 @@ a {
 (() => {
     const output = document.getElementById("check-history-output");
     const status = document.getElementById("check-task-status");
+    const stopButton = document.getElementById("stop-check-task-button");
     const historyUrl = {{ url_for('node_check_history_api')|tojson }};
     const emptyText = "暂时没有检测记录。导入或重新检测节点后，过程会显示在这里。";
     let previousHistory = null;
@@ -3253,6 +3318,7 @@ a {
             status.textContent = data.running
                 ? "检测任务正在运行（PID " + data.pid + "），记录每秒自动更新并滚动到最新输出。"
                 : (nextHistory ? "检测任务当前未运行，已显示最新过程记录。" : "当前没有检测任务，也没有检测记录。");
+            if (stopButton) stopButton.disabled = !data.running;
         } catch (error) {
             status.textContent = "暂时无法读取检测状态，将自动重试：" + error.message;
         }
@@ -4620,9 +4686,14 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
             return_code = process.wait()
 
         if return_code != 0:
-            append_node_check_history(
-                f"导入检测程序执行失败，退出代码：{return_code}。"
-            )
+            if return_code < 0:
+                append_node_check_history(
+                    f"检测任务已停止（收到信号 {-return_code}），未继续处理剩余节点。"
+                )
+            else:
+                append_node_check_history(
+                    f"导入检测程序执行失败，退出代码：{return_code}。"
+                )
             return
 
         with sqlite3.connect(str(DB_PATH), timeout=30) as conn:
@@ -4680,9 +4751,11 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
         append_node_check_history(f"后台导入检测任务异常：{exc}")
     finally:
         temp_path.unlink(missing_ok=True)
+        # 旧任务退出时只能清理自己的 PID，不能误删随后启动的新任务状态。
         try:
-            pid_path.unlink(missing_ok=True)
-        except OSError:
+            if pid_path.exists() and pid_path.read_text(encoding="ascii").strip() == str(process.pid):
+                pid_path.unlink(missing_ok=True)
+        except (OSError, UnboundLocalError):
             pass
 
 
