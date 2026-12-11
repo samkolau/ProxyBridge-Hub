@@ -18,6 +18,7 @@ sing-box 节点管理后台 - 只读版
 import sqlite3
 import ipaddress
 import urllib.request
+import http.client
 import socket
 import subprocess
 import sys
@@ -76,6 +77,7 @@ HOST = "127.0.0.1"
 PORT = 5000
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 + 64 * 1024
 
 # 只有安装器明确配置了受信任的本机反向代理时才信任转发头。
 # 公网 HTTP 直连和 SSH/本机模式不能信任客户端自行伪造的 X-Forwarded-*。
@@ -4679,7 +4681,7 @@ def _fetch_subscription_content(url):
         raise ValueError("订阅域名没有可用的公网 DNS 地址。")
     pinned_ip = public_ips[0]
 
-    class _PinnedHTTPSConnection(urllib.request.http.client.HTTPSConnection):
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def __init__(self, host, **kwargs):
             super().__init__(host, **kwargs)
 
