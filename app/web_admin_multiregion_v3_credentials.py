@@ -272,15 +272,27 @@ body {
     display: grid;
     place-items: center;
     box-sizing: border-box;
-    flex: 0 0 37px;
-    width: 37px;
-    height: 37px;
-    border-radius: 11px;
-    color: #071c1a;
-    background: linear-gradient(145deg,#5ee3c6,#24ad9b);
-    box-shadow: 0 6px 20px rgba(54,198,173,.2);
+    flex: 0 0 48px;
+    width: 48px;
+    height: 48px;
+    overflow: visible;
+    border-radius: 14px;
+    color: #dffcff;
+    background: radial-gradient(circle at 50% 42%,#123b59 0,#0b2038 62%,#09172a 100%);
+    border: 1px solid rgba(39,190,255,.38);
+    box-shadow: 0 0 18px rgba(0,183,255,.18), inset 0 0 16px rgba(0,153,255,.12);
 }
-.pbh-brand-mark svg { display:block; flex:0 0 21px; width:21px; height:21px; }
+.pbh-brand-mark svg { display:block; flex:0 0 42px; width:42px; height:42px; overflow:visible; }
+.pbh-brand-mark .pbh-logo-orbit { transform-origin:32px 32px; animation:pbh-orbit 3.2s linear infinite; }
+.pbh-brand-mark .pbh-logo-core { transform-origin:32px 32px; animation:pbh-core 2.4s ease-in-out infinite; }
+.pbh-brand-mark .pbh-logo-node { animation:pbh-node 2.4s ease-in-out infinite; }
+.pbh-brand-mark .pbh-logo-node:nth-of-type(2n) { animation-delay:.35s; }
+@keyframes pbh-orbit { to { transform:rotate(360deg); } }
+@keyframes pbh-core { 0%,100% { opacity:.82; filter:drop-shadow(0 0 2px #00c8ff); } 50% { opacity:1; filter:drop-shadow(0 0 7px #00d9ff); } }
+@keyframes pbh-node { 0%,100% { opacity:.78; } 50% { opacity:1; filter:drop-shadow(0 0 4px #00d9ff); } }
+@media (prefers-reduced-motion: reduce) {
+    .pbh-brand-mark .pbh-logo-orbit, .pbh-brand-mark .pbh-logo-core, .pbh-brand-mark .pbh-logo-node { animation:none !important; }
+}
 .pbh-brand-name { display:block; min-width:0; font-size:14px; line-height:1.4; font-weight:750; letter-spacing:.1px; }
 .pbh-brand-sub { display:block; margin-top:7px; color:#8496af; font-size:10px; line-height:1.45; letter-spacing:.8px; }
 .pbh-brand-desc { display:block; margin-top:3px; color:#71839b; font-size:10px; line-height:1.5; letter-spacing:0; }
@@ -421,17 +433,29 @@ body {
 @app.after_request
 def inject_admin_shell(response):
     """Wrap authenticated HTML pages in one shared sidebar layout without changing business routes."""
-    if (
-        not session.get("admin_authenticated")
-        or response.status_code != 200
-        or request.endpoint in ("admin_login", "admin_healthz", "favicon", "credential_result")
-        or "text/html" not in response.content_type.lower()
-        or response.direct_passthrough
-    ):
+    if response.status_code != 200 or "text/html" not in response.content_type.lower() or response.direct_passthrough:
         return response
 
     html = response.get_data(as_text=True)
-    if "</body>" not in html.lower() or "<head" not in html.lower():
+    if "<head" not in html.lower():
+        return response
+
+    # Favicon 声明同时覆盖登录页和已登录页面。
+    if 'rel="icon"' not in html.lower():
+        html = re.sub(
+            r"(<head\\b[^>]*>)",
+            lambda m: m.group(1) + '<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1"><link rel="alternate icon" href="/favicon.ico?v=1">',
+            html,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    if (
+        not session.get("admin_authenticated")
+        or request.endpoint in ("admin_login", "admin_healthz", "favicon", "favicon_svg", "credential_result")
+        or "</body>" not in html.lower()
+    ):
+        response.set_data(html)
         return response
 
     csrf = html_escape(get_csrf_token())
@@ -439,7 +463,12 @@ def inject_admin_shell(response):
     <aside class="pbh-sidebar" id="pbh-sidebar">
       <a class="pbh-brand" href="/">
         <span class="pbh-brand-title-row">
-          <span class="pbh-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="m4.5 7.7 7.5 4.4 7.5-4.4M12 12v9"/></svg></span>
+          <span class="pbh-brand-mark" aria-label="ProxyBridge Hub"><svg viewBox="0 0 64 64" role="img" aria-hidden="true">
+            <g class="pbh-logo-orbit" fill="none" stroke="#168bdc" stroke-width="1.5" opacity=".9"><circle cx="32" cy="32" r="27" stroke-dasharray="42 14 18 10"/><path d="M8 20a27 27 0 0 1 47-5" stroke="#00d9ff" stroke-width="2.4" stroke-linecap="round"/></g>
+            <g fill="none" stroke="#12b9f2" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M32 9 51 20v24L32 55 13 44V20z"/><path d="m32 20 10 6v12l-10 6-10-6V26z" stroke="#47e6ff" stroke-width="2.6"/><path d="M32 9v11M51 20 42 26M51 44l-9-6M32 55V44M13 44l9-6M13 20l9 6"/></g>
+            <g class="pbh-logo-node" fill="#8af5ff"><circle cx="32" cy="9" r="3.5"/><circle cx="51" cy="20" r="3.5"/><circle cx="51" cy="44" r="3.5"/><circle cx="32" cy="55" r="3.5"/><circle cx="13" cy="44" r="3.5"/><circle cx="13" cy="20" r="3.5"/></g>
+            <path class="pbh-logo-core" d="m32 23 8 4.5v9L32 41l-8-4.5v-9z" fill="#16bce9" stroke="#b8fbff" stroke-width="1.2"/>
+          </svg></span>
           <span class="pbh-brand-name">多协议代理桥接与流量中转管理平台</span>
         </span>
         <span class="pbh-brand-sub">Multi-Protocol Proxy Gateway</span>
@@ -5118,9 +5147,23 @@ def region_detail(group_id):
         abort(500)
 
 
+PROXYBRIDGE_FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="14" fill="#09172a"/>
+<circle cx="32" cy="32" r="27" fill="none" stroke="#126cae" stroke-width="2" stroke-dasharray="42 14 18 10"/>
+<path d="M32 9 51 20v24L32 55 13 44V20z" fill="none" stroke="#12b9f2" stroke-width="4" stroke-linejoin="round"/>
+<path d="m32 22 9 5v10l-9 5-9-5V27z" fill="#16bce9" stroke="#b8fbff" stroke-width="1.5"/>
+<g fill="#8af5ff"><circle cx="32" cy="9" r="3.5"/><circle cx="51" cy="20" r="3.5"/><circle cx="51" cy="44" r="3.5"/><circle cx="32" cy="55" r="3.5"/><circle cx="13" cy="44" r="3.5"/><circle cx="13" cy="20" r="3.5"/></g>
+</svg>"""
+
+
+@app.route("/favicon.svg")
+def favicon_svg():
+    return PROXYBRIDGE_FAVICON_SVG, 200, {"Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=86400"}
+
+
 @app.route("/favicon.ico")
 def favicon():
-    return "", 204
+    return redirect(url_for("favicon_svg"))
 
 
 @app.errorhandler(404)
