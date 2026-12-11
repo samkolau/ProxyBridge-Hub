@@ -1099,7 +1099,7 @@ def stop_node_check_job():
     try:
         pid = int(pid_path.read_text(encoding="ascii").strip())
         command_line = Path(f"/proc/{pid}/cmdline").read_bytes().replace(
-            b"\\x00", b" "
+            b"\x00", b" "
         ).decode("utf-8", "replace")
         if str(MAIN_SCRIPT) not in command_line or not any(
             token in command_line for token in ("node", "import")
