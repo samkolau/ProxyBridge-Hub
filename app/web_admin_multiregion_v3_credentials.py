@@ -3112,7 +3112,7 @@ a {
 <body>
 <header>
     <h2>添加节点</h2>
-    <div>粘贴分享链接，自动导入、检测出口并分配地区分类</div>
+    <div>多格式节点导入 · 自动解析、检测出口并分配地区分类</div>
 </header>
 
 <main>
@@ -4706,7 +4706,7 @@ def _fetch_subscription_content(url):
             "Accept": "text/plain, application/yaml, application/json, */*",
         },
     )
-    opener = urllib.request.build_opener(_PinnedHTTPSHandler, _NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PinnedHTTPSHandler, _NoRedirect)
     try:
         with opener.open(request_obj, timeout=15) as response:
             if response.getcode() != 200:
