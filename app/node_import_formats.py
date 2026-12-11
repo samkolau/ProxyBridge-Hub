@@ -124,8 +124,30 @@ def _convert_clash_proxy(proxy, index):
         if not method or password is None:
             raise ValueError("Shadowsocks 缺少 cipher/method 或 password")
         outbound.update({"type": "shadowsocks", "method": str(method), "password": str(password)})
-        if proxy.get("plugin"):
-            raise ValueError("当前尚未支持 Clash Shadowsocks plugin")
+        plugin = str(proxy.get("plugin") or "").strip().lower()
+        if plugin:
+            if plugin != "obfs":
+                raise ValueError(f"暂不支持 Clash Shadowsocks 插件：{plugin}")
+            plugin_opts = proxy.get("plugin-opts") or {}
+            if not isinstance(plugin_opts, dict):
+                raise ValueError("Shadowsocks obfs 的 plugin-opts 必须是对象")
+            mode = str(plugin_opts.get("mode") or "").strip().lower()
+            if mode not in {"http", "tls"}:
+                raise ValueError("Shadowsocks obfs 的 mode 仅支持 http 或 tls")
+            opts = [f"obfs={mode}"]
+            host = plugin_opts.get("host")
+            if host:
+                opts.append(f"obfs-host={str(host).strip()}")
+            unsupported = set(plugin_opts) - {"mode", "host"}
+            if unsupported:
+                raise ValueError(
+                    "Shadowsocks obfs 暂不支持这些 plugin-opts 参数："
+                    + ", ".join(sorted(str(x) for x in unsupported))
+                )
+            outbound["plugin"] = "obfs-local"
+            outbound["plugin_opts"] = ";".join(opts)
+        if proxy.get("udp") is False:
+            outbound["network"] = "tcp"
     elif protocol in ("socks5", "socks", "http"):
         outbound["type"] = "socks" if protocol in ("socks", "socks5") else "http"
         if protocol in ("socks", "socks5"):
