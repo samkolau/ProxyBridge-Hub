@@ -4614,7 +4614,6 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
                 for row in groups
             }
             assigned = unclassified = failed = 0
-            duplicates_or_existing = valid_count - len(new_nodes)
             for node in new_nodes:
                 if node["status"] != "active":
                     if node["status"] == "failed":
@@ -4636,9 +4635,8 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
 
         summary = (
             "导入检测完成：\n"
-            f"本次提交：{valid_count} 条链接\n"
+            f"输入非空行：{valid_count} 行（YAML / Base64 等格式的节点数量以解析日志为准）\n"
             f"新增节点：{len(new_nodes)} 条\n"
-            f"未新增（重复、无效或不支持）：{max(0, duplicates_or_existing)} 条\n"
             f"自动分配地区分类：{assigned} 条\n"
             f"检测失败：{failed} 条\n"
             f"暂未归类：{unclassified} 条"
@@ -4658,7 +4656,7 @@ def run_import_detection_job(temp_path: Path, previous_max_id: int, valid_count:
 
 
 def _fetch_subscription_content(url):
-    """Fetch a bounded HTTPS subscription without following redirects or private targets."""
+    """Fetch a bounded HTTPS subscription using a DNS-validated, pinned public IP."""
     parsed = urlsplit((url or "").strip())
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         raise ValueError("订阅地址必须使用 HTTPS，并包含有效域名。")
@@ -4670,12 +4668,30 @@ def _fetch_subscription_content(url):
         addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise ValueError(f"无法解析订阅域名：{exc}") from exc
-    if not addresses:
-        raise ValueError("订阅域名没有可用的 DNS 地址。")
+    public_ips = []
     for item in addresses:
         address = ipaddress.ip_address(item[4][0].split("%", 1)[0])
         if not address.is_global:
             raise ValueError("订阅域名解析到了非公网地址，已拒绝访问。")
+        if str(address) not in public_ips:
+            public_ips.append(str(address))
+    if not public_ips:
+        raise ValueError("订阅域名没有可用的公网 DNS 地址。")
+    pinned_ip = public_ips[0]
+
+    class _PinnedHTTPSConnection(urllib.request.http.client.HTTPSConnection):
+        def __init__(self, host, **kwargs):
+            super().__init__(host, **kwargs)
+
+        def connect(self):
+            sock = socket.create_connection(
+                (pinned_ip, self.port), self.timeout, self.source_address
+            )
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPSConnection, req)
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -4688,7 +4704,7 @@ def _fetch_subscription_content(url):
             "Accept": "text/plain, application/yaml, application/json, */*",
         },
     )
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(_PinnedHTTPSHandler, _NoRedirect)
     try:
         with opener.open(request_obj, timeout=15) as response:
             if response.getcode() != 200:
