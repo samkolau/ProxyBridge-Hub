@@ -100,6 +100,35 @@ def _convert_clash_proxy(proxy, index):
         outbound["type"] = "hysteria2" if protocol == "hy2" else protocol
         outbound["password"] = str(password)
         outbound["tls"] = _tls(proxy)
+        if protocol == "anytls":
+            # Clash Meta uses seconds for these session timers; sing-box expects
+            # Go duration strings such as "30s".
+            for source_key, target_key in (
+                ("idle-session-check-interval", "idle_session_check_interval"),
+                ("idle-session-timeout", "idle_session_timeout"),
+            ):
+                value = proxy.get(source_key)
+                if value is not None:
+                    if isinstance(value, bool):
+                        raise ValueError(f"{source_key} 必须是有效的时间长度")
+                    if isinstance(value, (int, float)):
+                        if value < 0:
+                            raise ValueError(f"{source_key} 不能小于 0")
+                        outbound[target_key] = f"{value:g}s"
+                    else:
+                        duration = str(value).strip()
+                        if re.fullmatch(r"\\d+(?:\\.\\d+)?", duration):
+                            duration += "s"
+                        elif not re.fullmatch(r"\\d+(?:\\.\\d+)?(?:ns|us|µs|ms|s|m|h)", duration):
+                            raise ValueError(f"{source_key} 必须是有效的时间长度")
+                        outbound[target_key] = duration
+            minimum = proxy.get("min-idle-session")
+            if minimum is not None:
+                if isinstance(minimum, bool) or not str(minimum).isdigit():
+                    raise ValueError("min-idle-session 必须是非负整数")
+                outbound["min_idle_session"] = int(minimum)
+            # Clash's udp flag is a capability hint; sing-box AnyTLS has no
+            # corresponding outbound boolean and carries UDP over its session.
         if protocol in ("hysteria2", "hy2"):
             for src, dst in (("up", "up_mbps"), ("down", "down_mbps"),
                              ("up-speed", "up_mbps"), ("down-speed", "down_mbps")):
