@@ -117,9 +117,9 @@ def _convert_clash_proxy(proxy, index):
                         outbound[target_key] = f"{value:g}s"
                     else:
                         duration = str(value).strip()
-                        if re.fullmatch(r"\\d+(?:\\.\\d+)?", duration):
+                        if re.fullmatch(r"\d+(?:\.\d+)?", duration):
                             duration += "s"
-                        elif not re.fullmatch(r"\\d+(?:\\.\\d+)?(?:ns|us|µs|ms|s|m|h)", duration):
+                        elif not re.fullmatch(r"\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h)", duration):
                             raise ValueError(f"{source_key} 必须是有效的时间长度")
                         outbound[target_key] = duration
             minimum = proxy.get("min-idle-session")
