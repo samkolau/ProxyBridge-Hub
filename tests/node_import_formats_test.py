@@ -66,6 +66,36 @@ class MultiFormatImportTests(unittest.TestCase):
         self.assertEqual(outbound["tls"]["utls"]["fingerprint"], "chrome")
         self.assertEqual(outbound["tls"]["alpn"], ["h2", "http/1.1"])
 
+    def test_clash_anytls_session_options_yaml(self):
+        source = """proxies:
+  - name: 台湾 01
+    type: anytls
+    server: any.example.com
+    port: 37231
+    password: secret
+    client-fingerprint: chrome
+    udp: true
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    min-idle-session: 5
+    sni: storage.bunnycdn.com
+    skip-cert-verify: true
+"""
+        parsed, errors, detected = parse_import_content(source, fake_parse_link, fake_read_json)
+        self.assertEqual(detected, "Clash YAML")
+        self.assertEqual(errors, [])
+        outbound = parsed[0][1]
+        self.assertEqual(outbound["server"], "any.example.com")
+        self.assertEqual(outbound["server_port"], 37231)
+        self.assertEqual(outbound["password"], "secret")
+        self.assertEqual(outbound["tls"]["server_name"], "storage.bunnycdn.com")
+        self.assertTrue(outbound["tls"]["insecure"])
+        self.assertEqual(outbound["tls"]["utls"]["fingerprint"], "chrome")
+        self.assertEqual(outbound["idle_session_check_interval"], "30s")
+        self.assertEqual(outbound["idle_session_timeout"], "30s")
+        self.assertEqual(outbound["min_idle_session"], 5)
+        self.assertNotIn("udp", outbound)
+
     def test_vmess_ws_clash_yaml(self):
         source = """proxies:
   - name: 日本优化
