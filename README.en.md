@@ -13,13 +13,19 @@ All data tables in the Web dashboard support ascending and descending sorting by
 
 - The sing-box upstream listeners always bind to `127.0.0.1`; they are never exposed to the LAN or Internet.
 - The account gateway is the only component that accepts SOCKS5 / HTTP proxy clients. Both protocols require per-account username/password authentication. Authentication is checked against PBKDF2 password hashes in the account database.
-- Each region has two independent client-facing listener sets: internal listeners bind to `172.17.0.1`; public listeners bind to `0.0.0.0`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
+- Each region has two independent client-facing listener sets: internal listeners bind to the automatically detected host gateway of the active private Docker bridge; public listeners bind to `0.0.0.0`. The internal address is not assumed to be `172.17.0.1`. They use separate port ranges and can be enabled together or independently. The installer's initial mode chooses which set starts enabled; it does not remove or omit the other set.
 - The dashboard's region detail page has independent SOCKS5/HTTP controls for internal and public listeners. The home-page access-mode switch remains as a bulk shortcut that switches all regions to one mode; individual regions can subsequently run both modes simultaneously.
 - Public mode does not edit UFW or cloud security groups. Only open the exact TCP ports you need in your cloud firewall/security group. Do not expose the sing-box internal ports.
 - **Important:** SOCKS5 username/password and HTTP Basic authentication do not encrypt the proxy traffic or credentials. On an untrusted/public network, credentials may be observed. Prefer a private VPN / SSH tunnel / separately secured TLS transport, and use unique strong passwords. The dashboard displays a warning before enabling public mode.
 - The Web admin access mode is selected during installation: public HTTP (explicit plaintext-risk confirmation), domain HTTPS reverse proxy, public-IP HTTPS reverse proxy, or loopback-only SSH-tunnel access. The backend port is separate from the public HTTPS listener and is never exposed in reverse-proxy modes.
 - HTTPS setup detects reusable certificates, verifies their hostname/IP SAN, expiry and matching private key, and otherwise requests a certificate. Apache uses Certbot HTTP-01 webroot validation; Nginx uses its existing-vhost plugin or webroot validation; Caddy uses its native ACME client. Renewal is automated and only the selected proxy is gracefully reloaded after a Certbot renewal.
 - The installer does not enable UFW or change cloud firewall rules.
+
+## Docker bridge address for internal listeners
+
+Internal SOCKS5 / HTTP listeners bind to the host-side gateway IPv4 address of an active Docker bridge network. The application detects the active private bridge with attached containers. If multiple equally active bridges are found, automatic selection stops rather than binding to an arbitrary interface.
+
+To pin a specific gateway (for example `172.18.0.1`), create `/etc/multiregion-proxy/internal-listen-host` as root and put only that private IPv4 address in the file. Remove the file to return to automatic detection. Public listeners remain bound to `0.0.0.0`; listener ranges and enable switches are unchanged.
 
 ## Requirements
 
