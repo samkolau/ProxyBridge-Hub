@@ -111,7 +111,7 @@ for name in ("0.new", "1.new", "2.new", "3.new"):
     ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
 unit = (root / "4.new").read_text(encoding="utf-8")
 assert "Wants=network-online.target multiregion-singbox.service" in unit
-assert "Requisite=multiregion-singbox.service" in unit
+assert "Requisite=multiregion-singbox.service" not in unit
 assert "After=network-online.target multiregion-singbox.service" in unit
 assert "Requires=multiregion-singbox.service" not in unit
 print("Python 语法和地区网关 systemd 依赖检查通过。")
