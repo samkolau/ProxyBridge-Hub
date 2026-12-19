@@ -2492,7 +2492,11 @@ def web_generate_proxy_configs():
     credentials = SECRETS_DIR / "singbox-internal-credentials.txt"
     gateway_config = CONFIG_DIR / "gateway-endpoints.json"
     access_mode = _read_access_mode()
-    gateway_listen = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
+    try:
+        gateway_listen = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
+    except RuntimeError as exc:
+        flash(f"无法确定 Docker 内部网桥地址：{exc}", "error")
+        return redirect(request.referrer or "/")
     tracked_files = (output, gateway_config, credentials, report)
     previous_files = {
         path: path.read_bytes() if path.exists() else None
@@ -4962,7 +4966,10 @@ def dashboard():
     try:
         data = get_dashboard_data()
         access_mode = _read_access_mode()
-        actual_bind = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
+        try:
+            actual_bind = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
+        except RuntimeError:
+            actual_bind = "未检测到 Docker 网桥"
         for endpoint in data.get("endpoints", []):
             if endpoint.get("listen_port"):
                 endpoint["listen_host"] = actual_bind
@@ -5172,7 +5179,10 @@ def region_detail(group_id):
             abort(404)
 
         data["activation_blockers"] = region_activation_blockers(data)
-        actual_bind = "0.0.0.0" if _read_access_mode() == "public" else _internal_proxy_host()
+        try:
+            actual_bind = "0.0.0.0" if _read_access_mode() == "public" else _internal_proxy_host()
+        except RuntimeError:
+            actual_bind = "未检测到 Docker 网桥"
         for endpoint in data.get("endpoints", []):
             if endpoint.get("listen_port"):
                 endpoint["listen_host"] = actual_bind
@@ -5368,6 +5378,10 @@ def _get_region_proxy_examples(region_code, endpoints=None, access_mode=None):
         finally:
             conn.close()
     public_host = _public_proxy_host()
+    try:
+        internal_host = _internal_proxy_host()
+    except RuntimeError:
+        internal_host = ""
     examples = []
     for endpoint in rows:
         protocol = str(endpoint.get("protocol", "")).lower()
@@ -5375,12 +5389,12 @@ def _get_region_proxy_examples(region_code, endpoints=None, access_mode=None):
             continue
         listeners = []
         if endpoint.get("internal_enabled") and endpoint.get("internal_port"):
-            listeners.append(("internal", "内部", _internal_proxy_host(), endpoint["internal_port"]))
+            listeners.append(("internal", "内部", internal_host, endpoint["internal_port"]))
         if endpoint.get("external_enabled") and endpoint.get("external_port"):
             listeners.append(("public", "外部", public_host, endpoint["external_port"]))
         if "internal_enabled" not in endpoint and endpoint.get("enabled") and endpoint.get("listen_port"):
             mode = access_mode or _read_access_mode()
-            host = _internal_proxy_host() if mode == "internal" else public_host
+            host = internal_host if mode == "internal" else public_host
             listeners.append((mode, "内部" if mode == "internal" else "外部", host, endpoint["listen_port"]))
         for mode, label, host, port in listeners:
             examples.append({
@@ -5393,6 +5407,8 @@ def _get_region_proxy_examples(region_code, endpoints=None, access_mode=None):
     description = "内部和外部入口可以独立运行。内部地址供 VPS/Docker 网桥内的服务使用；外部地址供远程设备使用，请只开放需要的 TCP 端口。"
     if not public_host:
         description += " 无法自动检测服务器公网 IP；请检查 VPS 的出站 HTTPS 网络是否可用。"
+    if not internal_host:
+        description += " 无法自动识别 Docker 内部网桥；请检查 Docker bridge 网络，或配置 /etc/multiregion-proxy/internal-listen-host。"
     return {"mode": "dual", "host": public_host or "", "description": description, "examples": examples}
 
 
@@ -5481,9 +5497,14 @@ def _build_proxy_uris(region_code, protocol, username, password):
     safe_password = quote(password, safe="")
     result = {"internal": "", "external": ""}
     if row["internal_enabled"] and row["internal_port"]:
-        result["internal"] = (
-            f"{protocol}://{safe_user}:{safe_password}@{_internal_proxy_host()}:{int(row['internal_port'])}"
-        )
+        try:
+            internal_host = _internal_proxy_host()
+        except RuntimeError:
+            internal_host = ""
+        if internal_host:
+            result["internal"] = (
+                f"{protocol}://{safe_user}:{safe_password}@{internal_host}:{int(row['internal_port'])}"
+            )
     public_host = _public_proxy_host()
     if row["external_enabled"] and row["external_port"] and public_host:
         result["external"] = (
