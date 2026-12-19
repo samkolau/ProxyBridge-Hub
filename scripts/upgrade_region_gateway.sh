@@ -123,6 +123,19 @@ else
     visudo -cf "$SUDOERS" >/dev/null
 fi
 
+# The upstream-change handler invokes this exact command through sudo -n.
+# Add the narrowly scoped region argument rule without widening helper access.
+if ! grep -Fq "$HELPER refresh-region [A-Z][A-Z]" "$SUDOERS"; then
+    cp "$SUDOERS" "$TMP/sudoers.new"
+    printf '%s\\n' "multiregion ALL=(root) NOPASSWD: $HELPER refresh-region [A-Z][A-Z]" >> "$TMP/sudoers.new"
+    chmod 0440 "$TMP/sudoers.new"
+    visudo -cf "$TMP/sudoers.new" >/dev/null
+    install -o root -g root -m 0440 "$TMP/sudoers.new" "$SUDOERS"
+    SUDOERS_INSTALLED=1
+else
+    visudo -cf "$SUDOERS" >/dev/null
+fi
+
 systemctl restart "$ADMIN_SERVICE"
 systemctl is-active --quiet "$ADMIN_SERVICE"
 # The installed systemd unit's ExecStartPost performs the configured local /healthz check.

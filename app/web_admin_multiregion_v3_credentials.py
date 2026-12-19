@@ -1528,11 +1528,27 @@ def _profile_node_is_selectable(group_id, node_id):
         conn.close()
 
 
-def _refresh_after_profile_change(group_id):
-    ok, message = refresh_all_region_gateways()
-    if ok:
-        return True, message
-    return False, message or "上游配置刷新失败"
+def _refresh_after_profile_change(region_code):
+    """Refresh shared sing-box config, then sync only the changed region."""
+    code = str(region_code).upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        return False, "地区代码无效"
+    if not GATEWAY_HELPER.exists():
+        return False, "地区网关控制程序不存在，请重新部署项目文件"
+    try:
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", str(GATEWAY_HELPER), "refresh-region", code],
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        detail = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return result.returncode == 0, detail or (
+            "上游配置刷新成功" if result.returncode == 0 else "上游配置刷新失败"
+        )
+    except Exception as exc:
+        app.logger.exception("定向刷新地区上游配置失败：%s", code)
+        return False, str(exc)
 
 
 @app.route("/region/<int:group_id>/upstreams/add", methods=["POST"])
@@ -1570,12 +1586,12 @@ def region_upstream_add(group_id):
             conn.commit()
         finally:
             conn.close()
-        ok, message = _refresh_after_profile_change(group_id)
+        ok, message = _refresh_after_profile_change(data["region"]["region_code"])
         if not ok:
             with open_writable_db() as rollback:
                 rollback.execute("DELETE FROM upstream_profiles WHERE profile_key=?", (profile_key,))
                 rollback.commit()
-            _refresh_after_profile_change(group_id)
+            _refresh_after_profile_change(data["region"]["region_code"])
             raise RuntimeError(f"上游已回滚；刷新失败：{message}")
         flash(f"已添加 {name}，并生成独立 sing-box 出口。{message}", "success")
     except Exception as exc:
@@ -1611,7 +1627,7 @@ def region_upstream_update(group_id, profile_key):
             conn.commit()
         finally:
             conn.close()
-        ok, message = _refresh_after_profile_change(group_id)
+        ok, message = _refresh_after_profile_change(data["region"]["region_code"])
         if not ok:
             with open_writable_db() as rollback:
                 rollback.execute("""
@@ -1619,7 +1635,7 @@ def region_upstream_update(group_id, profile_key):
                     WHERE profile_key=? AND group_id=?
                 """, (old["name"], old["node_id"], profile_key, group_id))
                 rollback.commit()
-            _refresh_after_profile_change(group_id)
+            _refresh_after_profile_change(data["region"]["region_code"])
             raise RuntimeError(f"原上游配置已恢复；刷新失败：{message}")
         flash(f"上游方案已更新。{message}", "success")
     except Exception as exc:
@@ -1657,7 +1673,7 @@ def region_upstream_delete(group_id, profile_key):
             conn.commit()
         finally:
             conn.close()
-        ok, message = _refresh_after_profile_change(group_id)
+        ok, message = _refresh_after_profile_change(data["region"]["region_code"])
         if not ok:
             with open_writable_db() as rollback:
                 rollback.execute("""
@@ -1666,7 +1682,7 @@ def region_upstream_delete(group_id, profile_key):
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, tuple(old))
                 rollback.commit()
-            _refresh_after_profile_change(group_id)
+            _refresh_after_profile_change(data["region"]["region_code"])
             raise RuntimeError(f"原上游配置已恢复；刷新失败：{message}")
         flash(f"上游方案已删除。{message}", "success")
     except Exception as exc:
