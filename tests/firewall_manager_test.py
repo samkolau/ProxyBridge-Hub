@@ -38,7 +38,7 @@ class FirewallManagerTests(unittest.TestCase):
         self.assertEqual(internal[internal.index("-s") + 1], "172.18.0.0/16")
         self.assertEqual(internal[internal.index("-d") + 1], "172.18.0.1")
         self.assertEqual(internal[internal.index("--dport") + 1], "30414")
-        external = rules[2]
+        external = next(rule for rule in rules if "MRP:JP:socks5:external:31015" in rule)
         self.assertNotIn("-i", external)
         self.assertNotIn("-s", external)
         self.assertEqual(external[external.index("--dport") + 1], "31015")
@@ -105,17 +105,23 @@ class FirewallManagerTests(unittest.TestCase):
         # The exclusion is applied before service-state checks; the helper can
         # therefore clean a stopping region without touching other regions.
         rows = self.rows
+        added = []
+        def fake_iptables(*args):
+            if args[:2] == ("-C", "INPUT"):
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            if args[:2] == ("-A", manager.FIREWALL_CHAIN):
+                added.append(args[2:])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         with patch.object(manager, "load_endpoint_rows", return_value=rows), \
-             patch.object(manager, "run_systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as state, \
-             patch.object(manager, "run_iptables") as ipt, \
+             patch.object(manager, "run_systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
+             patch.object(manager, "run_iptables", side_effect=fake_iptables), \
              patch.object(manager, "detect_internal_network", return_value=self.network):
             manager.firewall_remove_region("JP")
-        self.assertTrue(any(call.args[:2] == ("-A", manager.FIREWALL_CHAIN) for call in ipt.call_args_list))
         self.assertFalse(any(
-            "MRP:JP:" in " ".join(call.args) for call in ipt.call_args_list
+            "MRP:JP:" in " ".join(rule) for rule in added
         ))
         self.assertTrue(any(
-            "MRP:TH:" in " ".join(call.args) for call in ipt.call_args_list
+            "MRP:TH:" in " ".join(rule) for rule in added
         ))
 
 
