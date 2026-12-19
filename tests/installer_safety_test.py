@@ -97,10 +97,13 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn('runuser -u multiregion -- "$PREFIX/bin/sing-box" version', self.source)
         self.assertIn('SINGBOX_STAGE=""', self.source)
 
-    def test_region_gateway_is_ordered_after_and_requires_shared_singbox(self):
+    def test_region_gateway_is_ordered_after_singbox_without_stop_propagation(self):
         service = (ROOT / "systemd" / "multiregion-gateway@.service").read_text(encoding="utf-8")
-        self.assertIn("Requires=multiregion-singbox.service", service)
+        self.assertIn("Wants=network-online.target multiregion-singbox.service", service)
+        self.assertIn("Requisite=multiregion-singbox.service", service)
         self.assertIn("After=network-online.target multiregion-singbox.service", service)
+        self.assertNotIn("Requires=multiregion-singbox.service", service)
+        self.assertNotIn("BindsTo=multiregion-singbox.service", service)
 
     def test_admin_sudo_policy_is_narrow_and_helpers_are_root_owned(self):
         service = (ROOT / "systemd" / "proxy-admin.service").read_text(encoding="utf-8")
@@ -149,7 +152,8 @@ class RegionGatewayUpgradeScriptTests(unittest.TestCase):
     def test_upgrade_installs_bridge_module_with_admin_owned_permissions(self):
         self.assertIn('"app/docker_bridge.py"', self.source)
         self.assertIn('"$PREFIX/app/docker_bridge.py"', self.source)
-        self.assertIn('MODES=("0640" "0640" "0640" "0755")', self.source)
+        self.assertIn('MODES=("0640" "0640" "0640" "0755" "0644")', self.source)
+        self.assertIn('"$REGION_GATEWAY_UNIT"', self.source)
         self.assertIn('for name in ("0.new", "1.new", "2.new", "3.new"):', self.source)
 
     def test_upgrade_rolls_back_a_newly_created_module(self):
@@ -159,7 +163,8 @@ class RegionGatewayUpgradeScriptTests(unittest.TestCase):
     def test_upgrade_does_not_assume_a_fixed_admin_port_or_restart_other_services(self):
         self.assertNotIn("18443/healthz", self.source)
         self.assertIn('systemctl restart "$ADMIN_SERVICE"', self.source)
-        self.assertNotIn("multiregion-singbox.service", self.source)
+        self.assertNotRegex(self.source, r"(?m)^\\s*systemctl\\s+(?:start|stop|restart)\\s+multiregion-singbox\\.service")
+        self.assertIn("systemctl daemon-reload", self.source)
         self.assertNotIn("apache2", self.source)
 
 
