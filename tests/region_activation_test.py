@@ -135,6 +135,7 @@ class RegionActivationTests(unittest.TestCase):
             run_systemctl=fake_systemctl,
             sync_all=fake_sync_all,
             verify_region_listeners=lambda *args: calls.append(("verify",)),
+            firewall_sync_region=lambda region: calls.append(("firewall-sync", region)),
         ):
             MODULE.activate_region("aa")
 
@@ -151,6 +152,7 @@ class RegionActivationTests(unittest.TestCase):
         self.assertIn(("generate-config",), calls)
         self.assertIn(("restart", "multiregion-singbox.service"), calls)
         self.assertIn(("verify",), calls)
+        self.assertIn(("firewall-sync", "AA"), calls)
 
     def test_missing_selected_node_does_not_start_or_migrate_services(self):
         with sqlite3.connect(self.db) as conn:
