@@ -232,7 +232,18 @@ sudo -l -U multiregion
 
 ## 升级与迁移限制
 
-当前安装器**不支持原地升级**。它会在应用目录或任一目标系统文件已经存在时拒绝执行。不要直接删除 `/opt/multiregion-proxy` 来绕过检查，其中可能包含数据库、账号凭据、节点数据和配置。正式升级流程需要单独设计、测试后再执行。
+首次安装器 `install.sh` **不支持原地升级**，遇到已有应用目录或系统文件会拒绝覆盖。不要删除 `/opt/multiregion-proxy` 来绕过检查。
+
+对于本仓库提供的**地区网关代码定向更新**，可使用 `scripts/upgrade_region_gateway.sh`。该脚本从本仓库 `main` 获取固定 commit 的文件，先备份将要替换的文件，再检查 Python 语法；更新管理后台、节点解析器、Docker 网桥检测模块和地区网关控制程序，最后只重启 `multiregion-proxy-admin.service`。不会重启共享 sing-box、地区网关实例、Apache、MPD-HLS、O11、Xray 或 Dante。新增加的文件在回滚时也会正确删除。
+
+在确认 VPS 已安装本项目、运行用户 `multiregion`、虚拟环境和 sudoers 文件均存在后执行：
+
+```bash
+curl -fsSLo /tmp/upgrade_region_gateway.sh https://raw.githubusercontent.com/samkolau/ProxyBridge-Hub/main/scripts/upgrade_region_gateway.sh
+sudo bash /tmp/upgrade_region_gateway.sh
+```
+
+脚本会在 `/opt/multiregion-proxy/backups/` 保存升级前文件。此脚本是地区网关相关代码的定向更新，不代表整个项目所有组件的通用升级器；不要拿它更新其他项目或未经验证的旧版安装。
 
 ### 从旧版单网关服务迁移
 
@@ -252,6 +263,7 @@ sudo systemctl disable --now multiregion-account-gateway.service
 python3 tests/smoke_test.py
 python3 -m unittest discover -s tests -p '*_test.py' -v
 bash -n install.sh
+bash -n scripts/upgrade_region_gateway.sh
 ```
 
 这些测试使用临时数据库、本地测试 socket、`example.invalid` 和文档专用 IP 地址，不会连接真实代理节点，也不会调用 systemd。安装脚本语法检查只做语法验证，不会执行安装。
