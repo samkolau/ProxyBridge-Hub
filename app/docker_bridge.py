@@ -41,16 +41,14 @@ def select_bridge_address(interfaces: list[dict], bridge_port_counts: dict[str, 
             "或在 /etc/multiregion-proxy/internal-listen-host 中指定网桥网关 IPv4。"
         )
 
-    active = [item for item in candidates if item[0] > 0]
+    active = {(name, address) for count, name, address in candidates if count > 0}
     if active:
-        best_count = max(item[0] for item in active)
-        best = {(name, address) for count, name, address in active if count == best_count}
-        if len(best) != 1:
+        if len(active) != 1:
             raise RuntimeError(
-                "检测到多个活跃 Docker 网桥，无法安全地自动选择内部监听地址；"
+                "检测到多个活跃 Docker 网桥，无法确认目标容器所在网络；"
                 "请在 /etc/multiregion-proxy/internal-listen-host 中指定目标网桥网关 IPv4。"
             )
-        return next(iter(best))[1]
+        return next(iter(active))[1]
 
     docker0 = [item for item in candidates if item[1] == "docker0"]
     if len(docker0) == 1:
