@@ -112,7 +112,8 @@ class FirewallManagerTests(unittest.TestCase):
             if args[:2] == ("-A", manager.FIREWALL_CHAIN):
                 added.append(args[2:])
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        with patch.object(manager, "load_endpoint_rows", return_value=rows), \
+        with patch.object(manager, "_ufw_checked", return_value=SimpleNamespace(returncode=0, stdout="Status: inactive", stderr="")), \
+             patch.object(manager, "load_endpoint_rows", return_value=rows), \
              patch.object(manager, "run_systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
              patch.object(manager, "run_iptables", side_effect=fake_iptables), \
              patch.object(manager, "detect_internal_network", return_value=self.network):
@@ -130,9 +131,9 @@ class FirewallManagerTests(unittest.TestCase):
             calls.append(args)
             if args == ("status", "numbered"):
                 return SimpleNamespace(returncode=0, stdout=(
-                    "Status: active\\n[ 1] 22/tcp ALLOW IN Anywhere\\n"
-                    "[ 2] 30414/tcp ALLOW IN Anywhere # MRP:JP:socks5:internal:30414\\n"
-                    "[ 3] 80/tcp ALLOW IN Anywhere\\n"
+                    "Status: active\n[ 1] 22/tcp ALLOW IN Anywhere\n"
+                    "[ 2] 30414/tcp ALLOW IN Anywhere # MRP:JP:socks5:internal:30414\n"
+                    "[ 3] 80/tcp ALLOW IN Anywhere\n"
                 ), stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         rule = ["-i", "br-test", "-s", "172.18.0.0/16", "-d", "172.18.0.1",
