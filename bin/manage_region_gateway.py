@@ -700,6 +700,25 @@ def sync_all() -> None:
     print(f"已同步全部 {len(codes)} 个地区的独立网关配置。")
 
 
+def refresh_region(region: str) -> None:
+    """Refresh shared sing-box config and synchronize only the changed region."""
+    code = normalize_region(region)
+    generate_global_config()
+    legacy_active = run_systemctl(
+        "is-active", "--quiet", "multiregion-account-gateway.service"
+    ).returncode == 0
+    if legacy_active:
+        print("全局配置已自动更新；旧版统一网关仍在运行，未擅自中断它。点击地区详情页“一键启动”时才执行迁移。")
+        return
+    active = run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode == 0
+    if active:
+        result = run_systemctl("restart", "multiregion-singbox.service")
+        if result.returncode or run_systemctl("is-active", "--quiet", "multiregion-singbox.service").returncode:
+            raise RuntimeError((result.stderr or result.stdout or "共享 sing-box 重启失败").strip())
+    sync_region(code)
+    print(f"全局配置已自动刷新；仅同步了本次变更的 {code} 地区网关。")
+
+
 def refresh_all() -> None:
     generate_global_config()
     legacy_active = run_systemctl(
@@ -747,6 +766,8 @@ def main() -> int:
     endpoint_state.add_argument("action", choices=("enable", "disable"))
     sub.add_parser("sync-all")
     sub.add_parser("refresh-all")
+    refresh = sub.add_parser("refresh-region")
+    refresh.add_argument("region")
     args = parser.parse_args()
     try:
         if args.command == "sync-region":
@@ -761,6 +782,8 @@ def main() -> int:
             sync_all()
         elif args.command == "refresh-all":
             refresh_all()
+        elif args.command == "refresh-region":
+            refresh_region(args.region)
         return 0
     except Exception as exc:
         print(f"地区网关更新失败：{exc}", file=sys.stderr)
