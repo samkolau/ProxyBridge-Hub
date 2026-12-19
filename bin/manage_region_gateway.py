@@ -32,7 +32,10 @@ REPORT_FILE = CONFIG_DIR / "entrypoints-report.json"
 SINGBOX_CONFIG = CONFIG_DIR / "sing-box-region-entrypoints.json"
 CREDENTIALS_FILE = SECRETS_DIR / "singbox-internal-credentials.txt"
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+APP_DIR = PREFIX / "app"
+if not APP_DIR.is_dir():
+    APP_DIR = Path(__file__).resolve().parents[1] / "app"
+sys.path.insert(0, str(APP_DIR))
 from docker_bridge import detect_internal_host
 
 
