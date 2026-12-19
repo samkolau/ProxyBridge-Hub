@@ -100,7 +100,7 @@ class InstallerSafetyTests(unittest.TestCase):
     def test_region_gateway_is_ordered_after_singbox_without_stop_propagation(self):
         service = (ROOT / "systemd" / "multiregion-gateway@.service").read_text(encoding="utf-8")
         self.assertIn("Wants=network-online.target multiregion-singbox.service", service)
-        self.assertIn("Requisite=multiregion-singbox.service", service)
+        self.assertNotIn("Requisite=multiregion-singbox.service", service)
         self.assertIn("After=network-online.target multiregion-singbox.service", service)
         self.assertNotIn("Requires=multiregion-singbox.service", service)
         self.assertNotIn("BindsTo=multiregion-singbox.service", service)
