@@ -110,7 +110,7 @@ root = pathlib.Path(sys.argv[1])
 for name in ("0.new", "1.new", "2.new", "3.new"):
     ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
 unit = (root / "4.new").read_text(encoding="utf-8")
-assert "Wants=network-online.target multiregion-singbox.service" in unit
+assert "Wants=network-online.target multiregion-singbox.service docker.service" in unit
 assert "Requisite=multiregion-singbox.service" not in unit
 assert "After=network-online.target multiregion-singbox.service docker.service" in unit
 assert "firewall-sync-region %i" in unit
