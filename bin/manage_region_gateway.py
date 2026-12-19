@@ -239,10 +239,13 @@ def _sync_ufw_rules(rules: list[list[str]]) -> None:
 def run_iptables(*args: str) -> subprocess.CompletedProcess:
     """Run an IPv4 filter-table iptables command with the xtables lock."""
     binary = shutil.which("iptables") or "/usr/sbin/iptables"
-    return subprocess.run(
-        [binary, "-w", "-t", "filter", *args],
-        text=True, capture_output=True, timeout=20, check=False,
-    )
+    try:
+        return subprocess.run(
+            [binary, "-w", "-t", "filter", *args],
+            text=True, capture_output=True, timeout=20, check=False,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess([binary, *args], 127, "", "iptables 未安装")
 
 
 def detect_internal_network() -> dict:
