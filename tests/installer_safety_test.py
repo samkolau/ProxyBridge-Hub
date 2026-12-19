@@ -101,7 +101,9 @@ class InstallerSafetyTests(unittest.TestCase):
         service = (ROOT / "systemd" / "multiregion-gateway@.service").read_text(encoding="utf-8")
         self.assertIn("Wants=network-online.target multiregion-singbox.service", service)
         self.assertNotIn("Requisite=multiregion-singbox.service", service)
-        self.assertIn("After=network-online.target multiregion-singbox.service", service)
+        self.assertIn("After=network-online.target multiregion-singbox.service docker.service", service)
+        self.assertIn("firewall-sync-region %i", service)
+        self.assertIn("firewall-remove-region %i", service)
         self.assertNotIn("Requires=multiregion-singbox.service", service)
         self.assertNotIn("BindsTo=multiregion-singbox.service", service)
 
