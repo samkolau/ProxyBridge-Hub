@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import shutil
+import re
 import stat
 import pwd
 import subprocess
@@ -431,7 +432,8 @@ def activate_region(region: str) -> None:
     sync_all()
     region_config = json.loads((GATEWAY_DIR / f"{code}.json").read_text(encoding="utf-8"))
     verify_region_listeners(code, region_config.get("endpoints", []))
-    print(f"{code} 已启动：多上游出口与内外双入口配置通过检查。")
+    firewall_sync_region(code)
+    print(f"{code} 已启动：多上游出口、内外双入口与防火墙规则通过检查。")
 
 
 def probe_new_ports(endpoints: list[dict], previous: dict | None) -> None:
