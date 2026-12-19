@@ -74,7 +74,7 @@ ProxyBridge Hub 是一个面向 Ubuntu 服务器的多协议代理网关与流�
 
 ```bash
 sudo install -d -m 0755 /etc/multiregion-proxy
-printf '%s\\n' '172.18.0.1' | sudo tee /etc/multiregion-proxy/internal-listen-host >/dev/null
+printf '%s\n' '172.18.0.1' | sudo tee /etc/multiregion-proxy/internal-listen-host >/dev/null
 ```
 
 文件中只填写一个私有 IPv4 地址。删除该文件即可恢复自动识别。公网入口仍绑定 `0.0.0.0`，内外部端口范围和启用开关互不影响。
