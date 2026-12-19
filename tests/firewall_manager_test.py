@@ -89,7 +89,8 @@ class FirewallManagerTests(unittest.TestCase):
             code = args[-1].split("@")[-1].split(".")[0]
             return SimpleNamespace(returncode=0 if code == "JP" else 3, stdout="", stderr="")
 
-        with patch.object(manager, "load_endpoint_rows", return_value=self.rows), \
+        with patch.object(manager, "_ufw_checked", return_value=SimpleNamespace(returncode=0, stdout="Status: inactive", stderr="")), \
+             patch.object(manager, "load_endpoint_rows", return_value=self.rows), \
              patch.object(manager, "run_systemctl", side_effect=fake_systemctl), \
              patch.object(manager, "run_iptables", side_effect=fake_iptables), \
              patch.object(manager, "detect_internal_network", return_value=self.network):
@@ -112,7 +113,8 @@ class FirewallManagerTests(unittest.TestCase):
             if args[:2] == ("-A", manager.FIREWALL_CHAIN):
                 added.append(args[2:])
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        with patch.object(manager, "load_endpoint_rows", return_value=rows), \
+        with patch.object(manager, "_ufw_checked", return_value=SimpleNamespace(returncode=0, stdout="Status: inactive", stderr="")), \
+             patch.object(manager, "load_endpoint_rows", return_value=rows), \
              patch.object(manager, "run_systemctl", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")), \
              patch.object(manager, "run_iptables", side_effect=fake_iptables), \
              patch.object(manager, "detect_internal_network", return_value=self.network):
@@ -123,6 +125,42 @@ class FirewallManagerTests(unittest.TestCase):
         self.assertTrue(any(
             "MRP:TH:" in " ".join(rule) for rule in added
         ))
+
+    def test_ufw_rules_are_reconciled_only_by_project_comment(self):
+        calls = []
+        def fake(*args):
+            calls.append(args)
+            if args == ("status", "numbered"):
+                return SimpleNamespace(returncode=0, stdout=(
+                    "Status: active\n[ 1] 22/tcp ALLOW IN Anywhere\n"
+                    "[ 2] 30414/tcp ALLOW IN Anywhere # MRP:JP:socks5:internal:30414\n"
+                    "[ 3] 80/tcp ALLOW IN Anywhere\n"
+                ), stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        rule = ["-i", "br-test", "-s", "172.18.0.0/16", "-d", "172.18.0.1",
+                "-p", "tcp", "--dport", "30414", "-m", "comment",
+                "--comment", "MRP:JP:socks5:internal:30414", "-j", "ACCEPT"]
+        with patch.object(manager, "_ufw_checked", side_effect=fake):
+            manager._sync_ufw_rules([rule])
+        self.assertIn(("--force", "delete", "2"), calls)
+        self.assertTrue(any(call[:3] == ("allow", "in", "on") for call in calls))
+        self.assertFalse(any(call == ("--force", "delete", "1") for call in calls))
+
+    def test_firewall_config_validates_independent_backends(self):
+        with patch.object(manager, "FIREWALL_CONFIG") as path:
+            path.exists.return_value = True
+            path.lstat.return_value = SimpleNamespace(st_mode=0o100640, st_uid=0)
+            path.read_text.return_value = '{"internal":"none","external":"manual"}'
+            self.assertEqual(manager.load_firewall_config(),
+                             {"internal": "none", "external": "manual"})
+
+    def test_unknown_backend_fails_closed(self):
+        with patch.object(manager, "FIREWALL_CONFIG") as path:
+            path.exists.return_value = True
+            path.lstat.return_value = SimpleNamespace(st_mode=0o100640, st_uid=0)
+            path.read_text.return_value = '{"internal":"automatic","external":"manual"}'
+            with self.assertRaises(RuntimeError):
+                manager.load_firewall_config()
 
 
 if __name__ == "__main__":

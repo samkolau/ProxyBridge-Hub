@@ -176,15 +176,76 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 FIREWALL_CHAIN = "MULTIREGION-PROXY"
+FIREWALL_CONFIG = Path("/etc/multiregion-proxy/firewall.json")
+FIREWALL_BACKENDS = ("iptables", "ufw", "manual", "none")
+
+
+def load_firewall_config() -> dict:
+    if not FIREWALL_CONFIG.exists():
+        return {"internal": "iptables", "external": "iptables"}
+    info = FIREWALL_CONFIG.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+        raise RuntimeError("防火墙配置必须是 root 所有的普通文件，且不可被组/其他用户写入")
+    try:
+        config = json.loads(FIREWALL_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"无法读取防火墙配置：{exc}") from exc
+    if not isinstance(config, dict):
+        raise RuntimeError("防火墙配置格式无效")
+    result = {}
+    for scope in ("internal", "external"):
+        backend = config.get(scope, "iptables")
+        if backend not in FIREWALL_BACKENDS:
+            raise RuntimeError(f"{scope} 防火墙后端无效：{backend}")
+        result[scope] = backend
+    return result
+
+
+def _ufw_checked(*args: str) -> subprocess.CompletedProcess:
+    binary = shutil.which("ufw") or "/usr/sbin/ufw"
+    result = subprocess.run([binary, *args], text=True, capture_output=True, timeout=30, check=False)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "ufw 执行失败").strip()
+        raise RuntimeError(f"ufw {' '.join(args)} 失败：{detail}")
+    return result
+
+
+def _sync_ufw_rules(rules: list[list[str]]) -> None:
+    status = _ufw_checked("status", "numbered").stdout
+    numbers = []
+    for line in status.splitlines():
+        if "MRP:" not in line:
+            continue
+        match = re.match(r"^\[\s*(\d+)\]", line.strip())
+        if match:
+            numbers.append(int(match.group(1)))
+    for number in sorted(numbers, reverse=True):
+        _ufw_checked("--force", "delete", str(number))
+    for rule in rules:
+        if "-i" in rule:
+            iface = rule[rule.index("-i") + 1]
+            source = rule[rule.index("-s") + 1]
+            dest = rule[rule.index("-d") + 1]
+            port = rule[rule.index("--dport") + 1]
+            comment = rule[rule.index("--comment") + 1]
+            _ufw_checked("allow", "in", "on", iface, "from", source, "to", dest,
+                         "port", port, "proto", "tcp", "comment", comment)
+        else:
+            port = rule[rule.index("--dport") + 1]
+            comment = rule[rule.index("--comment") + 1]
+            _ufw_checked("allow", port + "/tcp", "comment", comment)
 
 
 def run_iptables(*args: str) -> subprocess.CompletedProcess:
     """Run an IPv4 filter-table iptables command with the xtables lock."""
     binary = shutil.which("iptables") or "/usr/sbin/iptables"
-    return subprocess.run(
-        [binary, "-w", "-t", "filter", *args],
-        text=True, capture_output=True, timeout=20, check=False,
-    )
+    try:
+        return subprocess.run(
+            [binary, "-w", "-t", "filter", *args],
+            text=True, capture_output=True, timeout=20, check=False,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess([binary, *args], 127, "", "iptables 未安装")
 
 
 def detect_internal_network() -> dict:
@@ -262,14 +323,11 @@ def _iptables_checked(*args: str) -> None:
 
 
 def sync_firewall(include_regions=(), exclude_regions=()) -> None:
-    """Reconcile only this project's private chain; leave all other firewall rules intact."""
+    """Reconcile independently selected internal/external firewall backends."""
     included = {normalize_region(code) for code in include_regions}
     excluded = {normalize_region(code) for code in exclude_regions}
     rows = load_endpoint_rows()
-    codes = sorted({
-        normalize_region(row.get("region_code", ""))
-        for row in rows if row.get("region_code")
-    })
+    codes = sorted({normalize_region(row.get("region_code", "")) for row in rows if row.get("region_code")})
     active = set()
     for code in codes:
         if code in excluded:
@@ -279,41 +337,71 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
         ).returncode == 0:
             active.add(code)
 
-    rules = build_firewall_rules(rows, active)
+    config = load_firewall_config()
+    # Do not even inspect Docker bridge addressing for scopes delegated to the
+    # cloud console or intentionally left unmanaged.
+    rule_rows = [
+        dict(row,
+             internal_enabled=bool(row.get("internal_enabled")) and config["internal"] in ("iptables", "ufw"),
+             external_enabled=bool(row.get("external_enabled")) and config["external"] in ("iptables", "ufw"))
+        for row in rows
+    ]
+    all_rules = build_firewall_rules(rule_rows, active)
+    def scope_of(rule):
+        return "internal" if "-i" in rule else "external"
+    iptables_rules = [r for r in all_rules if config[scope_of(r)] == "iptables"]
+    ufw_rules = [r for r in all_rules if config[scope_of(r)] == "ufw"]
 
-    created = run_iptables("-N", FIREWALL_CHAIN)
-    if created.returncode:
+    ufw_available = shutil.which("ufw") is not None or Path("/usr/sbin/ufw").exists()
+    ufw_active = False
+    if ufw_available:
+        ufw_active = "inactive" not in _ufw_checked("status").stdout.lower()
+    if "ufw" in config.values() and not ufw_available:
+        raise RuntimeError("配置选择了 UFW，但系统未安装 ufw")
+    if "ufw" in config.values() and not ufw_active:
+        raise RuntimeError("配置选择了 UFW，但 UFW 当前未启用；拒绝静默跳过")
+    if ufw_active and "iptables" in config.values():
+        raise RuntimeError("检测到 UFW 正在运行，不能同时使用原生 iptables 后端；请统一选择 UFW 或停用 UFW 后使用 iptables")
+    if ufw_available:
+        _sync_ufw_rules(ufw_rules)
+
+    if "iptables" in config.values():
+        created = run_iptables("-N", FIREWALL_CHAIN)
+        if created.returncode:
+            existing = run_iptables("-S", FIREWALL_CHAIN)
+            if existing.returncode:
+                detail = (created.stderr or created.stdout or "无法创建专用防火墙链").strip()
+                raise RuntimeError(f"创建代理防火墙链失败：{detail}")
+            foreign_rules = [
+                line for line in (existing.stdout or "").splitlines()
+                if line.startswith(f"-A {FIREWALL_CHAIN} ") and "--comment MRP:" not in line
+            ]
+            if foreign_rules:
+                raise RuntimeError(f"防火墙链 {FIREWALL_CHAIN} 已存在非本项目规则，拒绝清空或覆盖")
+        while run_iptables("-C", "INPUT", "-j", FIREWALL_CHAIN).returncode == 0:
+            _iptables_checked("-D", "INPUT", "-j", FIREWALL_CHAIN)
+        _iptables_checked("-I", "INPUT", "1", "-j", FIREWALL_CHAIN)
+        _iptables_checked("-F", FIREWALL_CHAIN)
+        for rule in iptables_rules:
+            _iptables_checked("-A", FIREWALL_CHAIN, *rule)
+        for rule in iptables_rules:
+            if run_iptables("-C", FIREWALL_CHAIN, *rule).returncode:
+                raise RuntimeError("代理 iptables 规则写入后复核失败")
+    else:
         existing = run_iptables("-S", FIREWALL_CHAIN)
-        if existing.returncode:
-            detail = (created.stderr or created.stdout or "无法创建专用防火墙链").strip()
-            raise RuntimeError(f"创建代理防火墙链失败：{detail}")
-        foreign_rules = [
-            line for line in (existing.stdout or "").splitlines()
-            if line.startswith(f"-A {FIREWALL_CHAIN} ")
-            and "--comment MRP:" not in line
-        ]
-        if foreign_rules:
-            raise RuntimeError(
-                f"防火墙链 {FIREWALL_CHAIN} 已存在非本项目规则，拒绝清空或覆盖"
-            )
+        if existing.returncode == 0:
+            foreign_rules = [
+                line for line in (existing.stdout or "").splitlines()
+                if line.startswith(f"-A {FIREWALL_CHAIN} ") and "--comment MRP:" not in line
+            ]
+            if foreign_rules:
+                raise RuntimeError(f"防火墙链 {FIREWALL_CHAIN} 含有非本项目规则，拒绝清理")
+            while run_iptables("-C", "INPUT", "-j", FIREWALL_CHAIN).returncode == 0:
+                _iptables_checked("-D", "INPUT", "-j", FIREWALL_CHAIN)
+            _iptables_checked("-F", FIREWALL_CHAIN)
+            _iptables_checked("-X", FIREWALL_CHAIN)
 
-    # Keep our jump ahead of a host INPUT reject/drop policy, without moving or
-    # deleting any rule owned by Docker, UFW, or the system administrator.
-    while run_iptables("-C", "INPUT", "-j", FIREWALL_CHAIN).returncode == 0:
-        _iptables_checked("-D", "INPUT", "-j", FIREWALL_CHAIN)
-    _iptables_checked("-I", "INPUT", "1", "-j", FIREWALL_CHAIN)
-
-    # The chain is exclusively owned by this project. Rebuild it from database
-    # state; established connections remain accepted by the host's earlier rules.
-    _iptables_checked("-F", FIREWALL_CHAIN)
-    for rule in rules:
-        _iptables_checked("-A", FIREWALL_CHAIN, *rule)
-
-    for rule in rules:
-        result = run_iptables("-C", FIREWALL_CHAIN, *rule)
-        if result.returncode:
-            raise RuntimeError("代理防火墙规则写入后复核失败")
-    print(f"代理入口防火墙已同步：活动地区 {len(active)} 个，放行规则 {len(rules)} 条。")
+    print(f"代理入口防火墙已同步：活动地区 {len(active)} 个；内部={config['internal']}，外部={config['external']}；iptables {len(iptables_rules)} 条，UFW {len(ufw_rules)} 条。manual/none 不修改宿主机防火墙。")
 
 
 def firewall_sync_region(region: str) -> None:

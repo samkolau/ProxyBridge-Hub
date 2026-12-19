@@ -200,6 +200,62 @@ Gunicorn 只监听 `127.0.0.1:<ADMIN_PORT>`，不会创建公网后台监听或�
 - 安装器不会修改 UFW 或云安全组。请自行开放所选公网 HTTPS 端口；使用 HTTP-01 申请或续期证书时还需开放 TCP 80。
 - 若无法验证或配置有效证书，安装器会停止，不会悄悄退回明文 HTTP。
 
+## 代理入口防火墙策略（每台 VPS 独立配置）
+
+地区代理入口支持按入口类型分别选择防火墙后端。配置文件位于 `/etc/multiregion-proxy/firewall.json`，由 root 管理；没有该文件时，为兼容旧版本，默认内部和外部均使用 iptables。
+
+先创建目录和配置文件（每台 VPS 分别设置）：
+
+```bash
+sudo install -d -o root -g root -m 0755 /etc/multiregion-proxy
+sudo tee /etc/multiregion-proxy/firewall.json >/dev/null <<'EOF'
+{
+  "internal": "iptables",
+  "external": "iptables"
+}
+EOF
+sudo chown root:root /etc/multiregion-proxy/firewall.json
+sudo chmod 0644 /etc/multiregion-proxy/firewall.json
+```
+
+每个字段可选值：
+
+- `iptables`：程序自动维护本项目专用 iptables 链，只管理已启用的对应入口。
+- `ufw`：程序通过 UFW 命令维护带有 `MRP:` 标记的规则；要求 UFW 已安装并处于 active。
+- `manual`：程序不修改宿主机防火墙；公网端口由云安全组/网页控制台或管理员自行管理。
+- `none`：程序不为该类入口添加防火墙规则，适用于内部网络本来就全通的环境。
+
+例如，Oracle 两台 VPS 使用 iptables：
+
+```json
+{
+  "internal": "iptables",
+  "external": "iptables"
+}
+```
+
+腾讯云 VPS 内部全通、外部由腾讯云控制台管理：
+
+```json
+{
+  "internal": "none",
+  "external": "manual"
+}
+```
+
+如果一台 VPS 使用 UFW：
+
+```json
+{
+  "internal": "ufw",
+  "external": "ufw"
+}
+```
+
+修改配置后，下一次地区网关启动/停止或入口同步时会按新策略协调规则；无需重启共享 sing-box。UFW 与原生 iptables 后端不能在同一台主机上同时启用，检测到冲突时程序会拒绝继续修改。切换到 manual/none 时，会清理本项目可识别的旧 iptables/UFW 规则，不触碰其他规则。
+
+`manual` 不会自动调用云厂商 API，也不会验证控制台安全组是否已放行；请仅开放实际启用的外部 TCP 端口。内部入口仍绑定 Docker 网桥地址，不会因此暴露到公网。防火墙配置是每台 VPS 本地文件，不会同步到其他服务器。
+
 ## 已有安装的启动与权限检查
 
 如果已经完成安装，可检查后台服务是否设置为开机启动：
