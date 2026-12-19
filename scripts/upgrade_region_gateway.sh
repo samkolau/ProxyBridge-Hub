@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-REPO="samkolau/multiregion-proxy-source"
-BRANCH="solution-b"
+REPO="samkolau/ProxyBridge-Hub"
+BRANCH="main"
 PREFIX="/opt/multiregion-proxy"
 ADMIN_SERVICE="multiregion-proxy-admin.service"
 HELPER="/usr/local/sbin/multiregion-manage-region-gateway"
@@ -50,15 +50,17 @@ chmod 0700 "$BACKUP"
 FILES=(
     "app/web_admin_multiregion_v3_credentials.py"
     "app/singbox_link_parser_multiregion.py"
+    "app/docker_bridge.py"
     "bin/manage_region_gateway.py"
 )
 DESTS=(
     "$PREFIX/app/web_admin_multiregion_v3_credentials.py"
     "$PREFIX/app/singbox_link_parser_multiregion.py"
+    "$PREFIX/app/docker_bridge.py"
     "$HELPER"
 )
-MODES=("0640" "0640" "0755")
-OWNERS=("$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "root:root")
+MODES=("0640" "0640" "0640" "0755")
+OWNERS=("$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "root:root")
 INSTALLED=0
 SUDOERS_INSTALLED=0
 COMMITTED=0
@@ -69,7 +71,11 @@ rollback() {
         echo "升级未完成，正在恢复原文件……" >&2
         local i
         for ((i=0; i<INSTALLED; i++)); do
-            cp -a "$BACKUP/${i}.bak" "${DESTS[$i]}"
+            if [[ -f "$BACKUP/${i}.bak" ]]; then
+                cp -a "$BACKUP/${i}.bak" "${DESTS[$i]}"
+            else
+                rm -f "${DESTS[$i]}"
+            fi
         done
         if [[ "$SUDOERS_INSTALLED" -eq 1 ]]; then
             cp -a "$BACKUP/sudoers.bak" "$SUDOERS"
@@ -85,7 +91,9 @@ trap rollback EXIT
 for i in "${!FILES[@]}"; do
     curl -fsSL "$BASE_URL/${FILES[$i]}" -o "$TMP/${i}.new"
     test -s "$TMP/${i}.new"
-    cp -a "${DESTS[$i]}" "$BACKUP/${i}.bak"
+    if [[ -e "${DESTS[$i]}" ]]; then
+        cp -a "${DESTS[$i]}" "$BACKUP/${i}.bak"
+    fi
 done
 cp -a "$SUDOERS" "$BACKUP/sudoers.bak"
 
@@ -94,7 +102,7 @@ import ast
 import pathlib
 import sys
 root = pathlib.Path(sys.argv[1])
-for name in ("0.new", "1.new", "2.new"):
+for name in ("0.new", "1.new", "2.new", "3.new"):
     ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
 print("Python 语法检查通过。")
 PY
@@ -117,14 +125,15 @@ fi
 
 systemctl restart "$ADMIN_SERVICE"
 systemctl is-active --quiet "$ADMIN_SERVICE"
-curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "http://127.0.0.1:18443/healthz" >/dev/null
+# The installed systemd unit's ExecStartPost performs the configured local /healthz check.
+# Avoid assuming a fixed admin port: it is configurable at first installation.
 
 COMMITTED=1
 echo
 echo "升级成功。"
 echo "GitHub commit: $REV"
 echo "备份位置：$BACKUP"
-echo "已更新：管理后台、节点配置解析器、地区网关控制程序。"
+echo "已更新：管理后台、节点配置解析器、Docker 网桥地址检测模块、地区网关控制程序。"
 echo "已校验并补充一键启动所需 sudoers 权限。"
 echo "仅重启了 $ADMIN_SERVICE。"
 echo "旧版账号网关、共享 sing-box 和所有其他生产服务均未在升级阶段停止或重启。"
