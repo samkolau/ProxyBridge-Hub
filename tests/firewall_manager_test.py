@@ -14,6 +14,20 @@ import manage_region_gateway as manager
 
 
 class FirewallManagerTests(unittest.TestCase):
+    def test_detects_quoted_and_unquoted_project_comments(self):
+        self.assertTrue(manager.is_project_iptables_rule(
+            '-A MULTIREGION-PROXY -p tcp -m comment --comment "MRP:CA:http:internal:30415" -j ACCEPT'
+        ))
+        self.assertTrue(manager.is_project_iptables_rule(
+            '-A MULTIREGION-PROXY -p tcp -m comment --comment MRP:US:socks5:internal:30400 -j ACCEPT'
+        ))
+        self.assertFalse(manager.is_project_iptables_rule(
+            '-A MULTIREGION-PROXY -p tcp --dport 22 -j ACCEPT'
+        ))
+        self.assertFalse(manager.is_project_iptables_rule(
+            '-A MULTIREGION-PROXY -p tcp -m comment --comment "OTHER:rule" -j ACCEPT'
+        ))
+
     def setUp(self):
         self.rows = [
             {"region_code": "JP", "protocol": "socks5", "internal_enabled": 1,
