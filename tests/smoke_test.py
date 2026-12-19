@@ -395,9 +395,31 @@ def main():
         assert "runuser -u multiregion -- env" in installer_source
         assert 'install -d -o root -g multiregion -m 0750 "$PREFIX/bin"' in installer_source
         assert "chown -R multiregion:multiregion \\\n  \"$PREFIX/app\" \"$PREFIX/data\" \"$PREFIX/config\" \"$PREFIX/secrets\" \"$PREFIX/logs\"" in installer_source
+        bridge_helper_spec = importlib.util.spec_from_file_location("docker_bridge_helper", APP / "docker_bridge.py")
+        bridge_helper = importlib.util.module_from_spec(bridge_helper_spec)
+        bridge_helper_spec.loader.exec_module(bridge_helper)
+        assert bridge_helper.select_bridge_address(
+            [{"ifname": "br-test", "addr_info": [{"family": "inet", "local": "172.18.0.1"}]}],
+            {"br-test": 1},
+        ) == "172.18.0.1"
+        try:
+            bridge_helper.select_bridge_address(
+                [
+                    {"ifname": "br-a", "addr_info": [{"family": "inet", "local": "172.18.0.1"}]},
+                    {"ifname": "br-b", "addr_info": [{"family": "inet", "local": "172.19.0.1"}]},
+                ],
+                {"br-a": 1, "br-b": 1},
+            )
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("ambiguous active Docker bridges were not rejected")
+
         manager_spec = importlib.util.spec_from_file_location("region_gateway_manager", manager_path)
         manager = importlib.util.module_from_spec(manager_spec)
         manager_spec.loader.exec_module(manager)
+        manager.detect_internal_host = lambda: "172.18.0.1"
+        assert "172.17.0.1" not in manager_source
         assert manager.hosts_overlap("0.0.0.0", "172.17.0.1")
         assert manager.hosts_overlap("127.0.0.1", "127.0.0.1")
         assert not manager.hosts_overlap("127.0.0.1", "172.17.0.1")
@@ -420,7 +442,7 @@ def main():
             "internal",
         )
         assert {ep["access_mode"] for ep in dual_region_cfg["endpoints"]} == {"internal", "public"}
-        assert {ep["listen_host"] for ep in dual_region_cfg["endpoints"]} == {"172.17.0.1", "0.0.0.0"}
+        assert {ep["listen_host"] for ep in dual_region_cfg["endpoints"]} == {"172.18.0.1", "0.0.0.0"}
         try:
             manager.validate_endpoint_conflicts([{
                 "region_code": "JP", "protocol": "socks5",

@@ -191,7 +191,7 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
     def test_examples_show_independent_internal_and_external_ports(self):
         self.assertIn('endpoint.get("internal_enabled")', self.app_source)
         self.assertIn('endpoint.get("external_enabled")', self.app_source)
-        self.assertIn('"172.17.0.1"', self.app_source)
+        self.assertIn('_internal_proxy_host()', self.app_source)
         self.assertIn('_public_proxy_host()', self.app_source)
         self.assertIn('内部和外部入口可以独立运行', self.app_source)
 
@@ -203,7 +203,8 @@ class ProxyConnectionExamplesTests(unittest.TestCase):
 
     def test_newly_shown_credentials_use_the_current_access_mode_host(self):
         uri_builder = self.app_source.split("def _build_proxy_uris(", 1)[1].split("def _build_proxy_uri(", 1)[0]
-        self.assertIn('@172.17.0.1:', uri_builder)
+        self.assertIn('@{internal_host}:', uri_builder)
+        self.assertIn('internal_host = _internal_proxy_host()', uri_builder)
         self.assertIn('_public_proxy_host()', uri_builder)
         legacy_builder = self.app_source.split("def _build_proxy_uri(", 1)[1].split("@app.route", 1)[0]
         self.assertIn('mode = _read_access_mode()', legacy_builder)
