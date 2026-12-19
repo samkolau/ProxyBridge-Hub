@@ -127,7 +127,7 @@ fi
 # Add the narrowly scoped region argument rule without widening helper access.
 if ! grep -Fq "$HELPER refresh-region [A-Z][A-Z]" "$SUDOERS"; then
     cp "$SUDOERS" "$TMP/sudoers.new"
-    printf '%s\\n' "multiregion ALL=(root) NOPASSWD: $HELPER refresh-region [A-Z][A-Z]" >> "$TMP/sudoers.new"
+    printf '%s\n' "multiregion ALL=(root) NOPASSWD: $HELPER refresh-region [A-Z][A-Z]" >> "$TMP/sudoers.new"
     chmod 0440 "$TMP/sudoers.new"
     visudo -cf "$TMP/sudoers.new" >/dev/null
     install -o root -g root -m 0440 "$TMP/sudoers.new" "$SUDOERS"
