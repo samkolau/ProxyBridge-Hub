@@ -391,6 +391,9 @@ def main():
         assert 'refresh.add_argument("region")' in manager_source, "targeted refresh CLI argument missing"
         assert 'elif args.command == "refresh-region":' in manager_source, "targeted refresh CLI dispatch missing"
         assert "sync_region(code)" in manager_source, "targeted refresh must sync only the changed region"
+        upgrade_source = (ROOT / "scripts" / "upgrade_region_gateway.sh").read_text(encoding="utf-8")
+        assert '$HELPER refresh-region [A-Z][A-Z]' in upgrade_source, "upgrade must authorize targeted refresh command"
+        assert 'refresh-region [A-Z][A-Z]' in upgrade_source, "targeted refresh sudoers rule missing"
         assert "sqlite3" not in access_helper_source, "access-mode helper must not import or access SQLite"
         assert 'GATEWAY_DIR = Path("/var/lib/multiregion-proxy/gateways")' in manager_source
         assert "ReadWritePaths=/opt/multiregion-proxy/data /opt/multiregion-proxy/logs" in gateway_unit_source
