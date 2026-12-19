@@ -338,7 +338,15 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
             active.add(code)
 
     config = load_firewall_config()
-    all_rules = build_firewall_rules(rows, active)
+    # Do not even inspect Docker bridge addressing for scopes delegated to the
+    # cloud console or intentionally left unmanaged.
+    rule_rows = [
+        dict(row,
+             internal_enabled=bool(row.get("internal_enabled")) and config["internal"] in ("iptables", "ufw"),
+             external_enabled=bool(row.get("external_enabled")) and config["external"] in ("iptables", "ufw"))
+        for row in rows
+    ]
+    all_rules = build_firewall_rules(rule_rows, active)
     def scope_of(rule):
         return "internal" if "-i" in rule else "external"
     iptables_rules = [r for r in all_rules if config[scope_of(r)] == "iptables"]
