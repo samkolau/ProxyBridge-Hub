@@ -116,7 +116,18 @@ The installer installs the units and helpers but does not start sing-box. After 
 
 ## Reinstall and upgrades
 
-The current installer does not perform in-place upgrades. It intentionally refuses to run when the application directory or any target system file already exists. Do not delete the existing application directory to bypass this check: it contains databases, credentials, node data, and configuration. A separate upgrade procedure must be prepared and tested before updating an existing installation.
+The first-install installer `install.sh` does **not** perform in-place upgrades and refuses to overwrite an existing application directory or system file. Do not delete `/opt/multiregion-proxy` to bypass this protection.
+
+For a **targeted update of this repository's region-gateway code**, use `scripts/upgrade_region_gateway.sh`. It fetches files from a pinned commit on this repository's `main` branch, backs up the files before replacing them, validates Python syntax, updates the web admin, node parser, Docker bridge detector, and region-gateway controller, then restarts only `multiregion-proxy-admin.service`. It does not restart shared sing-box, region gateway instances, Apache, MPD-HLS, O11, Xray, or Dante. Rollback also removes newly added files that did not exist before the update.
+
+After confirming that this project is installed and that its `multiregion` user, virtual environment, and sudoers file are present, run:
+
+```bash
+curl -fsSLo /tmp/upgrade_region_gateway.sh https://raw.githubusercontent.com/samkolau/ProxyBridge-Hub/main/scripts/upgrade_region_gateway.sh
+sudo bash /tmp/upgrade_region_gateway.sh
+```
+
+Pre-update files are saved under `/opt/multiregion-proxy/backups/`. This is a targeted update for region-gateway-related code, not a general updater for every project component or unverified legacy installations.
 
 ### Migrating from the previous single-gateway service
 
@@ -136,6 +147,7 @@ Run the offline smoke and transaction regression tests with:
 python3 tests/smoke_test.py
 python3 -m unittest discover -s tests -p '*_test.py' -v
 bash -n install.sh
+bash -n scripts/upgrade_region_gateway.sh
 ```
 
 The smoke and transaction tests use temporary databases, local test sockets, `example.invalid`, and documentation-only IP addresses. They do not contact real proxy nodes or invoke systemd. The installer syntax check does not execute the installer.
