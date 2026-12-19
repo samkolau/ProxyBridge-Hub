@@ -9,6 +9,7 @@ HELPER="/usr/local/sbin/multiregion-manage-region-gateway"
 SUDOERS="/etc/sudoers.d/multiregion-proxy-access"
 APP_USER="multiregion"
 APP_GROUP="multiregion"
+REGION_GATEWAY_UNIT="/etc/systemd/system/multiregion-gateway@.service"
 
 if [[ "$(id -u)" -ne 0 ]]; then
     echo "请使用 sudo bash 执行此升级脚本。" >&2
@@ -26,8 +27,8 @@ done
     echo "没有找到现有项目目录或 Python 虚拟环境：$PREFIX；为避免误装，已停止。" >&2
     exit 1
 }
-[[ -x "$HELPER" && -f "$SUDOERS" ]] || {
-    echo "没有找到现有地区网关控制程序或 sudoers 文件；为避免覆盖未知安装，已停止。" >&2
+[[ -x "$HELPER" && -f "$SUDOERS" && -f "$REGION_GATEWAY_UNIT" ]] || {
+    echo "没有找到现有地区网关控制程序、systemd 模板或 sudoers 文件；为避免覆盖未知安装，已停止。" >&2
     exit 1
 }
 id "$APP_USER" >/dev/null 2>&1 || {
@@ -52,15 +53,17 @@ FILES=(
     "app/singbox_link_parser_multiregion.py"
     "app/docker_bridge.py"
     "bin/manage_region_gateway.py"
+    "systemd/multiregion-gateway@.service"
 )
 DESTS=(
     "$PREFIX/app/web_admin_multiregion_v3_credentials.py"
     "$PREFIX/app/singbox_link_parser_multiregion.py"
     "$PREFIX/app/docker_bridge.py"
     "$HELPER"
+    "$REGION_GATEWAY_UNIT"
 )
-MODES=("0640" "0640" "0640" "0755")
-OWNERS=("$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "root:root")
+MODES=("0640" "0640" "0640" "0755" "0644")
+OWNERS=("$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "$APP_USER:$APP_GROUP" "root:root" "root:root")
 INSTALLED=0
 SUDOERS_INSTALLED=0
 COMMITTED=0
@@ -80,6 +83,8 @@ rollback() {
         if [[ "$SUDOERS_INSTALLED" -eq 1 ]]; then
             cp -a "$BACKUP/sudoers.bak" "$SUDOERS"
         fi
+        # Re-read the restored unit file without restarting any gateway.
+        systemctl daemon-reload || true
         systemctl restart "$ADMIN_SERVICE" || true
         echo "已恢复升级前文件。备份位置：$BACKUP" >&2
     fi
@@ -104,13 +109,22 @@ import sys
 root = pathlib.Path(sys.argv[1])
 for name in ("0.new", "1.new", "2.new", "3.new"):
     ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
-print("Python 语法检查通过。")
+unit = (root / "4.new").read_text(encoding="utf-8")
+assert "Wants=network-online.target multiregion-singbox.service" in unit
+assert "Requisite=multiregion-singbox.service" in unit
+assert "After=network-online.target multiregion-singbox.service" in unit
+assert "Requires=multiregion-singbox.service" not in unit
+print("Python 语法和地区网关 systemd 依赖检查通过。")
 PY
 
 for i in "${!FILES[@]}"; do
     install -o "${OWNERS[$i]%:*}" -g "${OWNERS[$i]#*:}" -m "${MODES[$i]}" "$TMP/${i}.new" "${DESTS[$i]}"
     INSTALLED=$((INSTALLED + 1))
 done
+
+# Apply the new dependency graph for future service operations only.
+# daemon-reload does not restart running gateway or sing-box processes.
+systemctl daemon-reload
 
 if ! grep -Fq "$HELPER activate-region [A-Z][A-Z]" "$SUDOERS"; then
     cp "$SUDOERS" "$TMP/sudoers.new"
@@ -146,7 +160,8 @@ echo
 echo "升级成功。"
 echo "GitHub commit: $REV"
 echo "备份位置：$BACKUP"
-echo "已更新：管理后台、节点配置解析器、Docker 网桥地址检测模块、地区网关控制程序。"
+echo "已更新：管理后台、节点配置解析器、Docker 网桥检测模块、地区网关控制程序、地区网关 systemd 模板。"
+echo "已执行 systemctl daemon-reload，仅重新加载服务定义，没有重启地区网关或共享 sing-box。"
 echo "已校验并补充一键启动所需 sudoers 权限。"
 echo "仅重启了 $ADMIN_SERVICE。"
 echo "旧版账号网关、共享 sing-box 和所有其他生产服务均未在升级阶段停止或重启。"
