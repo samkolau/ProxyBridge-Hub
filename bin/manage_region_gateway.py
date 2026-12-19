@@ -287,6 +287,15 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
         if existing.returncode:
             detail = (created.stderr or created.stdout or "无法创建专用防火墙链").strip()
             raise RuntimeError(f"创建代理防火墙链失败：{detail}")
+        foreign_rules = [
+            line for line in (existing.stdout or "").splitlines()
+            if line.startswith(f"-A {FIREWALL_CHAIN} ")
+            and "--comment MRP:" not in line
+        ]
+        if foreign_rules:
+            raise RuntimeError(
+                f"防火墙链 {FIREWALL_CHAIN} 已存在非本项目规则，拒绝清空或覆盖"
+            )
 
     # Keep our jump ahead of a host INPUT reject/drop policy, without moving or
     # deleting any rule owned by Docker, UFW, or the system administrator.
