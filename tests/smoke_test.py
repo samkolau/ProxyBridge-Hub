@@ -408,7 +408,7 @@ def main():
                     {"ifname": "br-a", "addr_info": [{"family": "inet", "local": "172.18.0.1"}]},
                     {"ifname": "br-b", "addr_info": [{"family": "inet", "local": "172.19.0.1"}]},
                 ],
-                {"br-a": 1, "br-b": 1},
+                {"br-a": 2, "br-b": 1},
             )
         except RuntimeError:
             pass
