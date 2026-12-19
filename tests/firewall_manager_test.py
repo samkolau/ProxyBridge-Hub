@@ -89,7 +89,8 @@ class FirewallManagerTests(unittest.TestCase):
             code = args[-1].split("@")[-1].split(".")[0]
             return SimpleNamespace(returncode=0 if code == "JP" else 3, stdout="", stderr="")
 
-        with patch.object(manager, "load_endpoint_rows", return_value=self.rows), \
+        with patch.object(manager, "_ufw_checked", return_value=SimpleNamespace(returncode=0, stdout="Status: inactive", stderr="")), \
+             patch.object(manager, "load_endpoint_rows", return_value=self.rows), \
              patch.object(manager, "run_systemctl", side_effect=fake_systemctl), \
              patch.object(manager, "run_iptables", side_effect=fake_iptables), \
              patch.object(manager, "detect_internal_network", return_value=self.network):
