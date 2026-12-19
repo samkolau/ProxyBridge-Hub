@@ -135,6 +135,34 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("enable --now multiregion-proxy-admin.service", [command.strip() for command in commands])
 
 
+class RegionGatewayUpgradeScriptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = (ROOT / "scripts" / "upgrade_region_gateway.sh").read_text(encoding="utf-8")
+
+    def test_upgrade_fetches_from_this_repository_main(self):
+        self.assertIn('REPO="samkolau/ProxyBridge-Hub"', self.source)
+        self.assertIn('BRANCH="main"', self.source)
+        self.assertNotIn("samkolau/multiregion-proxy-source", self.source)
+        self.assertNotIn('BRANCH="solution-b"', self.source)
+
+    def test_upgrade_installs_bridge_module_with_admin_owned_permissions(self):
+        self.assertIn('"app/docker_bridge.py"', self.source)
+        self.assertIn('"$PREFIX/app/docker_bridge.py"', self.source)
+        self.assertIn('MODES=("0640" "0640" "0640" "0755")', self.source)
+        self.assertIn('for name in ("0.new", "1.new", "2.new", "3.new"):', self.source)
+
+    def test_upgrade_rolls_back_a_newly_created_module(self):
+        self.assertIn('if [[ -f "$BACKUP/${i}.bak" ]]; then', self.source)
+        self.assertIn('rm -f "${DESTS[$i]}"', self.source)
+
+    def test_upgrade_does_not_assume_a_fixed_admin_port_or_restart_other_services(self):
+        self.assertNotIn("18443/healthz", self.source)
+        self.assertIn('systemctl restart "$ADMIN_SERVICE"', self.source)
+        self.assertNotIn("multiregion-singbox.service", self.source)
+        self.assertNotIn("apache2", self.source)
+
+
 class NodeCheckLiveLogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
