@@ -163,7 +163,7 @@ class RegionGatewayUpgradeScriptTests(unittest.TestCase):
     def test_upgrade_does_not_assume_a_fixed_admin_port_or_restart_other_services(self):
         self.assertNotIn("18443/healthz", self.source)
         self.assertIn('systemctl restart "$ADMIN_SERVICE"', self.source)
-        self.assertNotRegex(self.source, r"(?m)^\\s*systemctl\\s+(?:start|stop|restart)\\s+multiregion-singbox\\.service")
+        self.assertNotRegex(self.source, r"(?m)^\s*systemctl\s+(?:start|stop|restart)\s+multiregion-singbox\.service")
         self.assertIn("systemctl daemon-reload", self.source)
         self.assertNotIn("apache2", self.source)
 
