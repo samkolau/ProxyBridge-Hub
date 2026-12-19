@@ -1,7 +1,7 @@
 [Unit]
 Description=Multi-region proxy gateway for %i
-Wants=network-online.target multiregion-singbox.service
-After=network-online.target multiregion-singbox.service
+Wants=network-online.target multiregion-singbox.service docker.service
+After=network-online.target multiregion-singbox.service docker.service
 PartOf=multiregion-gateway.target
 
 [Service]
@@ -13,6 +13,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
 Environment=MULTIREGION_DATA_DIR=/opt/multiregion-proxy/data
 ExecStartPre=/usr/bin/test -s /var/lib/multiregion-proxy/gateways/%i.json
+ExecStartPre=+/usr/local/sbin/multiregion-manage-region-gateway firewall-sync-region %i
+ExecStopPost=+/usr/local/sbin/multiregion-manage-region-gateway firewall-remove-region %i
 ExecStart=/opt/multiregion-proxy/venv/bin/python /opt/multiregion-proxy/app/account_gateway_multiregion.py --db /opt/multiregion-proxy/data/account-gateway.db serve --region %i --config /var/lib/multiregion-proxy/gateways/%i.json
 Restart=on-failure
 RestartSec=3
