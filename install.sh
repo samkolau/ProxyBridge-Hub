@@ -38,7 +38,7 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 1
 fi
 
-for command_name in python3 systemctl visudo runuser install cp mktemp rm sed curl tar; do
+for command_name in python3 systemctl visudo runuser install cp mktemp rm sed curl tar iptables; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "缺少必要命令：$command_name" >&2
     exit 1
