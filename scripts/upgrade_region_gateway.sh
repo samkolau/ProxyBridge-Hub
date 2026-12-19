@@ -16,7 +16,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 
-for command in curl python3 systemctl visudo install; do
+for command in curl python3 systemctl visudo install iptables; do
     command -v "$command" >/dev/null 2>&1 || {
         echo "缺少必要命令：$command" >&2
         exit 1
@@ -112,7 +112,9 @@ for name in ("0.new", "1.new", "2.new", "3.new"):
 unit = (root / "4.new").read_text(encoding="utf-8")
 assert "Wants=network-online.target multiregion-singbox.service" in unit
 assert "Requisite=multiregion-singbox.service" not in unit
-assert "After=network-online.target multiregion-singbox.service" in unit
+assert "After=network-online.target multiregion-singbox.service docker.service" in unit
+assert "firewall-sync-region %i" in unit
+assert "firewall-remove-region %i" in unit
 assert "Requires=multiregion-singbox.service" not in unit
 print("Python 语法和地区网关 systemd 依赖检查通过。")
 PY
@@ -160,9 +162,9 @@ echo
 echo "升级成功。"
 echo "GitHub commit: $REV"
 echo "备份位置：$BACKUP"
-echo "已更新：管理后台、节点配置解析器、Docker 网桥检测模块、地区网关控制程序、地区网关 systemd 模板。"
+echo "已更新：管理后台、节点配置解析器、Docker 网桥检测模块、地区网关控制程序、自动防火墙管理及地区网关 systemd 模板。"
 echo "已执行 systemctl daemon-reload，仅重新加载服务定义，没有重启地区网关或共享 sing-box。"
-echo "已校验并补充一键启动所需 sudoers 权限。"
+echo "已校验一键启动所需 sudoers 权限，并由 systemd 自动恢复/清理代理入口防火墙规则。"
 echo "仅重启了 $ADMIN_SERVICE。"
 echo "旧版账号网关、共享 sing-box 和所有其他生产服务均未在升级阶段停止或重启。"
 echo "首次点击地区详情页“一键启动此地区代理”时，才会迁移旧版统一网关。"
