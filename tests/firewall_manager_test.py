@@ -157,7 +157,7 @@ class FirewallManagerTests(unittest.TestCase):
             path.exists.return_value = True
             path.lstat.return_value = SimpleNamespace(st_mode=0o100640, st_uid=0)
             path.read_text.return_value = '{"internal":"automatic","external":"manual"}'
-            with self.assertRaises(ValueError):
+            with self.assertRaises(RuntimeError):
                 manager.load_firewall_config()
 
 
