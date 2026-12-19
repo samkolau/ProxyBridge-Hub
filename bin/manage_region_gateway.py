@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import shutil
+import shlex
 import re
 import stat
 import pwd
@@ -178,6 +179,18 @@ def atomic_json(path: Path, value: dict) -> None:
 FIREWALL_CHAIN = "MULTIREGION-PROXY"
 FIREWALL_CONFIG = Path("/etc/multiregion-proxy/firewall.json")
 FIREWALL_BACKENDS = ("iptables", "ufw", "manual", "none")
+
+
+def is_project_iptables_rule(line: str) -> bool:
+    """Return whether an iptables -S rule carries a project-owned MRP comment."""
+    try:
+        tokens = shlex.split(line)
+    except ValueError:
+        return False
+    return any(
+        tokens[index] == "--comment" and tokens[index + 1].startswith("MRP:")
+        for index in range(len(tokens) - 1)
+    )
 
 
 def load_firewall_config() -> dict:
@@ -374,7 +387,7 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
                 raise RuntimeError(f"创建代理防火墙链失败：{detail}")
             foreign_rules = [
                 line for line in (existing.stdout or "").splitlines()
-                if line.startswith(f"-A {FIREWALL_CHAIN} ") and "--comment MRP:" not in line
+                if line.startswith(f"-A {FIREWALL_CHAIN} ") and not is_project_iptables_rule(line)
             ]
             if foreign_rules:
                 raise RuntimeError(f"防火墙链 {FIREWALL_CHAIN} 已存在非本项目规则，拒绝清空或覆盖")
@@ -392,7 +405,7 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
         if existing.returncode == 0:
             foreign_rules = [
                 line for line in (existing.stdout or "").splitlines()
-                if line.startswith(f"-A {FIREWALL_CHAIN} ") and "--comment MRP:" not in line
+                if line.startswith(f"-A {FIREWALL_CHAIN} ") and not is_project_iptables_rule(line)
             ]
             if foreign_rules:
                 raise RuntimeError(f"防火墙链 {FIREWALL_CHAIN} 含有非本项目规则，拒绝清理")
