@@ -38,6 +38,7 @@ import pycountry
 from babel import Locale
 
 from pathlib import Path
+from docker_bridge import detect_internal_host
 from markupsafe import escape as html_escape
 
 from flask import (
@@ -63,6 +64,10 @@ CONFIG_DIR = Path(os.environ.get("MULTIREGION_CONFIG_DIR", SCRIPT_DIR.parent / "
 SECRETS_DIR = Path(os.environ.get("MULTIREGION_SECRETS_DIR", SCRIPT_DIR.parent / "secrets")).resolve()
 for _directory in (DATA_DIR, CONFIG_DIR, SECRETS_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
+
+
+def _internal_proxy_host():
+    return detect_internal_host()
 DB_PATH = DATA_DIR / "nodes.db"
 ACCOUNT_DB_PATH = DATA_DIR / "account-gateway.db"
 ADMIN_AUTH_PATH = SECRETS_DIR / "admin-auth.json"
@@ -2487,7 +2492,7 @@ def web_generate_proxy_configs():
     credentials = SECRETS_DIR / "singbox-internal-credentials.txt"
     gateway_config = CONFIG_DIR / "gateway-endpoints.json"
     access_mode = _read_access_mode()
-    gateway_listen = "0.0.0.0" if access_mode == "public" else "172.17.0.1"
+    gateway_listen = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
     tracked_files = (output, gateway_config, credentials, report)
     previous_files = {
         path: path.read_bytes() if path.exists() else None
@@ -4957,7 +4962,7 @@ def dashboard():
     try:
         data = get_dashboard_data()
         access_mode = _read_access_mode()
-        actual_bind = "0.0.0.0" if access_mode == "public" else "172.17.0.1"
+        actual_bind = "0.0.0.0" if access_mode == "public" else _internal_proxy_host()
         for endpoint in data.get("endpoints", []):
             if endpoint.get("listen_port"):
                 endpoint["listen_host"] = actual_bind
@@ -5167,7 +5172,7 @@ def region_detail(group_id):
             abort(404)
 
         data["activation_blockers"] = region_activation_blockers(data)
-        actual_bind = "0.0.0.0" if _read_access_mode() == "public" else "172.17.0.1"
+        actual_bind = "0.0.0.0" if _read_access_mode() == "public" else _internal_proxy_host()
         for endpoint in data.get("endpoints", []):
             if endpoint.get("listen_port"):
                 endpoint["listen_host"] = actual_bind
@@ -5370,12 +5375,12 @@ def _get_region_proxy_examples(region_code, endpoints=None, access_mode=None):
             continue
         listeners = []
         if endpoint.get("internal_enabled") and endpoint.get("internal_port"):
-            listeners.append(("internal", "内部", "172.17.0.1", endpoint["internal_port"]))
+            listeners.append(("internal", "内部", _internal_proxy_host(), endpoint["internal_port"]))
         if endpoint.get("external_enabled") and endpoint.get("external_port"):
             listeners.append(("public", "外部", public_host, endpoint["external_port"]))
         if "internal_enabled" not in endpoint and endpoint.get("enabled") and endpoint.get("listen_port"):
             mode = access_mode or _read_access_mode()
-            host = "172.17.0.1" if mode == "internal" else public_host
+            host = _internal_proxy_host() if mode == "internal" else public_host
             listeners.append((mode, "内部" if mode == "internal" else "外部", host, endpoint["listen_port"]))
         for mode, label, host, port in listeners:
             examples.append({
@@ -5477,7 +5482,7 @@ def _build_proxy_uris(region_code, protocol, username, password):
     result = {"internal": "", "external": ""}
     if row["internal_enabled"] and row["internal_port"]:
         result["internal"] = (
-            f"{protocol}://{safe_user}:{safe_password}@172.17.0.1:{int(row['internal_port'])}"
+            f"{protocol}://{safe_user}:{safe_password}@{_internal_proxy_host()}:{int(row['internal_port'])}"
         )
     public_host = _public_proxy_host()
     if row["external_enabled"] and row["external_port"] and public_host:
