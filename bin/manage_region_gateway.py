@@ -344,11 +344,17 @@ def sync_firewall(include_regions=(), exclude_regions=()) -> None:
     iptables_rules = [r for r in all_rules if config[scope_of(r)] == "iptables"]
     ufw_rules = [r for r in all_rules if config[scope_of(r)] == "ufw"]
 
-    if "ufw" in config.values():
-        if shutil.which("ufw") is None and not Path("/usr/sbin/ufw").exists():
-            raise RuntimeError("配置选择了 UFW，但系统未安装 ufw")
-        if "inactive" in _ufw_checked("status").stdout.lower():
-            raise RuntimeError("配置选择了 UFW，但 UFW 当前未启用；拒绝静默跳过")
+    ufw_available = shutil.which("ufw") is not None or Path("/usr/sbin/ufw").exists()
+    ufw_active = False
+    if ufw_available:
+        ufw_active = "inactive" not in _ufw_checked("status").stdout.lower()
+    if "ufw" in config.values() and not ufw_available:
+        raise RuntimeError("配置选择了 UFW，但系统未安装 ufw")
+    if "ufw" in config.values() and not ufw_active:
+        raise RuntimeError("配置选择了 UFW，但 UFW 当前未启用；拒绝静默跳过")
+    if ufw_active and "iptables" in config.values():
+        raise RuntimeError("检测到 UFW 正在运行，不能同时使用原生 iptables 后端；请统一选择 UFW 或停用 UFW 后使用 iptables")
+    if ufw_available:
         _sync_ufw_rules(ufw_rules)
 
     if "iptables" in config.values():
