@@ -23,7 +23,6 @@ AGGREGATE_CONFIG = CONFIG_DIR / "gateway-endpoints.json"
 GATEWAY_DIR = Path("/var/lib/multiregion-proxy/gateways")
 MODE_FILE = Path("/var/lib/multiregion-proxy/access-mode.json")
 SERVICE_PREFIX = "multiregion-gateway@"
-INTERNAL_HOST = "172.17.0.1"
 PUBLIC_HOST = "0.0.0.0"
 APP_PYTHON = PREFIX / "venv" / "bin" / "python"
 APP_SCRIPT = PREFIX / "app" / "singbox_link_parser_multiregion.py"
@@ -32,6 +31,9 @@ SECRETS_DIR = PREFIX / "secrets"
 REPORT_FILE = CONFIG_DIR / "entrypoints-report.json"
 SINGBOX_CONFIG = CONFIG_DIR / "sing-box-region-entrypoints.json"
 CREDENTIALS_FILE = SECRETS_DIR / "singbox-internal-credentials.txt"
+
+sys.path.insert(0, str(PREFIX / "app"))
+from docker_bridge import detect_internal_host
 
 
 def normalize_region(value: str) -> str:
@@ -64,11 +66,11 @@ def validate_endpoint_conflicts(rows: list[dict], listen_host: str | None = None
         if "internal_enabled" in row:
             listeners = []
             if row.get("internal_enabled"):
-                listeners.append(("internal", INTERNAL_HOST, row.get("internal_port")))
+                listeners.append(("internal", detect_internal_host(), row.get("internal_port")))
             if row.get("external_enabled"):
                 listeners.append(("external", PUBLIC_HOST, row.get("external_port")))
         else:
-            listeners = [("legacy", listen_host or INTERNAL_HOST, row.get("listen_port"))] if row.get("enabled") else []
+            listeners = [("legacy", listen_host or detect_internal_host(), row.get("listen_port"))] if row.get("enabled") else []
         for mode, host, raw_port in listeners:
             port = int(raw_port or 0)
             if not 1 <= port <= 65535:
@@ -204,7 +206,7 @@ def checked_app(*args: str, timeout: int = 180) -> str:
 def generate_global_config() -> None:
     """Regenerate sing-box and region gateway config from the live DB."""
     mode = load_mode()
-    listen_host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+    listen_host = PUBLIC_HOST if mode == "public" else detect_internal_host()
     output = checked_app(
         "entrypoints",
         "--output", SINGBOX_CONFIG,
@@ -512,7 +514,7 @@ def build_region_config(region: str, aggregate: dict, rows: list[dict], mode: st
                     raise ValueError(f"{code}/{protocol}/internal 启用入口端口无效")
                 endpoints.append({
                     "region_code": code, "protocol": protocol,
-                    "access_mode": "internal", "listen_host": INTERNAL_HOST,
+                    "access_mode": "internal", "listen_host": detect_internal_host(),
                     "listen_port": port,
                 })
             if row.get("external_enabled"):
@@ -530,7 +532,7 @@ def build_region_config(region: str, aggregate: dict, rows: list[dict], mode: st
                 raise ValueError(f"{code}/{protocol} 启用入口端口无效")
             endpoints.append({
                 "region_code": code, "protocol": protocol,
-                "listen_host": PUBLIC_HOST if mode == "public" else INTERNAL_HOST,
+                "listen_host": PUBLIC_HOST if mode == "public" else detect_internal_host(),
                 "listen_port": port,
             })
     endpoints.sort(key=lambda item: (item["listen_port"], item["protocol"], item.get("access_mode", "")))
@@ -554,7 +556,7 @@ def sync_region(region: str) -> None:
 
     rows = load_endpoint_rows()
     mode = load_mode()
-    host = PUBLIC_HOST if mode == "public" else INTERNAL_HOST
+    host = PUBLIC_HOST if mode == "public" else detect_internal_host()
     validate_endpoint_conflicts(rows)
     updated = build_region_config(code, aggregate, rows, mode)
 
