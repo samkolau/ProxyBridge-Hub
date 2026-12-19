@@ -15,7 +15,7 @@ class RegionGatewaySystemdDependencyTest(unittest.TestCase):
         self.assertIn(
             "Wants=network-online.target multiregion-singbox.service", unit
         )
-        self.assertIn("Requisite=multiregion-singbox.service", unit)
+        self.assertNotIn("Requisite=multiregion-singbox.service", unit)
         self.assertIn(
             "After=network-online.target multiregion-singbox.service", unit
         )
