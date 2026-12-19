@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import stat
 import pwd
 import subprocess
@@ -37,6 +38,7 @@ if not APP_DIR.is_dir():
     APP_DIR = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP_DIR))
 from docker_bridge import detect_internal_host
+
 
 
 def normalize_region(value: str) -> str:
@@ -170,6 +172,148 @@ def atomic_json(path: Path, value: dict) -> None:
             os.unlink(temp_name)
         except FileNotFoundError:
             pass
+
+
+FIREWALL_CHAIN = "MULTIREGION-PROXY"
+
+
+def run_iptables(*args: str) -> subprocess.CompletedProcess:
+    """Run an IPv4 filter-table iptables command with the xtables lock."""
+    binary = shutil.which("iptables") or "/usr/sbin/iptables"
+    return subprocess.run(
+        [binary, "-w", "-t", "filter", *args],
+        text=True, capture_output=True, timeout=20, check=False,
+    )
+
+
+def detect_internal_network() -> dict:
+    """Return the selected Docker bridge interface, address and connected subnet."""
+    address = detect_internal_host()
+    result = subprocess.run(
+        ["ip", "-j", "-4", "addr", "show", "type", "bridge"],
+        check=True, capture_output=True, text=True, timeout=5,
+    )
+    try:
+        interfaces = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Docker 网桥地址信息不是有效 JSON") from exc
+    for interface in interfaces:
+        for item in interface.get("addr_info", []):
+            if item.get("family") != "inet" or item.get("local") != address:
+                continue
+            prefix = int(item.get("prefixlen", 0))
+            network = ipaddress.ip_network(f"{address}/{prefix}", strict=False)
+            return {
+                "interface": str(interface.get("ifname") or ""),
+                "address": address,
+                "network": str(network),
+            }
+    raise RuntimeError(f"无法找到内部代理监听地址 {address} 对应的 Docker 网桥和子网")
+
+
+def build_firewall_rules(rows: list[dict], active_regions: set[str]) -> list[list[str]]:
+    """Build narrowly scoped INPUT accept rules for active internal/public listeners."""
+    rules = []
+    internal_network = None
+    for row in rows:
+        code = normalize_region(row.get("region_code", ""))
+        if code not in active_regions:
+            continue
+        protocol = str(row.get("protocol", "")).lower()
+        if protocol not in ("socks5", "http"):
+            raise ValueError(f"{code} 的防火墙入口协议无效")
+        if row.get("internal_enabled"):
+            port = int(row.get("internal_port") or 0)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"{code}/{protocol}/internal 防火墙端口无效")
+            if internal_network is None:
+                internal_network = detect_internal_network()
+            interface = internal_network["interface"]
+            if not interface or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", interface):
+                raise RuntimeError("检测到的 Docker 网桥接口名称无效")
+            comment = f"MRP:{code}:{protocol}:internal:{port}"
+            rules.append([
+                "-i", interface,
+                "-s", internal_network["network"],
+                "-d", internal_network["address"],
+                "-p", "tcp", "--dport", str(port),
+                "-m", "comment", "--comment", comment,
+                "-j", "ACCEPT",
+            ])
+        if row.get("external_enabled"):
+            port = int(row.get("external_port") or 0)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"{code}/{protocol}/external 防火墙端口无效")
+            comment = f"MRP:{code}:{protocol}:external:{port}"
+            rules.append([
+                "-p", "tcp", "--dport", str(port),
+                "-m", "comment", "--comment", comment,
+                "-j", "ACCEPT",
+            ])
+    return rules
+
+
+def _iptables_checked(*args: str) -> None:
+    result = run_iptables(*args)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "iptables 执行失败").strip()
+        raise RuntimeError(f"iptables {' '.join(args)} 失败：{detail}")
+
+
+def sync_firewall(include_regions=(), exclude_regions=()) -> None:
+    """Reconcile only this project's private chain; leave all other firewall rules intact."""
+    included = {normalize_region(code) for code in include_regions}
+    excluded = {normalize_region(code) for code in exclude_regions}
+    rows = load_endpoint_rows()
+    codes = sorted({
+        normalize_region(row.get("region_code", ""))
+        for row in rows if row.get("region_code")
+    })
+    active = set()
+    for code in codes:
+        if code in excluded:
+            continue
+        if code in included or run_systemctl(
+            "is-active", "--quiet", f"{SERVICE_PREFIX}{code}.service"
+        ).returncode == 0:
+            active.add(code)
+
+    rules = build_firewall_rules(rows, active)
+
+    created = run_iptables("-N", FIREWALL_CHAIN)
+    if created.returncode:
+        existing = run_iptables("-S", FIREWALL_CHAIN)
+        if existing.returncode:
+            detail = (created.stderr or created.stdout or "无法创建专用防火墙链").strip()
+            raise RuntimeError(f"创建代理防火墙链失败：{detail}")
+
+    # Keep our jump ahead of a host INPUT reject/drop policy, without moving or
+    # deleting any rule owned by Docker, UFW, or the system administrator.
+    while run_iptables("-C", "INPUT", "-j", FIREWALL_CHAIN).returncode == 0:
+        _iptables_checked("-D", "INPUT", "-j", FIREWALL_CHAIN)
+    _iptables_checked("-I", "INPUT", "1", "-j", FIREWALL_CHAIN)
+
+    # The chain is exclusively owned by this project. Rebuild it from database
+    # state; established connections remain accepted by the host's earlier rules.
+    _iptables_checked("-F", FIREWALL_CHAIN)
+    for rule in rules:
+        _iptables_checked("-A", FIREWALL_CHAIN, *rule)
+
+    for rule in rules:
+        result = run_iptables("-C", FIREWALL_CHAIN, *rule)
+        if result.returncode:
+            raise RuntimeError("代理防火墙规则写入后复核失败")
+    print(f"代理入口防火墙已同步：活动地区 {len(active)} 个，放行规则 {len(rules)} 条。")
+
+
+def firewall_sync_region(region: str) -> None:
+    """Called as root by systemd immediately before a region gateway starts."""
+    sync_firewall(include_regions={normalize_region(region)})
+
+
+def firewall_remove_region(region: str) -> None:
+    """Called as root by systemd after a region gateway stops or fails."""
+    sync_firewall(exclude_regions={normalize_region(region)})
 
 
 def run_systemctl(*args: str) -> subprocess.CompletedProcess:
@@ -768,6 +912,10 @@ def main() -> int:
     sub.add_parser("refresh-all")
     refresh = sub.add_parser("refresh-region")
     refresh.add_argument("region")
+    firewall_sync = sub.add_parser("firewall-sync-region")
+    firewall_sync.add_argument("region")
+    firewall_remove = sub.add_parser("firewall-remove-region")
+    firewall_remove.add_argument("region")
     args = parser.parse_args()
     try:
         if args.command == "sync-region":
@@ -784,6 +932,10 @@ def main() -> int:
             refresh_all()
         elif args.command == "refresh-region":
             refresh_region(args.region)
+        elif args.command == "firewall-sync-region":
+            firewall_sync_region(args.region)
+        elif args.command == "firewall-remove-region":
+            firewall_remove_region(args.region)
         return 0
     except Exception as exc:
         print(f"地区网关更新失败：{exc}", file=sys.stderr)
